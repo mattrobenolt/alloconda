@@ -103,6 +103,14 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .raise_base_exception = py.function(raiseBaseException, .{ .doc = "Raise BaseException" }),
     .raise_exception = py.function(raiseException, .{ .doc = "Raise Exception" }),
     .raise_keyboard_interrupt = py.function(raiseKeyboardInterrupt, .{ .doc = "Raise KeyboardInterrupt" }),
+    .raise_stop_async_iteration = py.function(
+        raiseStopAsyncIteration,
+        .{ .doc = "Raise StopAsyncIteration" },
+    ),
+    .raise_stop_iteration_value = py.function(
+        raiseStopIterationValue,
+        .{ .doc = "Raise StopIteration with a final value", .args = &.{"value"} },
+    ),
     .raise_my_error = py.function(raiseMyError, .{ .doc = "Raise custom MyError", .args = &.{"msg"} }),
     .raise_my_error_instance = py.function(
         raiseMyErrorInstance,
@@ -199,6 +207,8 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .NumberBox = NumberBox,
     .ContextLock = ContextLock,
     .IterCounter = IterCounter,
+    .AwaitableValue = AwaitableValue,
+    .AsyncCounter = AsyncCounter,
     .ContainsBox = ContainsBox,
     .InitBox = InitBox,
     .AttrAccessBox = AttrAccessBox,
@@ -659,6 +669,16 @@ fn raiseException() py.PyError {
 
 fn raiseKeyboardInterrupt() py.PyError {
     return py.raise(.KeyboardInterrupt, "test keyboard interrupt");
+}
+
+fn raiseStopAsyncIteration() py.PyError {
+    return py.raise(.StopAsyncIteration, "test stop async iteration");
+}
+
+fn raiseStopIterationValue(value: i64) !void {
+    const value_obj: py.Object = try .from(value);
+    defer value_obj.deinit();
+    return py.raiseObject(.StopIteration, value_obj.ptr);
 }
 
 fn raiseMyError(msg: [:0]const u8) py.PyError {
@@ -1663,6 +1683,80 @@ fn itercounterNext(self: py.Object) !i64 {
 
     try self.setAttr("current", current + 1);
     return current;
+}
+
+// Async protocol methods
+const AwaitableState = struct {
+    value: i64 = 0,
+    stop_async: bool = false,
+    done: bool = false,
+};
+
+// py.BaseClass returns a type; ziglint cannot see through the .withPayload call.
+// ziglint-ignore: Z006
+const AwaitableValue: type = py.BaseClass("AwaitableValue", "Class for __await__ slot testing.", .{
+    .__init__ = py.method(awaitableInit, .{ .doc = "Initialize the awaited value", .args = &.{"value"} }),
+    .__await__ = py.method(awaitableAwait, .{ .doc = "Return the await iterator" }),
+    .__iter__ = py.method(awaitableIter, .{ .doc = "Return the await iterator" }),
+    .__next__ = py.method(awaitableNext, .{ .doc = "Complete the await with a final value" }),
+}).withPayload(AwaitableState);
+
+fn awaitableInit(self: py.Object, value: i64) !void {
+    const state = try AwaitableValue.payloadFrom(self);
+    state.* = .{ .value = value };
+}
+
+fn awaitableAwait(self: py.Object) !py.Object {
+    return self.incref();
+}
+
+fn awaitableIter(self: py.Object) !py.Object {
+    return self.incref();
+}
+
+fn awaitableNext(self: py.Object) !i64 {
+    const state = try AwaitableValue.payloadFrom(self);
+    if (state.done) return py.raise(.StopIteration, "");
+    state.done = true;
+    if (state.stop_async) return py.raise(.StopAsyncIteration, "");
+    const value_obj: py.Object = try .from(state.value);
+    defer value_obj.deinit();
+    return py.raiseObject(.StopIteration, value_obj.ptr);
+}
+
+const AsyncCounterState = struct {
+    limit: i64 = 0,
+    current: i64 = 0,
+};
+
+// py.Class returns a type; ziglint cannot see through the .withPayload call.
+// ziglint-ignore: Z006
+const AsyncCounter: type = py.Class("AsyncCounter", "Class for async iterator slot testing.", .{
+    .__init__ = py.method(
+        asyncCounterInit,
+        .{ .doc = "Initialize the counter limit", .args = &.{"limit"} },
+    ),
+    .__aiter__ = py.method(asyncCounterAiter, .{ .doc = "Return the async iterator" }),
+    .__anext__ = py.method(asyncCounterAnext, .{ .doc = "Return an awaitable for the next value" }),
+}).withPayload(AsyncCounterState);
+
+fn asyncCounterInit(self: py.Object, limit: i64) !void {
+    const state = try AsyncCounter.payloadFrom(self);
+    state.* = .{ .limit = limit };
+}
+
+fn asyncCounterAiter(self: py.Object) !py.Object {
+    return self.incref();
+}
+
+fn asyncCounterAnext(self: py.Object) !py.Object {
+    const state = try AsyncCounter.payloadFrom(self);
+    if (state.current >= state.limit) {
+        return AwaitableValue.newWithPayload(.{ .stop_async = true });
+    }
+    const value = state.current;
+    state.current += 1;
+    return AwaitableValue.newWithPayload(.{ .value = value });
 }
 
 // Contains methods

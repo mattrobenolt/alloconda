@@ -17,15 +17,18 @@ complete:
   Python 3.11 through 3.15 extension targets. The `alloconda` CLI and build
   backend require Python 3.14+.
 - The binding library covers modules, functions, methods, classes and base
-  classes, slot methods, property descriptors, inline payload storage with
-  lifecycle/GC hooks, wrappers for common Python objects, error mapping, buffer
-  input, and IO adapters.
+  classes, slot methods (including async protocol slots), property descriptors,
+  inline payload storage with lifecycle/GC hooks, wrappers for common Python
+  objects, error mapping, buffer input, and IO adapters.
 - GIL release (`py.Gil.release()` and `py.checkSignals()`, [#8](https://github.com/mattrobenolt/alloconda/issues/8)),
   custom exception types (`py.exception` / `.withExceptions`,
   [#24](https://github.com/mattrobenolt/alloconda/issues/24)), property
-  descriptors ([#5](https://github.com/mattrobenolt/alloconda/issues/5)), and
-  payload lifecycle/GC hooks ([#42](https://github.com/mattrobenolt/alloconda/issues/42))
-  are implemented.
+  descriptors ([#5](https://github.com/mattrobenolt/alloconda/issues/5)),
+  payload lifecycle/GC hooks ([#42](https://github.com/mattrobenolt/alloconda/issues/42)),
+  and async protocol slots (`__await__`, `__aiter__`, `__anext__`;
+  [#26](https://github.com/mattrobenolt/alloconda/issues/26)) are implemented.
+  Asyncio integration stays explicit via normal Python calls; `am_send` / async
+  generators remain open.
 - The CLI covers scaffolding, builds, editable installs, single wheels,
   cross-compiled wheel matrices, inspection, and Python header caching.
 - `ziglang` PyPI resolution and a `uvx` fallback make it possible to build
@@ -71,7 +74,9 @@ integration.
   incrementally port a real C-extension consumer to validate the toolkit and
   feed missing capabilities back into issues.
 - [#26 Async/await support](https://github.com/mattrobenolt/alloconda/issues/26):
-  async functions and awaitables.
+  async protocol slots (`__await__`, `__aiter__`, `__anext__`) are implemented;
+  `am_send` / async generators remain open, with asyncio integration kept
+  explicit through normal Python calls.
 - [#39 Buffer protocol slot support](https://github.com/mattrobenolt/alloconda/issues/39):
   expose alloconda-backed objects through `bf_getbuffer`/`bf_releasebuffer` with
   clear `Py_buffer` lifetime rules.

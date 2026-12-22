@@ -8,6 +8,7 @@ pub const Exception = errors.Exception;
 pub const ErrorMap = errors.ErrorMap;
 pub const PyError = errors.PyError;
 pub const raise = errors.raise;
+pub const raiseObject = errors.raiseObject;
 pub const reraise = errors.reraise;
 pub const errorOccurred = errors.errorOccurred;
 pub const checkSignals = errors.checkSignals;

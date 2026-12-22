@@ -58,6 +58,15 @@ class TestExceptionTypes:
         with pytest.raises(KeyboardInterrupt, match="test keyboard interrupt"):
             allotest.raise_keyboard_interrupt()
 
+    def test_stop_async_iteration(self) -> None:
+        with pytest.raises(StopAsyncIteration, match="test stop async iteration"):
+            allotest.raise_stop_async_iteration()
+
+    def test_stop_iteration_value(self) -> None:
+        with pytest.raises(StopIteration) as exc_info:
+            allotest.raise_stop_iteration_value(9)
+        assert exc_info.value.value == 9
+
 
 class TestDivide:
     """Test division with error handling."""

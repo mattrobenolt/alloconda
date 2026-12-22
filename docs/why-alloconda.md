@@ -79,7 +79,9 @@ Zig has no runtime or garbage collector. Alloconda follows that model:
   owned, containers document whether operations steal or increment references,
   and `py.Buffer` releases its view explicitly.
 - Extensions link against the Python C API directly; there is no async runtime
-  or background thread pool built in.
+  or background thread pool built in. Async protocol slots expose the CPython
+  `__await__`/`__aiter__`/`__anext__` surface without hiding an event loop;
+  asyncio integration stays explicit through normal Python calls.
 
 The library stays small enough to read. When the wrappers do not cover a C API
 call, `py.ffi.c` exposes the translated CPython bindings directly.
@@ -101,17 +103,20 @@ The binding library covers the common shape of a CPython extension:
 - Classes with `py.Class` and subclassable `py.BaseClass`, including `__init__`,
   `__new__`, `__del__`, `__repr__`, `__str__`, `__hash__`, attribute access
   hooks, descriptors, comparisons, numeric and in-place operators, container
-  protocol slots, iteration, context managers, `__call__`, and `py.property`
-  getset descriptors ([#5](https://github.com/mattrobenolt/alloconda/issues/5)).
+  protocol slots, iteration, async protocol slots (`__await__`, `__aiter__`,
+  `__anext__`), context managers, `__call__`, and `py.property` getset
+  descriptors ([#5](https://github.com/mattrobenolt/alloconda/issues/5),
+  [#26](https://github.com/mattrobenolt/alloconda/issues/26)).
 - Inline payload storage for per-instance Zig state, with typed `payloadFrom`
   accessors and optional `init`/`deinit`/`traverse`/`clear` lifecycle and GC
   hooks ([#42](https://github.com/mattrobenolt/alloconda/issues/42)).
 - Conversions for booleans, integers, floats, optional types, strings
   (`[]const u8`), and wrapper types for `py.Object`, `py.Bytes`, `py.BytesView`,
   `py.List`, `py.Dict`, `py.Tuple`, and `py.Buffer`.
-- Error handling with `py.raise`, `py.raiseError` mappings, automatic mapping
-  for common Zig errors, custom exception types (`py.exception` and
-  `.withExceptions`), and explicit exception inspection and clearing.
+- Error handling with `py.raise`, `py.raiseObject`, `py.raiseError` mappings,
+  automatic mapping for common Zig errors, custom exception types
+  (`py.exception` and `.withExceptions`), and explicit exception inspection and
+  clearing.
 - GIL release via `py.Gil.release()` and pending-signal checks via
   `py.checkSignals()`.
 - Module and type lifecycle handling, including GC tracking and deallocation of
@@ -145,7 +150,9 @@ notable gaps, with the relevant issues:
 - Type conversions are limited to the primitives and wrapper types listed
   above. Automatic conversion for Zig tuples, arrays, slices, and structs is
   tracked in [#7](https://github.com/mattrobenolt/alloconda/issues/7).
-- There is no async/await support
+- Async protocol slots (`__await__`, `__aiter__`, `__anext__`) are
+  implemented, but there is no async runtime or event-loop integration, and
+  `am_send` / async generators are not implemented yet
   ([#26](https://github.com/mattrobenolt/alloconda/issues/26)).
 - Buffer protocol slots for exposing your own objects are not implemented
   ([#39](https://github.com/mattrobenolt/alloconda/issues/39)). Consuming
@@ -177,7 +184,7 @@ the latest PyO3 or maturin releases.
 | Build and packaging | maturin CLI, PEP 517 backend, wheel/sdist/publish workflows | alloconda CLI, PEP 517 backend; init/build/develop/wheel/wheel-all/inspect; publishing via `twine` or CI |
 | Cross-compilation | Supported through maturin workflows and external toolchains, including Zig via `--zig` | Built into the build path with Zig targets, translated Python headers, and fetched python-build-standalone headers |
 | Automatic type conversions | Broad built-in conversions plus ecosystem crates | Primitives, strings, optionals, and explicit wrapper types; richer conversions in [#7](https://github.com/mattrobenolt/alloconda/issues/7) |
-| Async/await | Available through PyO3 async integrations | Not yet ([#26](https://github.com/mattrobenolt/alloconda/issues/26)) |
+| Async/await | Available through PyO3 async integrations | Protocol slots only; no async runtime or `am_send` ([#26](https://github.com/mattrobenolt/alloconda/issues/26)) |
 | Stable ABI (`abi3`) | Supported via PyO3's `abi3` feature | Not yet ([#10](https://github.com/mattrobenolt/alloconda/issues/10)) |
 | Stub generation | Available through ecosystem tooling | Not yet ([#9](https://github.com/mattrobenolt/alloconda/issues/9)) |
 | Windows | Supported | Not supported |
@@ -192,9 +199,10 @@ over Zig code plus a handful of classes, and when the target matrix is macOS
 and Linux.
 
 It is not yet a drop-in replacement for a mature PyO3/maturin project that
-depends on stable ABI wheels, async support, stub generation, Windows wheels,
-or a broad library of automatic conversions. The roadmap tracks the work
-intended to close those gaps; the issue tracker is where the details live.
+depends on stable ABI wheels, an async runtime integration, stub generation,
+Windows wheels, or a broad library of automatic conversions. The roadmap tracks
+the work intended to close those gaps; the issue tracker is where the details
+live.
 
 ## Where to go next
 

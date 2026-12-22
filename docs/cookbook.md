@@ -69,6 +69,76 @@ one without a deleter, or reading a delete-only property raises
 `AttributeError`. Properties are only valid in class methods structs; using
 `py.property` in module methods is a compile error.
 
+## Async protocol slots
+
+`py.Class` and `py.BaseClass` support `__await__`, `__aiter__`, and `__anext__`
+methods, wired to CPython's `Py_am_await`, `Py_am_aiter`, and `Py_am_anext`
+slots. These are the protocol slots only: any event-loop integration stays
+explicit through normal Python calls.
+
+```zig
+const AwaitableState = struct {
+    value: i64,
+    done: bool = false,
+};
+
+const AwaitableValue = py.Class("AwaitableValue", "A value that can be awaited.", .{
+    .__init__ = py.method(awaitableInit, .{ .args = &.{"value"} }),
+    .__await__ = py.method(awaitableAwait, .{}),
+    .__iter__ = py.method(awaitableIter, .{}),
+    .__next__ = py.method(awaitableNext, .{}),
+}).withPayload(AwaitableState);
+
+fn awaitableInit(self: py.Object, value: i64) !void {
+    const state = try AwaitableValue.payloadFrom(self);
+    state.* = .{ .value = value };
+}
+
+fn awaitableAwait(self: py.Object) !py.Object {
+    return self.incref();
+}
+
+fn awaitableIter(self: py.Object) !py.Object {
+    return self.incref();
+}
+
+fn awaitableNext(self: py.Object) !i64 {
+    const state = try AwaitableValue.payloadFrom(self);
+    if (state.done) return py.raise(.StopIteration, "");
+    state.done = true;
+    const value_obj: py.Object = try .from(state.value);
+    defer value_obj.deinit();
+    return py.raiseObject(.StopIteration, value_obj.ptr);
+}
+```
+
+`__await__` must return an iterator; returning `self` from a class that also
+implements `__iter__`/`__next__` is the shortest path. Raise `StopIteration`
+with `py.raiseObject` to deliver the awaited value. For async iteration,
+`__aiter__` returns `self` (or another async iterator) and `__anext__` returns
+an awaitable:
+
+```zig
+fn counterAiter(self: py.Object) !py.Object {
+    return self.incref();
+}
+
+fn counterAnext(self: py.Object) !py.Object {
+    const state = try AsyncCounter.payloadFrom(self);
+    if (state.current >= state.limit) {
+        return py.raise(.StopAsyncIteration, "exhausted");
+    }
+    const value = state.current;
+    state.current += 1;
+    return AwaitableValue.newWithPayload(.{ .value = value });
+}
+```
+
+`__aiter__` and `__anext__` work with `aiter()`, `anext()`, and `async for`.
+`__await__`, `__aiter__`, and `__anext__` must be instance `py.method` specs;
+invalid kinds or signatures fail at comptime. Alloconda does not ship an async
+runtime or event loop, and `am_send` / async generators are not implemented.
+
 ## Payload resources and reference cycles
 
 Payload types can manage native resources and owned Python references with

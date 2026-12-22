@@ -19,6 +19,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `py.Gil.release()` guard for releasing the GIL around native work and
   `py.checkSignals()` for delivering pending signals
   ([#8](https://github.com/mattrobenolt/alloconda/issues/8)).
+- Async protocol slot support: `__await__`, `__aiter__`, and `__anext__` in
+  `py.Class`/`py.BaseClass` methods structs, backed by CPython's `Py_am_await`,
+  `Py_am_aiter`, and `Py_am_anext` slots so `await`, `aiter()`, `anext()`, and
+  `async for` work on Zig-defined types. Adds `.StopAsyncIteration` and
+  `py.raiseObject()` for async protocol plumbing
+  ([#26](https://github.com/mattrobenolt/alloconda/issues/26)). Alloconda does
+  not ship an async runtime or hide an event loop, and `am_send` / async
+  generators remain out of scope.
 - Custom exception types via `py.exception(name, doc, base)` and module
   `.withExceptions(...)` registration, with `typeObject()` accessors
   ([#24](https://github.com/mattrobenolt/alloconda/issues/24)).

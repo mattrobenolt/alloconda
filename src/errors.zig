@@ -19,6 +19,7 @@ pub const Exception = enum {
     IndexError,
     KeyError,
     StopIteration,
+    StopAsyncIteration,
     OSError,
     PermissionError,
 };
@@ -34,6 +35,15 @@ pub inline fn raise(comptime kind: Exception, msg: [:0]const u8) PyError {
 /// Set a Python exception of a given kind without returning an error.
 pub inline fn setError(comptime kind: Exception, msg: [:0]const u8) void {
     _ = c.PyErr_SetString(exceptionPtr(kind), msg);
+}
+
+/// Raise a Python exception of a given kind with a Python object as its value.
+///
+/// For `.StopIteration`, the object becomes the exception's `value` attribute,
+/// which is how an iterator returns a final value to `await`.
+pub inline fn raiseObject(comptime kind: Exception, obj: *c.PyObject) PyError {
+    c.PyErr_SetObject(exceptionPtr(kind), obj);
+    return error.PythonError;
 }
 
 /// Return true if a Python exception is already set.
@@ -132,6 +142,7 @@ pub fn exceptionPtr(kind: Exception) *c.PyObject {
         .IndexError => c.PyExc_IndexError,
         .KeyError => c.PyExc_KeyError,
         .StopIteration => c.PyExc_StopIteration,
+        .StopAsyncIteration => c.PyExc_StopAsyncIteration,
         .OSError => c.PyExc_OSError,
         .PermissionError => c.PyExc_PermissionError,
     };

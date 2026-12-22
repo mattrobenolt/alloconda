@@ -242,6 +242,102 @@ const State = struct {
 - Payloads without any hooks keep the existing allocation and deallocation
   paths with no added GC tracking or callbacks.
 
+### Async protocol slots
+
+Define `__await__`, `__aiter__`, and `__anext__` in the class methods struct to
+wire CPython's `Py_am_await`, `Py_am_aiter`, and `Py_am_anext` slots (the
+`PyAsyncMethods` table). They are validated at comptime like other unary dunder
+slots, so each must be an instance `py.method` taking `self: py.Object`.
+
+An awaitable returns an iterator from `__await__`; an async iterator returns
+itself from `__aiter__` and an awaitable from `__anext__`:
+
+```zig
+const AwaitableState = struct {
+    value: i64,
+    done: bool = false,
+};
+
+const AwaitableValue = py.Class("AwaitableValue", "A value that can be awaited.", .{
+    .__init__ = py.method(awaitableInit, .{ .args = &.{"value"} }),
+    .__await__ = py.method(awaitableAwait, .{}),
+    .__iter__ = py.method(awaitableIter, .{}),
+    .__next__ = py.method(awaitableNext, .{}),
+}).withPayload(AwaitableState);
+
+fn awaitableInit(self: py.Object, value: i64) !void {
+    const state = try AwaitableValue.payloadFrom(self);
+    state.* = .{ .value = value };
+}
+
+fn awaitableAwait(self: py.Object) !py.Object {
+    return self.incref();
+}
+
+fn awaitableIter(self: py.Object) !py.Object {
+    return self.incref();
+}
+
+fn awaitableNext(self: py.Object) !i64 {
+    const state = try AwaitableValue.payloadFrom(self);
+    if (state.done) return py.raise(.StopIteration, "");
+    state.done = true;
+    const value_obj: py.Object = try .from(state.value);
+    defer value_obj.deinit();
+    return py.raiseObject(.StopIteration, value_obj.ptr);
+}
+```
+
+`py.raiseObject(.StopIteration, obj)` sets the exception's `value` attribute,
+which is how the iterator returns the awaited result. With this class,
+`await AwaitableValue(42)` evaluates to `42` inside a coroutine.
+
+An async iterator returns an awaitable from `__anext__` and stops by raising
+`StopAsyncIteration`:
+
+```zig
+const CounterState = struct {
+    limit: i64,
+    current: i64 = 0,
+};
+
+const AsyncCounter = py.Class("AsyncCounter", "An async counter.", .{
+    .__init__ = py.method(counterInit, .{ .args = &.{"limit"} }),
+    .__aiter__ = py.method(counterAiter, .{}),
+    .__anext__ = py.method(counterAnext, .{}),
+}).withPayload(CounterState);
+
+fn counterInit(self: py.Object, limit: i64) !void {
+    const state = try AsyncCounter.payloadFrom(self);
+    state.* = .{ .limit = limit };
+}
+
+fn counterAiter(self: py.Object) !py.Object {
+    return self.incref();
+}
+
+fn counterAnext(self: py.Object) !py.Object {
+    const state = try AsyncCounter.payloadFrom(self);
+    if (state.current >= state.limit) {
+        return py.raise(.StopAsyncIteration, "exhausted");
+    }
+    const value = state.current;
+    state.current += 1;
+    return AwaitableValue.newWithPayload(.{ .value = value });
+}
+```
+
+`async for value in AsyncCounter(3)` yields `0, 1, 2`; `aiter()` returns the
+iterator and `anext()` returns the awaitable from `__anext__`. Raising
+`StopAsyncIteration` directly from `__anext__` stops `async for`; if you also
+want `anext(counter, default)` to observe exhaustion, return an awaitable whose
+await raises `StopAsyncIteration` instead.
+
+Alloconda implements the protocol slots only. It does not provide an async
+runtime or hide an event loop. Asyncio integration stays explicit: call the
+loop's `add_reader`, `add_writer`, `call_later`, or `call_soon` through normal
+Python method calls. `am_send` / async generators are not implemented yet.
+
 ## Custom exceptions
 
 Declare custom exceptions with `py.exception(name, doc, base)` and attach them

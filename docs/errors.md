@@ -106,7 +106,20 @@ return py.raise(.KeyError, "missing key");
 Available exception types: `BaseException`, `Exception`, `KeyboardInterrupt`,
 `TypeError`, `ValueError`, `RuntimeError`, `KeyError`, `IndexError`,
 `AttributeError`, `OverflowError`, `ZeroDivisionError`, `MemoryError`,
-`StopIteration`, `OSError`, `PermissionError`.
+`StopIteration`, `StopAsyncIteration`, `OSError`, `PermissionError`.
+
+To raise an exception with an existing Python object as its value, use
+`py.raiseObject(kind, obj)`. For `.StopIteration`, that object becomes the
+exception's `value` attribute, which is how an awaitable iterator returns its
+result:
+
+```zig
+fn finishAwait(value: i64) !void {
+    const value_obj: py.Object = try .from(value);
+    defer value_obj.deinit();
+    return py.raiseObject(.StopIteration, value_obj.ptr);
+}
+```
 
 ### Custom exceptions
 

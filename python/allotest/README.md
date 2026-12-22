@@ -21,6 +21,7 @@ across Python versions and platforms.
 | `test_classes.py` | Class definitions, self parameter, multiple classes |
 | `test_properties.py` | Property descriptors (get/set/delete, read-only, write-only, delete-only) |
 | `test_lifecycle.py` | Payload lifecycle hooks and GC integration |
+| `test_async.py` | Async protocol slots (`__await__`, `__aiter__`, `__anext__`) |
 | `test_interop.py` | Python module imports and method calls |
 | `test_gc.py` | Garbage collection edge cases and stress tests |
 | `test_io.py` | IO adapter wrappers |
@@ -59,7 +60,8 @@ across Python versions and platforms.
 ### Error Handling
 - All exception types: `BaseException`, `Exception`, `KeyboardInterrupt`,
   `TypeError`, `ValueError`, `RuntimeError`, `MemoryError`, `OverflowError`,
-  `ZeroDivisionError`, `AttributeError`, `IndexError`, `KeyError`
+  `ZeroDivisionError`, `AttributeError`, `IndexError`, `KeyError`,
+  `StopAsyncIteration`, `StopIteration`
 - Error mapping via `raiseError`
 - Custom exception definitions with `py.exception`, `Module.withExceptions`,
   `raise`, `new`, `raiseObject`, and `typeObject`
@@ -75,6 +77,8 @@ across Python versions and platforms.
 - Multiple classes per module
 - Mutable state via attributes
 - Properties with get/set/delete handlers
+- Async protocol slots (`__await__`, `__aiter__`, `__anext__`) with `await`,
+  `async for`, `aiter()`, and `anext()`
 - Payload lifecycle (`init`/`deinit`) and GC (`traverse`/`clear`) hooks
 - GC and reference counting
 

@@ -540,6 +540,9 @@ const SlotConfig = struct {
     richcompare: ?*anyopaque = null,
     iter: ?*anyopaque = null,
     iternext: ?*anyopaque = null,
+    am_await: ?*anyopaque = null,
+    am_aiter: ?*anyopaque = null,
+    am_anext: ?*anyopaque = null,
     getattro: ?*anyopaque = null,
     setattro: ?*anyopaque = null,
     descr_get: ?*anyopaque = null,
@@ -650,6 +653,27 @@ fn buildSlotConfig(comptime methods: anytype) SlotConfig {
         const Func = @TypeOf(spec.func);
         const kind = @TypeOf(spec).kind;
         break :blk unarySlotFromSpec(Func, kind, spec, "__next__");
+    } else null;
+
+    const am_await_slot = if (comptime @hasField(MethodsType, "__await__")) blk: {
+        const spec = @field(methods, "__await__");
+        const Func = @TypeOf(spec.func);
+        const kind = @TypeOf(spec).kind;
+        break :blk unarySlotFromSpec(Func, kind, spec, "__await__");
+    } else null;
+
+    const am_aiter_slot = if (comptime @hasField(MethodsType, "__aiter__")) blk: {
+        const spec = @field(methods, "__aiter__");
+        const Func = @TypeOf(spec.func);
+        const kind = @TypeOf(spec).kind;
+        break :blk unarySlotFromSpec(Func, kind, spec, "__aiter__");
+    } else null;
+
+    const am_anext_slot = if (comptime @hasField(MethodsType, "__anext__")) blk: {
+        const spec = @field(methods, "__anext__");
+        const Func = @TypeOf(spec.func);
+        const kind = @TypeOf(spec).kind;
+        break :blk unarySlotFromSpec(Func, kind, spec, "__anext__");
     } else null;
 
     const GetAttrSpecs = struct {
@@ -842,6 +866,9 @@ fn buildSlotConfig(comptime methods: anytype) SlotConfig {
         .richcompare = richcompare_slot,
         .iter = iter_slot,
         .iternext = iternext_slot,
+        .am_await = am_await_slot,
+        .am_aiter = am_aiter_slot,
+        .am_anext = am_anext_slot,
         .getattro = getattro_slot,
         .setattro = setattro_slot,
         .descr_get = descr_get_slot,
@@ -1071,6 +1098,9 @@ fn slotCount(
     if (slot_config.richcompare != null) count += 1;
     if (slot_config.iter != null) count += 1;
     if (slot_config.iternext != null) count += 1;
+    if (slot_config.am_await != null) count += 1;
+    if (slot_config.am_aiter != null) count += 1;
+    if (slot_config.am_anext != null) count += 1;
     if (slot_config.getattro != null) count += 1;
     if (slot_config.setattro != null) count += 1;
     if (slot_config.descr_get != null) count += 1;
@@ -1187,6 +1217,18 @@ fn buildSlotArray(
     }
     if (slot_config.iternext) |next_fn| {
         slots[i] = .{ .slot = c.Py_tp_iternext, .pfunc = next_fn };
+        i += 1;
+    }
+    if (slot_config.am_await) |await_fn| {
+        slots[i] = .{ .slot = c.Py_am_await, .pfunc = await_fn };
+        i += 1;
+    }
+    if (slot_config.am_aiter) |aiter_fn| {
+        slots[i] = .{ .slot = c.Py_am_aiter, .pfunc = aiter_fn };
+        i += 1;
+    }
+    if (slot_config.am_anext) |anext_fn| {
+        slots[i] = .{ .slot = c.Py_am_anext, .pfunc = anext_fn };
         i += 1;
     }
     if (slot_config.getattro) |getattr_fn| {
