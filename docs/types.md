@@ -155,6 +155,41 @@ try self.setAttr("copy", copy);
 **Important:** After passing an owned `Object` to `setAttr`, `call`, or similar
 APIs, treat it as moved. Do not call `deinit()` on it.
 
+## Releasing the GIL
+
+Use `py.Gil.release()` around blocking or CPU-heavy native work so other Python
+threads can run. The returned guard reacquires the GIL with `restore()` or
+`deinit()`:
+
+```zig
+fn blockingWork(ms: i64) py.PyError!void {
+    var release = py.Gil.release();
+    defer release.deinit();  // reacquires before returning to Python
+    sleepWithoutPython(ms);
+}
+```
+
+`restore()` is useful when the GIL must be back before the function returns or
+before checking signals:
+
+```zig
+fn workThenCheckSignals(ms: i64) py.PyError!void {
+    var release = py.Gil.release();
+    sleepWithoutPython(ms);
+    release.restore();
+    try py.checkSignals();
+}
+```
+
+**Important:** While the GIL is released, do not touch Python objects, call
+CPython APIs, allocate through Python, or use borrowed Python slices. Keep the
+released section to pure Zig and native work. `py.checkSignals()` must be
+called with the GIL held; it returns `error.PythonError` when a pending signal
+handler raises (for example `KeyboardInterrupt` on `SIGINT`).
+
+The existing `py.Gil.acquire()` / `deinit()` pair remains available for native
+threads that need to acquire the GIL from outside Python.
+
 ## Slice lifetime hazards
 
 `unicodeSlice()`, `bytesSlice()`, and `fromPy([]const u8, ...)` return

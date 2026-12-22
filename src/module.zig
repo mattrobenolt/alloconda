@@ -40,6 +40,7 @@ const richCompareSlotFromSpecs = method_mod.richCompareSlotFromSpecs;
 const mappingSlotsFromSpecs = method_mod.mappingSlotsFromSpecs;
 const numberSlotsFromSpecs = method_mod.numberSlotsFromSpecs;
 const py_types = @import("types.zig");
+const ExceptionDef = py_types.ExceptionDef;
 const Object = py_types.Object;
 const toPy = py_types.toPy;
 
@@ -82,6 +83,7 @@ pub const Module = struct {
     inner: c.PyModuleDef,
     types: ?[]const PyClass = null,
     attrs: ?[]const Attribute = null,
+    exceptions: ?[]const PyException = null,
 
     /// Create a module definition with name and docstring.
     pub fn init(comptime name: []const u8, comptime doc: []const u8) Module {
@@ -100,6 +102,7 @@ pub const Module = struct {
                 .m_free = null,
             },
             .types = null,
+            .exceptions = null,
         };
     }
 
@@ -132,6 +135,14 @@ pub const Module = struct {
         return next;
     }
 
+    /// Attach custom exceptions to be registered when the module is created.
+    pub fn withExceptions(comptime self: Module, comptime exceptions: anytype) Module {
+        const defs = comptime buildExceptionDefs(self.name, exceptions);
+        var next = self;
+        next.exceptions = &defs;
+        return next;
+    }
+
     /// Create the Python module object.
     pub fn create(self: *const Module) PyError!*c.PyObject {
         const def_ptr = try PyMem.alloc(@sizeOf(c.PyModuleDef));
@@ -148,6 +159,12 @@ pub const Module = struct {
                 const value = try attr.make();
                 errdefer PyObject.decRef(value);
                 try PyModule.addObject(module_obj, attr.name, value);
+            }
+        }
+
+        if (self.exceptions) |exception_list| {
+            for (exception_list) |exception_def| {
+                try exception_def.addToModule(module_obj);
             }
         }
 
@@ -225,6 +242,77 @@ fn attrCount(comptime attrs: anytype) usize {
         @compileError("attrs must be a struct literal");
     }
     return info.@"struct".field_names.len;
+}
+
+// ============================================================================
+// Exception registration
+// ============================================================================
+
+const PyException = struct {
+    def: ExceptionDef,
+    full_name: [:0]const u8,
+    attr_name: [:0]const u8,
+
+    fn addToModule(self: PyException, module_obj: *c.PyObject) PyError!void {
+        try self.def.addToModule(module_obj, self.full_name, self.attr_name);
+    }
+};
+
+fn buildExceptionDefs(
+    comptime module_name: []const u8,
+    comptime exceptions: anytype,
+) [exceptionCount(exceptions)]PyException {
+    const info = @typeInfo(@TypeOf(exceptions));
+    if (info != .@"struct") {
+        @compileError("exceptions must be a struct literal");
+    }
+
+    const field_names = info.@"struct".field_names;
+    var defs: [field_names.len]PyException = undefined;
+
+    inline for (field_names, 0..) |field_name, i| {
+        const def = resolveException(field_name, @field(exceptions, field_name));
+        defs[i] = qualifyException(module_name, def);
+    }
+    return defs;
+}
+
+fn resolveException(comptime field_name: []const u8, comptime value: anytype) ExceptionDef {
+    if (@TypeOf(value) != ExceptionDef) {
+        @compileError(fmt.comptimePrint(
+            "withExceptions field '{s}' expects a definition from py.exception",
+            .{field_name},
+        ));
+    }
+    return value;
+}
+
+fn exceptionCount(comptime exceptions: anytype) usize {
+    const info = @typeInfo(@TypeOf(exceptions));
+    if (info != .@"struct") {
+        @compileError("exceptions must be a struct literal");
+    }
+    return info.@"struct".field_names.len;
+}
+
+fn qualifyException(comptime module_name: []const u8, comptime def: ExceptionDef) PyException {
+    const raw_name = def.name[0..def.name.len];
+    const full_name = if (mem.findScalarLast(u8, raw_name, '.')) |idx| blk: {
+        const prefix = raw_name[0..idx];
+        if (!mem.eql(u8, prefix, module_name)) {
+            @compileError(fmt.comptimePrint(
+                "exception name '{s}' must match module '{s}'",
+                .{ raw_name, module_name },
+            ));
+        }
+        break :blk def.name;
+    } else fmt.comptimePrint("{s}.{s}", .{ module_name, raw_name });
+
+    return .{
+        .def = def,
+        .full_name = full_name,
+        .attr_name = shortTypeName(def.name),
+    };
 }
 
 // ============================================================================

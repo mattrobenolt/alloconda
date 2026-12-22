@@ -41,6 +41,66 @@ fn needPositive(value: i64) py.PyError!void {
 }
 ```
 
+## Custom exceptions
+
+Define exceptions at module scope with `py.exception` and register them in
+`.withExceptions`:
+
+```zig
+const MyError = py.exception("MyError", "Raised for bad requests.", .Exception);
+
+pub const MODULE = py.module("Example module", .{
+    .check = py.function(check, .{}),
+}).withExceptions(.{ .MyError = MyError });
+
+fn check(value: i64) py.PyError!void {
+    if (value < 0) return MyError.raise("negative value");
+}
+```
+
+For exceptions carrying structured data, construct an instance, set attributes,
+and raise it with `raiseObject`:
+
+```zig
+fn fail(code: i64) py.PyError!void {
+    const err = try MyError.new(.{"request failed", code});
+    defer err.deinit();
+    try err.setAttr("code", code);
+    return MyError.raiseObject(err);
+}
+```
+
+`MyError.typeObject()` returns an owned reference to the registered exception
+type when you need to inspect or pass it to the C API. Before registration,
+these methods raise a `RuntimeError` rather than crashing.
+
+## Releasing the GIL
+
+Do blocking or CPU-heavy work with the GIL released so other Python threads
+keep running:
+
+```zig
+fn blockingSleep(ms: i64) py.PyError!void {
+    var release = py.Gil.release();
+    defer release.deinit();
+    const io = std.Io.Threaded.global_single_threaded.io();
+    io.sleep(std.Io.Duration.fromMilliseconds(ms), .awake) catch {};
+}
+```
+
+Do not touch Python objects, CPython APIs, or borrowed Python slices while the
+GIL is released. To deliver pending signals such as `KeyboardInterrupt` after
+restoring the GIL, call `py.checkSignals()`:
+
+```zig
+fn waitAndCheck(ms: i64) py.PyError!void {
+    var release = py.Gil.release();
+    sleepWithoutPython(ms);
+    release.restore();
+    try py.checkSignals();
+}
+```
+
 ## Ownership and lifetimes
 
 Alloconda mirrors CPython refcount rules, but the wrappers hide most of the

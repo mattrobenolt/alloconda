@@ -8,6 +8,9 @@ const std = @import("std");
 
 const py = @import("alloconda");
 
+const my_error = py.exception("MyError", "Custom test exception.", .Exception);
+const unregistered_error = py.exception("UnregisteredError", "Exception that is never registered.", .Exception);
+
 // ============================================================================
 // Module Definition
 // ============================================================================
@@ -97,6 +100,18 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .raise_index_error = py.function(raiseIndexError, .{ .doc = "Raise IndexError" }),
     .raise_key_error = py.function(raiseKeyError, .{ .doc = "Raise KeyError" }),
     .raise_memory_error = py.function(raiseMemoryError, .{ .doc = "Raise MemoryError" }),
+    .raise_base_exception = py.function(raiseBaseException, .{ .doc = "Raise BaseException" }),
+    .raise_exception = py.function(raiseException, .{ .doc = "Raise Exception" }),
+    .raise_keyboard_interrupt = py.function(raiseKeyboardInterrupt, .{ .doc = "Raise KeyboardInterrupt" }),
+    .raise_my_error = py.function(raiseMyError, .{ .doc = "Raise custom MyError", .args = &.{"msg"} }),
+    .raise_my_error_instance = py.function(
+        raiseMyErrorInstance,
+        .{ .doc = "Raise custom MyError instance with attributes", .args = &.{ "msg", "code" } },
+    ),
+    .my_error_type = py.function(myErrorType, .{ .doc = "Return the registered MyError type" }),
+    .raise_unregistered_error = py.function(raiseUnregisteredError, .{ .doc = "Raise an unregistered exception" }),
+    .new_unregistered_error = py.function(newUnregisteredError, .{ .doc = "Create an unregistered exception" }),
+    .unregistered_error_type = py.function(unregisteredErrorType, .{ .doc = "Get an unregistered exception type" }),
     .divide = py.function(divide, .{ .doc = "Divide two floats, raises ZeroDivisionError if b=0" }),
     .raise_mapped = py.function(raiseMapped, .{ .doc = "Test error mapping" }),
     .get_del_count = py.function(getDelCount, .{ .doc = "Return __del__ call count" }),
@@ -123,6 +138,16 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     // Python interop
     .import_math_pi = py.function(importMathPi, .{ .doc = "Import math.pi" }),
     .call_upper = py.function(callUpper, .{ .doc = "Call .upper() on a string" }),
+
+    // GIL release and signal checks
+    .gil_sleep_ms = py.function(gilSleepMs, .{ .doc = "Sleep with the GIL released" }),
+    .gil_probe_mark = py.function(gilProbeMark, .{ .doc = "Mark the GIL release probe as hit" }),
+    .gil_release_probe = py.function(gilReleaseProbe, .{ .doc = "Release the GIL, sleep, and check if probe ran" }),
+    .gil_sleep_then_check_signals = py.function(
+        gilSleepThenCheckSignals,
+        .{ .doc = "Sleep with the GIL released then check pending signals" },
+    ),
+    .check_signals = py.function(checkSignals, .{ .doc = "Check for pending Python signals" }),
 }).withAttrs(.{
     .VERSION = module_version,
     .DEFAULT_SIZE = default_size,
@@ -149,6 +174,8 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .DescriptorBox = DescriptorBox,
     .NewBox = NewBox,
     .DelBox = DelBox,
+}).withExceptions(.{
+    .MyError = my_error,
 });
 
 const module_version: []const u8 = "0.1.0";
@@ -585,6 +612,46 @@ fn raiseMemoryError() py.PyError {
     return py.raise(.MemoryError, "test memory error");
 }
 
+fn raiseBaseException() py.PyError {
+    return py.raise(.BaseException, "test base exception");
+}
+
+fn raiseException() py.PyError {
+    return py.raise(.Exception, "test exception");
+}
+
+fn raiseKeyboardInterrupt() py.PyError {
+    return py.raise(.KeyboardInterrupt, "test keyboard interrupt");
+}
+
+fn raiseMyError(msg: [:0]const u8) py.PyError {
+    return my_error.raise(msg);
+}
+
+fn raiseMyErrorInstance(msg: [:0]const u8, code: i64) !void {
+    const instance = try my_error.new(.{ msg, code });
+    defer instance.deinit();
+    try instance.setAttr("code", code);
+    try instance.setAttr("detail", "raised via raiseObject");
+    return my_error.raiseObject(instance);
+}
+
+fn myErrorType() !py.Object {
+    return my_error.typeObject();
+}
+
+fn raiseUnregisteredError() py.PyError {
+    return unregistered_error.raise("boom");
+}
+
+fn newUnregisteredError() !py.Object {
+    return unregistered_error.new(.{"boom"});
+}
+
+fn unregisteredErrorType() !py.Object {
+    return unregistered_error.typeObject();
+}
+
 const DivideError = error{DivideByZero};
 
 fn divide(a: f64, b: f64) !f64 {
@@ -642,6 +709,51 @@ fn callUpper(value: []const u8) ![]const u8 {
     const out = try obj.callMethod("upper", .{});
     defer out.deinit();
     return out.as([]const u8);
+}
+
+// ============================================================================
+// GIL Release and Signal Checks
+// ============================================================================
+
+var gil_probe_hit: std.atomic.Value(bool) = .init(false);
+
+fn gilSleepMs(milliseconds: i64) !void {
+    if (milliseconds < 0) return py.raise(.ValueError, "duration must be non-negative");
+    var release = py.Gil.release();
+    defer release.deinit();
+    sleepMs(milliseconds);
+}
+
+fn gilProbeMark() void {
+    gil_probe_hit.store(true, .seq_cst);
+}
+
+fn gilReleaseProbe(milliseconds: i64) !bool {
+    if (milliseconds < 0) return py.raise(.ValueError, "duration must be non-negative");
+    gil_probe_hit.store(false, .seq_cst);
+    {
+        var release = py.Gil.release();
+        defer release.deinit();
+        sleepMs(milliseconds);
+    }
+    return gil_probe_hit.load(.seq_cst);
+}
+
+fn gilSleepThenCheckSignals(milliseconds: i64) !void {
+    if (milliseconds < 0) return py.raise(.ValueError, "duration must be non-negative");
+    var release = py.Gil.release();
+    sleepMs(milliseconds);
+    release.restore();
+    try py.checkSignals();
+}
+
+fn checkSignals() !void {
+    try py.checkSignals();
+}
+
+fn sleepMs(milliseconds: i64) void {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    io.sleep(std.Io.Duration.fromMilliseconds(milliseconds), .awake) catch unreachable;
 }
 
 // ============================================================================

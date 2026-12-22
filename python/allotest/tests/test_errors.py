@@ -44,6 +44,20 @@ class TestExceptionTypes:
         with pytest.raises(MemoryError, match="test memory error"):
             allotest.raise_memory_error()
 
+    def test_base_exception(self) -> None:
+        with pytest.raises(BaseException, match="test base exception") as exc_info:
+            allotest.raise_base_exception()
+        assert type(exc_info.value) is BaseException
+
+    def test_exception(self) -> None:
+        with pytest.raises(Exception, match="test exception") as exc_info:
+            allotest.raise_exception()
+        assert type(exc_info.value) is Exception
+
+    def test_keyboard_interrupt(self) -> None:
+        with pytest.raises(KeyboardInterrupt, match="test keyboard interrupt"):
+            allotest.raise_keyboard_interrupt()
+
 
 class TestDivide:
     """Test division with error handling."""

@@ -6,6 +6,9 @@ const c = @import("ffi.zig").c;
 
 /// Built-in Python exception kinds.
 pub const Exception = enum {
+    BaseException,
+    Exception,
+    KeyboardInterrupt,
     TypeError,
     ValueError,
     RuntimeError,
@@ -36,6 +39,15 @@ pub inline fn setError(comptime kind: Exception, msg: [:0]const u8) void {
 /// Return true if a Python exception is already set.
 pub inline fn errorOccurred() bool {
     return c.PyErr_Occurred() != null;
+}
+
+/// Check for pending signals and invoke their Python handlers.
+///
+/// Returns error.PythonError when a signal handler raises (for example
+/// KeyboardInterrupt on SIGINT). Call this with the GIL held, typically after
+/// restoring the GIL from a released section.
+pub fn checkSignals() PyError!void {
+    if (c.PyErr_CheckSignals() != 0) return error.PythonError;
 }
 
 pub inline fn reraise() !void {
@@ -105,8 +117,11 @@ pub fn MakeErrorWrapper(comptime mapping: []const ErrorMap) type {
 }
 
 /// Get the C pointer for a Python exception type.
-pub fn exceptionPtr(comptime kind: Exception) *c.PyObject {
+pub fn exceptionPtr(kind: Exception) *c.PyObject {
     return switch (kind) {
+        .BaseException => c.PyExc_BaseException,
+        .Exception => c.PyExc_Exception,
+        .KeyboardInterrupt => c.PyExc_KeyboardInterrupt,
         .TypeError => c.PyExc_TypeError,
         .ValueError => c.PyExc_ValueError,
         .RuntimeError => c.PyExc_RuntimeError,

@@ -113,6 +113,55 @@ const state = try Box.payloadFrom(obj);
 state.value = 42;
 ```
 
+## Custom exceptions
+
+Declare custom exceptions with `py.exception(name, doc, base)` and attach them
+with `.withExceptions`:
+
+```zig
+const ParseError = py.exception("ParseError", "Invalid input payload.", .ValueError);
+
+pub const MODULE = py.module("Example module", .{
+    .parse = py.function(parse, .{}),
+}).withExceptions(.{
+    .ParseError = ParseError,
+});
+
+fn parse() py.PyError!void {
+    return ParseError.raise("unexpected token");
+}
+```
+
+Registration creates the exception type under the fully qualified name
+`<module>.<Name>` with the docstring and exposes it on the module. Use
+`ParseError.new(.{msg})` to construct an instance, `ParseError.raiseObject(obj)`
+to raise an instance with attributes, and `ParseError.typeObject()` for an
+owned reference to the registered type. Calling these before registration
+raises a safe `RuntimeError`.
+
+## Releasing the GIL and checking signals
+
+Use `py.Gil.release()` to let other Python threads run during blocking or
+CPU-heavy native work, and `py.checkSignals()` to deliver pending signals:
+
+```zig
+fn compute(iterations: usize) py.PyError!u64 {
+    var total: u64 = 0;
+    for (0..iterations) |_| {
+        var release = py.Gil.release();
+        defer release.deinit();  // reacquire before touching Python
+        total += nativeWorkStep();
+        // Only pure Zig here: do not touch Python objects with the GIL released.
+    }
+    try py.checkSignals();
+    return total;
+}
+```
+
+`release.restore()` explicitly reacquires the GIL if you need it back before
+the guard's scope ends. The guard's `deinit()` also reacquires it. Never touch
+Python objects or borrow Python slices while the GIL is released.
+
 ## Wrapper types
 
 Prefer the alloconda wrapper types (`py.Object`, `py.List`, `py.Dict`, `py.Tuple`,

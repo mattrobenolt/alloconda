@@ -1,0 +1,62 @@
+"""Tests for custom exception types."""
+
+import pytest
+
+import allotest
+
+
+class TestCustomExceptionRegistration:
+    def test_exception_registered_on_module(self) -> None:
+        assert issubclass(allotest.MyError, Exception)
+        assert issubclass(allotest.MyError, BaseException)
+        assert allotest.MyError.__name__ == "MyError"
+        assert allotest.MyError.__module__ == "_allotest"
+        assert allotest.MyError.__doc__ == "Custom test exception."
+
+    def test_type_object_returns_registered_type(self) -> None:
+        assert allotest.my_error_type() is allotest.MyError
+
+    def test_python_construction(self) -> None:
+        err = allotest.MyError("hello", 42)
+        assert isinstance(err, Exception)
+        assert err.args == ("hello", 42)
+
+
+class TestCustomExceptionRaising:
+    def test_raise_with_message(self) -> None:
+        with pytest.raises(allotest.MyError, match="something went wrong") as exc_info:
+            allotest.raise_my_error("something went wrong")
+        assert isinstance(exc_info.value, Exception)
+        assert exc_info.value.args == ("something went wrong",)
+
+    def test_raise_object_with_attributes(self) -> None:
+        with pytest.raises(allotest.MyError) as exc_info:
+            allotest.raise_my_error_instance("bad input", 7)
+        err = exc_info.value
+        assert isinstance(err, Exception)
+        assert err.args == ("bad input", 7)
+        assert err.code == 7
+        assert err.detail == "raised via raiseObject"
+        assert "bad input" in str(err)
+
+    def test_custom_exception_caught_as_base(self) -> None:
+        caught = False
+        try:
+            allotest.raise_my_error("as base")
+        except allotest.MyError as err:
+            caught = isinstance(err, Exception)
+        assert caught
+
+
+class TestUnregisteredException:
+    def test_raise_before_registration_is_safe(self) -> None:
+        with pytest.raises(RuntimeError, match="not registered"):
+            allotest.raise_unregistered_error()
+
+    def test_new_before_registration_is_safe(self) -> None:
+        with pytest.raises(RuntimeError, match="not registered"):
+            allotest.new_unregistered_error()
+
+    def test_type_object_before_registration_is_safe(self) -> None:
+        with pytest.raises(RuntimeError, match="not registered"):
+            allotest.unregistered_error_type()

@@ -152,6 +152,11 @@ pub const PyModule = struct {
     pub inline fn addObject(obj: *c.PyObject, name: [:0]const u8, value: *c.PyObject) !void {
         return voidOrError(c.PyModule_AddObject(obj, @ptrCast(name.ptr), value));
     }
+
+    /// Adds a new reference to `value` without stealing the caller's reference.
+    pub inline fn addObjectRef(obj: *c.PyObject, name: [:0]const u8, value: *c.PyObject) !void {
+        return voidOrError(c.PyModule_AddObjectRef(obj, @ptrCast(name.ptr), value));
+    }
 };
 
 /// C API analog: PyType_* helpers.

@@ -1097,6 +1097,26 @@ pub const Tuple = struct {
 pub const Gil = struct {
     state: c.PyGILState_STATE,
 
+    /// Guard that keeps the GIL released until the section ends.
+    ///
+    /// While this guard is active the current thread must not touch Python
+    /// objects, call CPython APIs, or read borrowed Python slices. Reacquire
+    /// the GIL with `restore()` or `deinit()` before doing any of those.
+    pub const Release = struct {
+        thread_state: *c.PyThreadState,
+
+        /// Reacquire the GIL and invalidate this guard.
+        pub fn restore(self: *Release) void {
+            self.deinit();
+        }
+
+        /// Reacquire the GIL.
+        pub fn deinit(self: *Release) void {
+            c.PyEval_RestoreThread(self.thread_state);
+            self.* = undefined;
+        }
+    };
+
     /// Acquire the GIL and return a guard.
     pub fn acquire() Gil {
         return .{ .state = c.PyGILState_Ensure() };
@@ -1107,7 +1127,129 @@ pub const Gil = struct {
         c.PyGILState_Release(self.state);
         self.* = undefined;
     }
+
+    /// Release the GIL and return a guard that restores it.
+    ///
+    /// Use this around blocking or CPU-heavy native work. The released section
+    /// must not touch Python objects; restore the GIL before returning to
+    /// Python or calling `py.checkSignals()`.
+    pub fn release() Release {
+        const thread_state = c.PyEval_SaveThread() orelse {
+            @panic("PyEval_SaveThread returned null; the GIL must be held before releasing");
+        };
+        return .{ .thread_state = thread_state };
+    }
 };
+
+/// Definition of a custom Python exception type.
+///
+/// Create with `py.exception` and register it on a module with
+/// `Module.withExceptions`. Calling methods before registration sets a
+/// RuntimeError instead of touching an uninitialized type pointer.
+pub const ExceptionDef = struct {
+    name: [:0]const u8,
+    doc: [:0]const u8,
+    base: errors.Exception,
+    type_ref: *?*c.PyObject,
+
+    /// Create the exception type and add it to a module under `attr_name`.
+    pub fn addToModule(
+        self: ExceptionDef,
+        module_obj: *c.PyObject,
+        full_name: [:0]const u8,
+        attr_name: [:0]const u8,
+    ) PyError!void {
+        const doc_ptr: [*c]const u8 = if (self.doc.len == 0) null else @ptrCast(self.doc.ptr);
+        const raw_type = c.PyErr_NewExceptionWithDoc(
+            @ptrCast(full_name.ptr),
+            doc_ptr,
+            errors.exceptionPtr(self.base),
+            null,
+        );
+        if (raw_type == null) return error.PythonError;
+        const type_ptr: *c.PyObject = @ptrCast(raw_type);
+        errdefer PyObject.decRef(type_ptr);
+
+        // Keep our own reference for the definition's static lifetime so
+        // methods stay valid even if module creation fails later.
+        try ffi.PyModule.addObjectRef(module_obj, attr_name, type_ptr);
+        self.type_ref.* = type_ptr;
+    }
+
+    /// Create a new instance of this exception with the given args tuple.
+    pub fn new(self: ExceptionDef, args: anytype) PyError!Object {
+        const type_ptr = self.registeredPtr() orelse return self.raiseUnregistered();
+        return Object.borrowed(type_ptr).call(args);
+    }
+
+    /// Raise this exception with a message.
+    pub fn raise(self: ExceptionDef, msg: [:0]const u8) PyError {
+        const type_ptr = self.registeredPtr() orelse return self.raiseUnregistered();
+        _ = c.PyErr_SetString(type_ptr, msg);
+        return error.PythonError;
+    }
+
+    /// Raise an existing exception instance (or value) with this exception type.
+    pub fn raiseObject(self: ExceptionDef, obj: Object) PyError {
+        const type_ptr = self.registeredPtr() orelse return self.raiseUnregistered();
+        c.PyErr_SetObject(type_ptr, obj.ptr);
+        return error.PythonError;
+    }
+
+    /// Return an owned reference to the registered exception type object.
+    pub fn typeObject(self: ExceptionDef) PyError!Object {
+        const type_ptr = self.registeredPtr() orelse return self.raiseUnregistered();
+        PyObject.incRef(type_ptr);
+        return .owned(type_ptr);
+    }
+
+    fn registeredPtr(self: ExceptionDef) ?*c.PyObject {
+        return self.type_ref.*;
+    }
+
+    fn raiseUnregistered(self: ExceptionDef) PyError {
+        var buf: [160]u8 = undefined;
+        const msg = mem.printSentinel(
+            &buf,
+            "exception {s} is not registered; add it with Module.withExceptions",
+            .{self.name[0..self.name.len]},
+            0,
+        ) catch "exception type is not registered";
+        errors.setError(.RuntimeError, msg);
+        return error.PythonError;
+    }
+};
+
+/// Define a custom Python exception type for `Module.withExceptions`.
+///
+/// The `name` may be plain (`"MyError"`) or already prefixed with the module
+/// name. Registration creates the type with the fully qualified name
+/// `<module>.<Name>` and stores its pointer in the definition's static storage.
+pub fn exception(
+    comptime name: [:0]const u8,
+    comptime doc: [:0]const u8,
+    comptime base: errors.Exception,
+) ExceptionDef {
+    return .{
+        .name = name,
+        .doc = doc,
+        .base = base,
+        .type_ref = &ExceptionStorage(name, doc, base).type_ref,
+    };
+}
+
+/// Per-definition runtime storage. The comptime key gives each distinct
+/// definition its own type so separate exceptions do not share storage.
+fn ExceptionStorage(
+    comptime name: [:0]const u8,
+    comptime doc: [:0]const u8,
+    comptime base: errors.Exception,
+) type {
+    return struct {
+        const key = .{ name, doc, base };
+        var type_ref: ?*c.PyObject = null;
+    };
+}
 
 /// Return true if the object is Python None.
 inline fn checkNone(obj: *c.PyObject) bool {

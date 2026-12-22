@@ -15,6 +15,8 @@ across Python versions and platforms.
 | `test_basic.py` | Function binding, argument parsing, type conversions |
 | `test_types.py` | List, Dict, Tuple, and Bytes operations |
 | `test_errors.py` | All exception types and error mapping |
+| `test_exceptions.py` | Custom exception registration, instances, and unregistered safety |
+| `test_gil.py` | GIL release guards and signal checks |
 | `test_objects.py` | Object methods, attributes, callables, type checks |
 | `test_classes.py` | Class definitions, self parameter, multiple classes |
 | `test_interop.py` | Python module imports and method calls |
@@ -53,9 +55,17 @@ across Python versions and platforms.
 - Type checking (`isCallable`, `isNone`, `isUnicode`, etc.)
 
 ### Error Handling
-- All exception types: `TypeError`, `ValueError`, `RuntimeError`, `MemoryError`,
-  `OverflowError`, `ZeroDivisionError`, `AttributeError`, `IndexError`, `KeyError`
+- All exception types: `BaseException`, `Exception`, `KeyboardInterrupt`,
+  `TypeError`, `ValueError`, `RuntimeError`, `MemoryError`, `OverflowError`,
+  `ZeroDivisionError`, `AttributeError`, `IndexError`, `KeyError`
 - Error mapping via `raiseError`
+- Custom exception definitions with `py.exception`, `Module.withExceptions`,
+  `raise`, `new`, `raiseObject`, and `typeObject`
+
+### GIL and Signals
+- `Gil.release()` guard with `restore()` / `deinit()`
+- `Gil.acquire()` for native threads
+- `checkSignals()` propagation
 
 ### Classes
 - Basic class definitions

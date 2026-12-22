@@ -103,9 +103,52 @@ return py.raise(.ValueError, "value out of range");
 return py.raise(.KeyError, "missing key");
 ```
 
-Available exception types: `TypeError`, `ValueError`, `RuntimeError`,
-`KeyError`, `IndexError`, `AttributeError`, `OverflowError`, `ZeroDivisionError`,
-`MemoryError`, `StopIteration`, `OSError`, `PermissionError`.
+Available exception types: `BaseException`, `Exception`, `KeyboardInterrupt`,
+`TypeError`, `ValueError`, `RuntimeError`, `KeyError`, `IndexError`,
+`AttributeError`, `OverflowError`, `ZeroDivisionError`, `MemoryError`,
+`StopIteration`, `OSError`, `PermissionError`.
+
+### Custom exceptions
+
+Define a custom exception with `py.exception(name, doc, base)` and register it
+on the module with `Module.withExceptions`. Registration creates the Python
+exception class with the fully qualified name `<module>.<Name>`, attaches the
+docstring, exposes it as a module attribute, and stores its type pointer in the
+definition.
+
+```zig
+const MyError = py.exception("MyError", "Raised when processing fails.", .Exception);
+
+pub const MODULE = py.module("Example module", .{
+    .run = py.function(run, .{}),
+}).withExceptions(.{
+    .MyError = MyError,
+});
+
+fn run() py.PyError!void {
+    return MyError.raise("processing failed");
+}
+```
+
+The base can be any built-in exception kind, such as `.Exception`,
+`.BaseException`, `.ValueError`, or `.KeyboardInterrupt`.
+
+Use `new` to construct an instance with an args tuple, set attributes, and
+`raiseObject` to raise it with `PyErr_SetObject`:
+
+```zig
+fn failWithCode(msg: [:0]const u8, code: i64) py.PyError!void {
+    const err = try MyError.new(.{ msg, code });
+    defer err.deinit();
+    try err.setAttr("code", code);
+    return MyError.raiseObject(err);
+}
+```
+
+`typeObject()` returns an owned reference to the registered exception type for
+advanced use. If a definition has not been registered, `raise`, `new`,
+`raiseObject`, and `typeObject` safely raise a `RuntimeError` explaining that
+the exception is not registered instead of dereferencing a missing type.
 
 ### Mapping Zig errors
 

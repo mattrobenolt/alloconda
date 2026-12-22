@@ -85,6 +85,15 @@ def raise_attribute_error() -> None: ...
 def raise_index_error() -> None: ...
 def raise_key_error() -> None: ...
 def raise_memory_error() -> None: ...
+def raise_base_exception() -> None: ...
+def raise_exception() -> None: ...
+def raise_keyboard_interrupt() -> None: ...
+def raise_my_error(msg: str) -> None: ...
+def raise_my_error_instance(msg: str, code: int) -> None: ...
+def my_error_type() -> type[MyError]: ...
+def raise_unregistered_error() -> None: ...
+def new_unregistered_error() -> object: ...
+def unregistered_error_type() -> type[Exception]: ...
 def divide(a: float, b: float) -> float: ...
 def raise_mapped(kind: str) -> None: ...
 def get_del_count() -> int: ...
@@ -93,6 +102,13 @@ def reset_del_count() -> None: ...
 # Python interop
 def import_math_pi() -> float: ...
 def call_upper(value: str) -> str: ...
+
+# GIL release and signal checks
+def gil_sleep_ms(milliseconds: int) -> None: ...
+def gil_probe_mark() -> None: ...
+def gil_release_probe(milliseconds: int) -> bool: ...
+def gil_sleep_then_check_signals(milliseconds: int) -> None: ...
+def check_signals() -> None: ...
 
 # Class wrapper checks
 def baseadder_expect(obj: Any) -> bool: ...
@@ -108,6 +124,10 @@ OPTIONAL: str | None
 PI: float
 
 # Classes
+class MyError(Exception):
+    code: int
+    detail: str
+
 class BaseAdder:
     def __init__(self) -> None: ...
     def add(self, a: int, b: int) -> int: ...
@@ -280,6 +300,7 @@ __all__ = [
     "InitBox",
     "IterCounter",
     "MethodKinds",
+    "MyError",
     "NewBox",
     "NumberBox",
     "PayloadBox",
@@ -298,6 +319,7 @@ __all__ = [
     "bytes_view_len",
     "bytes_view_sum",
     "call_upper",
+    "check_signals",
     "dict_create",
     "dict_get",
     "dict_keys",
@@ -305,6 +327,10 @@ __all__ = [
     "dict_set",
     "divide",
     "get_del_count",
+    "gil_probe_mark",
+    "gil_release_probe",
+    "gil_sleep_ms",
+    "gil_sleep_then_check_signals",
     "identity_bool",
     "identity_bytes",
     "identity_float",
@@ -332,6 +358,8 @@ __all__ = [
     "list_sum",
     "mask_u32",
     "mask_u64",
+    "my_error_type",
+    "new_unregistered_error",
     "obj_call0",
     "obj_call1",
     "obj_call2",
@@ -344,13 +372,19 @@ __all__ = [
     "payloadbox_expect",
     "payloadbox_payload_from",
     "raise_attribute_error",
+    "raise_base_exception",
+    "raise_exception",
     "raise_index_error",
     "raise_key_error",
+    "raise_keyboard_interrupt",
     "raise_mapped",
     "raise_memory_error",
+    "raise_my_error",
+    "raise_my_error_instance",
     "raise_overflow_error",
     "raise_runtime_error",
     "raise_type_error",
+    "raise_unregistered_error",
     "raise_value_error",
     "raise_zero_division",
     "reset_del_count",
@@ -358,5 +392,6 @@ __all__ = [
     "tuple_create_manual",
     "tuple_get",
     "tuple_len",
+    "unregistered_error_type",
     "write_all",
 ]
