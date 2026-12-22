@@ -210,11 +210,7 @@ const State = struct {
     }
 
     pub fn traverse(self: *State, visit: py.c.visitproc, arg: ?*anyopaque) c_int {
-        if (self.child) |obj| {
-            const visit_fn = visit orelse return 0;
-            return visit_fn(obj.ptr, arg);
-        }
-        return 0;
+        return py.visitOptional(self.child, visit, arg);
     }
 
     pub fn clear(self: *State) void {
@@ -416,10 +412,16 @@ Never touch Python objects or borrow Python slices while the GIL is released.
 ## Wrapper types
 
 Prefer the alloconda wrapper types (`py.Object`, `py.List`, `py.Dict`, `py.Tuple`,
-`py.Bytes`, `py.BytesView`) instead of raw CPython calls. Use `py.ffi.c` only when
-the wrappers do not expose what you need. For bytes-like inputs, `py.Bytes.fromObjectOwned`
-accepts bytes or buffer-capable objects, copying when needed to return owned bytes.
-Use `py.BytesView` for zero-copy access to bytes or buffer-backed inputs.
+`py.Bytes`, `py.BytesView`, `py.Sequence`, `py.Iterator`) instead of raw CPython
+calls. Use `py.ffi.c` only when the wrappers do not expose what you need. For
+bytes-like inputs, `py.Bytes.fromObjectOwned` accepts bytes or buffer-capable
+objects, copying when needed to return owned bytes. Use `py.BytesView` for
+zero-copy access to bytes or buffer-backed inputs. `py.Sequence` wraps
+`PySequence_Fast` for list/tuple iteration, `py.Iterator` wraps
+`PyObject_GetIter`/`PyIter_Next`, and `Object.mappingItems()` wraps
+`PyMapping_Items`. In payload `traverse` hooks, `py.visit(obj, visit, arg)` and
+`py.visitOptional(obj, visit, arg)` handle the null `visitproc` check and
+propagate the visit return code.
 
 ## IO Adapters
 

@@ -34,6 +34,41 @@ zig fetch --save git+https://github.com/mattrobenolt/alloconda?ref=main
 
 This adds alloconda to your dependencies with a pinned commit hash.
 
+If the dependency is marked `.lazy = true` in `build.zig.zon`:
+
+```zig
+.alloconda = .{
+    .url = "git+https://github.com/mattrobenolt/alloconda?ref=main",
+    .hash = "...",
+    .lazy = true,
+},
+```
+
+then `build.zig` uses `b.lazyImport` instead of a top-level
+`@import("alloconda")`:
+
+```zig
+const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+
+    if (b.lazyImport(@This(), "alloconda")) |alloconda_build| {
+        const alloconda = b.dependency("alloconda", .{
+            .target = target,
+            .optimize = optimize,
+        });
+        // ... create the bindings module and call
+        // alloconda_build.addPythonLibrary(...)
+    }
+}
+```
+
+`lazyImport` returns `null` while the dependency is being fetched and asks the
+build runner to fetch it; the build then runs again with the imported build
+helper. The rest of the setup works the same inside the `if` block.
+
 ## Step 3: Update build.zig
 
 Import alloconda's build helpers and create a Python library target.
@@ -99,7 +134,8 @@ pub fn build(b: *std.Build) void {
 
 Key changes:
 
-1. Import `alloconda_build` at the top
+1. Import `alloconda_build` at the top (or with `b.lazyImport` for a lazy
+   dependency)
 2. Get the alloconda dependency with `b.dependency("alloconda", ...)`
 3. Create a module for your Python bindings that imports `alloconda`
 4. Use `alloconda_build.addPythonLibrary()` to create the shared library

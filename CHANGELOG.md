@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Ownership transfer helpers `intoObject()` on `py.Object`, `py.Bytes`,
+  `py.List`, `py.Dict`, and `py.Tuple`: an owned reference moves without an
+  incref and a borrowed wrapper is incref'd, returning an owned `py.Object` and
+  consuming the source wrapper.
+- `py.Sequence` (`PySequence_Fast`) and `py.Iterator` (`PyObject_GetIter` /
+  `PyIter_Next`) wrappers, `Object.fastSequence()`, `Object.iter()`, and
+  `Object.mappingItems()` (`PyMapping_Items`), backed by `py.ffi.PySequence`,
+  `py.ffi.PyIter`, and `py.ffi.PyMapping` helpers.
+- `py.visit` and `py.visitOptional` GC traversal helpers for payload
+  `traverse` hooks, handling the null `visitproc` check and optional objects.
 - Python 3.15 support for extension targets and wheels, which now cover Python
   3.11 through 3.15. The `alloconda` CLI and build backend require Python 3.14
   or newer. Example projects and test matrices were updated for the 3.11–3.15
@@ -55,6 +65,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- `Object.deinit()` on a borrowed wrapper is now a safe no-op, so
+  `defer value.deinit()` works uniformly for borrowed and owned wrappers.
+- Documented `toObject()` as returning a new owned reference without consuming
+  the source wrapper, and documented the `b.lazyImport(@This(), "alloconda")`
+  pattern for projects that mark alloconda as a lazy dependency in
+  `build.zig.zon`.
 - Ported to Zig 0.17. The Python C API bindings are translated at build time
   with the official `translate-c` package (pinned as the `translate_c`
   dependency) instead of `@cImport`.
@@ -93,6 +109,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Removed the debug-build panic when `deinit()` is called on a borrowed
+  `py.Object`; borrowed wrappers now release nothing.
 - Fixed `alloconda wheel` crashing when `[tool.alloconda] python-version` is a
   list. A single-element list is accepted as the wheel's version; a
   multi-element list raises a clear error pointing to `--python-version` or

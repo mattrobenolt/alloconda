@@ -3,7 +3,6 @@ const fmt = std.fmt;
 const Io = std.Io;
 const mem = std.mem;
 const Allocator = mem.Allocator;
-const builtin = @import("builtin");
 
 const errors = @import("errors.zig");
 const PyError = errors.PyError;
@@ -17,10 +16,13 @@ const PyDict = ffi.PyDict;
 const PyErr = ffi.PyErr;
 const PyFloat = ffi.PyFloat;
 const PyImport = ffi.PyImport;
+const PyIter = ffi.PyIter;
 const PyList = ffi.PyList;
 const PyLong = ffi.PyLong;
+const PyMapping = ffi.PyMapping;
 const PyMemoryView = ffi.PyMemoryView;
 const PyObject = ffi.PyObject;
+const PySequence = ffi.PySequence;
 const PyTuple = ffi.PyTuple;
 const PyType = ffi.PyType;
 const PyUnicode = ffi.PyUnicode;
@@ -42,11 +44,10 @@ pub const Object = struct {
     }
 
     /// Release the reference if owned.
+    ///
+    /// `deinit()` on a borrowed wrapper is a no-op, so `defer value.deinit()`
+    /// works uniformly for owned and borrowed values.
     pub fn deinit(self: Object) void {
-        if (builtin.mode == .debug and !self.owns_ref) {
-            // Catch calling deinit on borrowed references - this is always a bug
-            @panic("deinit() called on borrowed Object - this is a bug");
-        }
         if (self.owns_ref) PyObject.decRef(self.ptr);
     }
 
@@ -54,6 +55,16 @@ pub const Object = struct {
     pub fn incref(self: Object) Object {
         PyObject.incRef(self.ptr);
         return .{ .ptr = self.ptr, .owns_ref = true };
+    }
+
+    /// Consume this wrapper and return an owned Object.
+    ///
+    /// An owned reference is transferred without an extra incref; a borrowed
+    /// wrapper is incref'd. The source wrapper must not be used or `deinit`ed
+    /// afterwards.
+    pub fn intoObject(self: Object) Object {
+        if (self.owns_ref) return self;
+        return self.incref();
     }
 
     /// Convert to a Zig value.
@@ -77,6 +88,27 @@ pub const Object = struct {
     pub fn toPyObject(self: Object) PyError!*c.PyObject {
         if (!self.owns_ref) PyObject.incRef(self.ptr);
         return self.ptr;
+    }
+
+    /// Return an iterator over this object (`PyObject_GetIter`).
+    ///
+    /// The returned `Iterator` owns the iterator reference.
+    pub fn iter(self: Object) PyError!Iterator {
+        return Iterator.fromObject(self);
+    }
+
+    /// Materialize this object as a sequence (`PySequence_Fast`).
+    ///
+    /// The returned `Sequence` owns the list or tuple reference.
+    pub fn fastSequence(self: Object, message: [:0]const u8) PyError!Sequence {
+        return Sequence.fast(self, message);
+    }
+
+    /// Return a list of `(key, value)` pairs from `PyMapping_Items`.
+    ///
+    /// The returned `List` owns the new list reference.
+    pub fn mappingItems(self: Object) PyError!List {
+        return .{ .obj = .owned(try PyMapping.items(self.ptr)) };
     }
 
     /// Check if the object is callable.
@@ -269,8 +301,19 @@ pub const Bytes = struct {
     }
 
     /// Return a new owned Object referencing the same bytes object.
+    ///
+    /// Increments the refcount; this wrapper remains valid and an owned
+    /// wrapper must still be released with `deinit()`.
     pub fn toObject(self: Bytes) PyError!Object {
         return self.obj.incref();
+    }
+
+    /// Consume this wrapper and return an owned Object.
+    ///
+    /// Transfers an owned reference without incref, or increfs a borrowed
+    /// wrapper. The source wrapper must not be used or `deinit`ed afterwards.
+    pub fn intoObject(self: Bytes) Object {
+        return self.obj.intoObject();
     }
 
     /// Borrow a bytes object without changing refcount.
@@ -283,7 +326,7 @@ pub const Bytes = struct {
         return .{ .obj = .owned(ptr) };
     }
 
-    /// Release the reference if owned.
+    /// Release the reference if owned; no-op for borrowed wrappers.
     pub fn deinit(self: Bytes) void {
         self.obj.deinit();
     }
@@ -763,8 +806,19 @@ pub const List = struct {
     }
 
     /// Return a new owned Object referencing the same list.
+    ///
+    /// Increments the refcount; this wrapper remains valid and an owned
+    /// wrapper must still be released with `deinit()`.
     pub fn toObject(self: List) PyError!Object {
         return self.obj.incref();
+    }
+
+    /// Consume this wrapper and return an owned Object.
+    ///
+    /// Transfers an owned reference without incref, or increfs a borrowed
+    /// wrapper. The source wrapper must not be used or `deinit`ed afterwards.
+    pub fn intoObject(self: List) Object {
+        return self.obj.intoObject();
     }
 
     /// Own a list reference.
@@ -807,7 +861,7 @@ pub const List = struct {
         return list;
     }
 
-    /// Release the reference if owned.
+    /// Release the reference if owned; no-op for borrowed wrappers.
     pub fn deinit(self: List) void {
         self.obj.deinit();
     }
@@ -872,8 +926,19 @@ pub const Dict = struct {
     }
 
     /// Return a new owned Object referencing the same dict.
+    ///
+    /// Increments the refcount; this wrapper remains valid and an owned
+    /// wrapper must still be released with `deinit()`.
     pub fn toObject(self: Dict) PyError!Object {
         return self.obj.incref();
+    }
+
+    /// Consume this wrapper and return an owned Object.
+    ///
+    /// Transfers an owned reference without incref, or increfs a borrowed
+    /// wrapper. The source wrapper must not be used or `deinit`ed afterwards.
+    pub fn intoObject(self: Dict) Object {
+        return self.obj.intoObject();
     }
 
     /// Own a dict reference.
@@ -901,7 +966,7 @@ pub const Dict = struct {
         return dict;
     }
 
-    /// Release the reference if owned.
+    /// Release the reference if owned; no-op for borrowed wrappers.
     pub fn deinit(self: Dict) void {
         self.obj.deinit();
     }
@@ -1015,8 +1080,19 @@ pub const Tuple = struct {
     }
 
     /// Return a new owned Object referencing the same tuple.
+    ///
+    /// Increments the refcount; this wrapper remains valid and an owned
+    /// wrapper must still be released with `deinit()`.
     pub fn toObject(self: Tuple) PyError!Object {
         return self.obj.incref();
+    }
+
+    /// Consume this wrapper and return an owned Object.
+    ///
+    /// Transfers an owned reference without incref, or increfs a borrowed
+    /// wrapper. The source wrapper must not be used or `deinit`ed afterwards.
+    pub fn intoObject(self: Tuple) Object {
+        return self.obj.intoObject();
     }
 
     /// Own a tuple reference.
@@ -1062,7 +1138,7 @@ pub const Tuple = struct {
         return .owned(tuple_obj);
     }
 
-    /// Release the reference if owned.
+    /// Release the reference if owned; no-op for borrowed wrappers.
     pub fn deinit(self: Tuple) void {
         self.obj.deinit();
     }
@@ -1098,6 +1174,63 @@ pub const Tuple = struct {
             buffer[i] = value;
         }
         return buffer;
+    }
+};
+
+/// Wrapper for a Python sequence materialized with `PySequence_Fast`.
+pub const Sequence = struct {
+    obj: Object,
+
+    /// Materialize `obj` as a list or tuple via `PySequence_Fast`.
+    ///
+    /// Exact lists and tuples are returned as-is with an incremented
+    /// reference; other iterables are converted to a new list. Owns the
+    /// result.
+    pub fn fast(obj: Object, message: [:0]const u8) PyError!Sequence {
+        return .{ .obj = .owned(try PySequence.fast(obj.ptr, message)) };
+    }
+
+    /// Release the reference if owned; no-op for borrowed wrappers.
+    pub fn deinit(self: Sequence) void {
+        self.obj.deinit();
+    }
+
+    /// Return the sequence length.
+    pub fn len(self: Sequence) PyError!usize {
+        return PySequence.size(self.obj.ptr);
+    }
+
+    /// Return an owned item at `index`.
+    ///
+    /// `PySequence_GetItem` returns a new reference, so the result is owned.
+    pub fn get(self: Sequence, index: usize) PyError!Object {
+        return .owned(try PySequence.getItem(self.obj.ptr, index));
+    }
+};
+
+/// Wrapper for a Python iterator obtained with `PyObject_GetIter`.
+pub const Iterator = struct {
+    obj: Object,
+
+    /// Create an iterator over `obj` (`PyObject_GetIter`).
+    ///
+    /// The returned `Iterator` owns the iterator reference.
+    pub fn fromObject(obj: Object) PyError!Iterator {
+        return .{ .obj = .owned(try PyIter.iter(obj.ptr)) };
+    }
+
+    /// Release the reference if owned; no-op for borrowed wrappers.
+    pub fn deinit(self: Iterator) void {
+        self.obj.deinit();
+    }
+
+    /// Return the next owned item, or null at exhaustion.
+    ///
+    /// Pending Python exceptions raised by the iterator are propagated.
+    pub fn next(self: Iterator) PyError!?Object {
+        const item = try PyIter.next(self.obj.ptr);
+        if (item == null) return null;
+        return .owned(item.?);
     }
 };
 
@@ -1567,7 +1700,54 @@ pub fn none() Object {
     return .borrowed(ffi.pyNone());
 }
 
+/// Visit an object from a GC `traverse` hook.
+///
+/// Returns 0 when `visit_fn` is null; otherwise calls `visit_fn(obj.ptr, arg)`
+/// and propagates its return code.
+pub fn visit(obj: Object, visit_fn: c.visitproc, arg: ?*anyopaque) c_int {
+    const visit_cb = visit_fn orelse return 0;
+    return visit_cb(obj.ptr, arg);
+}
+
+/// Visit an optional object from a GC `traverse` hook.
+///
+/// Returns 0 when the object is absent or `visit_fn` is null.
+pub fn visitOptional(obj: ?Object, visit_fn: c.visitproc, arg: ?*anyopaque) c_int {
+    const value = obj orelse return 0;
+    return visit(value, visit_fn, arg);
+}
+
 /// Check if a type is optional.
 pub fn isOptionalType(comptime T: type) bool {
     return @typeInfo(T) == .optional;
+}
+
+test "visit helpers handle null callbacks and optional objects" {
+    const Probe = struct {
+        var calls: usize = 0;
+        var last_arg: ?*anyopaque = null;
+
+        fn callback(_: [*c]c.PyObject, arg: ?*anyopaque) callconv(.c) c_int {
+            calls += 1;
+            last_arg = arg;
+            return 1;
+        }
+    };
+
+    Probe.calls = 0;
+    Probe.last_arg = null;
+
+    const dummy: *c.PyObject = @ptrFromInt(@alignOf(c.PyObject));
+    const obj: Object = .borrowed(dummy);
+    var marker: u8 = 0;
+    const arg: ?*anyopaque = @ptrCast(&marker);
+
+    try std.testing.expectEqual(@as(c_int, 0), visit(obj, null, arg));
+    try std.testing.expectEqual(@as(c_int, 0), visitOptional(null, Probe.callback, arg));
+    try std.testing.expectEqual(@as(c_int, 0), visitOptional(null, null, arg));
+    try std.testing.expectEqual(@as(c_int, 1), visit(obj, Probe.callback, arg));
+    try std.testing.expectEqual(@as(usize, 1), Probe.calls);
+    try std.testing.expect(Probe.last_arg == arg);
+    try std.testing.expectEqual(@as(c_int, 1), visitOptional(obj, Probe.callback, arg));
+    try std.testing.expectEqual(@as(usize, 2), Probe.calls);
 }

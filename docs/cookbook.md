@@ -165,11 +165,7 @@ const State = struct {
     }
 
     pub fn traverse(self: *State, visit: py.c.visitproc, arg: ?*anyopaque) c_int {
-        if (self.owner) |obj| {
-            const visit_fn = visit orelse return 0;
-            return visit_fn(obj.ptr, arg);
-        }
-        return 0;
+        return py.visitOptional(self.owner, visit, arg);
     }
 
     pub fn clear(self: *State) void {
@@ -288,11 +284,15 @@ boilerplate. These are the common patterns:
 
 - `py.Object.borrowed` does not change refcounts; `py.Object.owned` wraps a
   reference you already own.
+- `deinit()` on a borrowed wrapper is a no-op, so `defer value.deinit()` works
+  uniformly for owned and borrowed values.
 - `py.Object.from(value)` creates a new owned reference and never consumes an
   owned wrapper argument. `toPyObject()` returns a raw pointer for returning to
   Python (transferring an owned wrapper's reference, or incref'ing a borrowed
   one), and `toObject()` returns a new owned wrapper that increments the
-  refcount.
+  refcount without consuming the source. `intoObject()` consumes the wrapper
+  and returns an owned `Object`, transferring an owned reference without
+  incref or incref'ing a borrowed one.
 - `fromObject(...)` for `py.Bytes`/`py.List`/`py.Dict`/`py.Tuple` returns a
   borrowed wrapper.
 - Helper methods (`setAttr`, `call`, `List.set`, `List.append`, `Dict.setItem`,

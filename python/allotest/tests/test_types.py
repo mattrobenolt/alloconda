@@ -1,5 +1,9 @@
 """Tests for List, Dict, Tuple, Bytes, and Buffer operations."""
 
+import gc
+import sys
+import weakref
+
 import pytest
 
 import allotest
@@ -308,3 +312,165 @@ class TestTuple:
         result = allotest.tuple_create_manual(5, -1)
         assert result == (5, -1)
         assert isinstance(result, tuple)
+
+
+class TestOwnershipSafety:
+    """Test borrowed deinit no-ops and consuming intoObject transfers."""
+
+    def test_borrowed_deinit_noop_preserves_item_and_refcount(self) -> None:
+        sentinel = object()
+        lst = [sentinel]
+        before = sys.getrefcount(sentinel)
+        result = allotest.borrowed_deinit_noop(lst, 0)
+        assert result is sentinel
+        assert sys.getrefcount(sentinel) == before + 1
+        del result
+        assert sys.getrefcount(sentinel) == before
+        assert lst == [sentinel]
+
+    def test_none_deinit_noop_returns_none(self) -> None:
+        assert allotest.none_deinit_noop() is None
+
+    def test_tuple_into_object_owned_transfers_without_leak(self) -> None:
+        class Target:
+            pass
+
+        target = Target()
+        ref = weakref.ref(target)
+        result = allotest.tuple_into_owned(target)
+        assert result == (target,)
+        assert result[0] is target
+        del target
+        assert ref() is not None
+        del result
+        gc.collect()
+        assert ref() is None
+
+    def test_tuple_into_object_from_borrowed_increfs(self) -> None:
+        value = (1, 2, 3)
+        before = sys.getrefcount(value)
+        result = allotest.tuple_into_borrowed(value)
+        assert result is value
+        assert sys.getrefcount(value) == before + 1
+        del result
+        assert sys.getrefcount(value) == before
+
+    def test_object_into_object_from_borrowed_increfs(self) -> None:
+        value = object()
+        before = sys.getrefcount(value)
+        result = allotest.object_into_borrowed(value)
+        assert result is value
+        assert sys.getrefcount(value) == before + 1
+        del result
+        assert sys.getrefcount(value) == before
+
+    def test_bytes_into_object_owned(self) -> None:
+        assert allotest.bytes_into_owned("hello") == b"hello"
+        assert allotest.bytes_into_owned("") == b""
+
+    def test_bytes_into_object_from_borrowed_increfs(self) -> None:
+        value = b"payload"
+        before = sys.getrefcount(value)
+        result = allotest.bytes_into_borrowed(value)
+        assert result is value
+        assert sys.getrefcount(value) == before + 1
+        del result
+        assert sys.getrefcount(value) == before
+
+    def test_list_and_dict_into_object(self) -> None:
+        assert allotest.list_into_owned() == [1, 2, 3]
+        assert allotest.dict_into_owned() == {"a": 1}
+
+
+class TestSequenceIteratorMapping:
+    """Test py.Sequence, py.Iterator, and Object.mappingItems."""
+
+    def test_sequence_sum_list(self) -> None:
+        assert allotest.sequence_sum([1, 2, 3]) == 6
+
+    def test_sequence_sum_tuple(self) -> None:
+        assert allotest.sequence_sum((4, 5)) == 9
+
+    def test_sequence_sum_generator(self) -> None:
+        assert allotest.sequence_sum(x for x in (7, 8, 9)) == 24
+
+    def test_sequence_sum_range(self) -> None:
+        assert allotest.sequence_sum(range(5)) == 10
+
+    def test_sequence_sum_empty(self) -> None:
+        assert allotest.sequence_sum([]) == 0
+
+    def test_sequence_sum_non_iterable(self) -> None:
+        with pytest.raises(TypeError, match="expected a sequence"):
+            allotest.sequence_sum(42)
+
+    def test_fast_sequence_len(self) -> None:
+        assert allotest.fast_sequence_len([1, 2, 3]) == 3
+        assert allotest.fast_sequence_len((1, 2)) == 2
+        assert allotest.fast_sequence_len(x for x in range(4)) == 4
+
+    def test_sequence_get(self) -> None:
+        item = object()
+        assert allotest.sequence_get([item], 0) is item
+        assert allotest.sequence_get((10, 20, 30), 1) == 20
+        assert allotest.sequence_get((x for x in (5, 6)), 1) == 6
+
+    def test_sequence_get_out_of_range(self) -> None:
+        with pytest.raises(IndexError):
+            allotest.sequence_get([1, 2], 5)
+
+    def test_iterator_collect_list(self) -> None:
+        assert allotest.iterator_collect([1, 2, 3]) == [1, 2, 3]
+
+    def test_iterator_collect_tuple(self) -> None:
+        assert allotest.iterator_collect((4, 5)) == [4, 5]
+
+    def test_iterator_collect_generator(self) -> None:
+        assert allotest.iterator_collect(x * 2 for x in range(3)) == [0, 2, 4]
+
+    def test_iterator_collect_exhaustion(self) -> None:
+        assert allotest.iterator_collect(iter([])) == []
+        assert allotest.iterator_collect(iter([1])) == [1]
+
+    def test_object_iter_collect(self) -> None:
+        assert allotest.object_iter_collect("ab") == ["a", "b"]
+
+    def test_iterator_collect_non_iterable(self) -> None:
+        with pytest.raises(TypeError):
+            allotest.iterator_collect(42)
+
+    def test_iterator_propagates_generator_exception(self) -> None:
+        def gen():
+            yield 1
+            raise ValueError("boom")
+
+        with pytest.raises(ValueError, match="boom"):
+            allotest.iterator_collect(gen())
+
+    def test_iterator_propagates_next_exception(self) -> None:
+        class BadIterator:
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                raise RuntimeError("bad next")
+
+        with pytest.raises(RuntimeError, match="bad next"):
+            allotest.iterator_collect(BadIterator())
+
+    def test_mapping_items_dict(self) -> None:
+        assert allotest.mapping_items({"a": 1, "b": 2}) == [("a", 1), ("b", 2)]
+
+    def test_mapping_items_empty(self) -> None:
+        assert allotest.mapping_items({}) == []
+
+    def test_mapping_items_custom_mapping(self) -> None:
+        class CustomMapping:
+            def items(self):
+                return [("x", 10), ("y", 20)]
+
+        assert allotest.mapping_items(CustomMapping()) == [("x", 10), ("y", 20)]
+
+    def test_mapping_items_non_mapping(self) -> None:
+        with pytest.raises(AttributeError):
+            allotest.mapping_items(42)

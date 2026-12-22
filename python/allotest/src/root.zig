@@ -107,6 +107,70 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
         objectFromOwned,
         .{ .doc = "Convert an owned wrapper with Object.from without consuming it" },
     ),
+
+    // Ownership safety and consuming helpers
+    .borrowed_deinit_noop = py.function(
+        borrowedDeinitNoop,
+        .{ .doc = "Borrow a list item, defer deinit, and return it", .args = &.{ "lst", "index" } },
+    ),
+    .none_deinit_noop = py.function(
+        noneDeinitNoop,
+        .{ .doc = "Borrow Python None, defer deinit, and return it" },
+    ),
+    .tuple_into_owned = py.function(
+        tupleIntoOwned,
+        .{ .doc = "Build an owned tuple holding value and return it via intoObject", .args = &.{"value"} },
+    ),
+    .tuple_into_borrowed = py.function(
+        tupleIntoBorrowed,
+        .{ .doc = "Borrow a tuple and return it via intoObject", .args = &.{"value"} },
+    ),
+    .list_into_owned = py.function(
+        listIntoOwned,
+        .{ .doc = "Build an owned list and return it via intoObject" },
+    ),
+    .dict_into_owned = py.function(
+        dictIntoOwned,
+        .{ .doc = "Build an owned dict and return it via intoObject" },
+    ),
+    .bytes_into_owned = py.function(
+        bytesIntoOwned,
+        .{ .doc = "Create bytes and return them via intoObject", .args = &.{"data"} },
+    ),
+    .bytes_into_borrowed = py.function(
+        bytesIntoBorrowed,
+        .{ .doc = "Borrow bytes and return them via intoObject", .args = &.{"data"} },
+    ),
+    .object_into_borrowed = py.function(
+        objectIntoBorrowed,
+        .{ .doc = "Borrow an object and return it via intoObject", .args = &.{"value"} },
+    ),
+
+    // Sequence, iterator, and mapping helpers
+    .sequence_sum = py.function(
+        sequenceSum,
+        .{ .doc = "Materialize a sequence with PySequence_Fast and sum its items", .args = &.{"obj"} },
+    ),
+    .fast_sequence_len = py.function(
+        fastSequenceLen,
+        .{ .doc = "Return the length via Object.fastSequence", .args = &.{"obj"} },
+    ),
+    .sequence_get = py.function(
+        sequenceGet,
+        .{ .doc = "Get an owned item from a sequence", .args = &.{ "obj", "index" } },
+    ),
+    .iterator_collect = py.function(
+        iteratorCollect,
+        .{ .doc = "Collect items with Iterator.fromObject", .args = &.{"obj"} },
+    ),
+    .object_iter_collect = py.function(
+        objectIterCollect,
+        .{ .doc = "Collect items via Object.iter", .args = &.{"obj"} },
+    ),
+    .mapping_items = py.function(
+        mappingItems,
+        .{ .doc = "Return PyMapping_Items as a list", .args = &.{"obj"} },
+    ),
     .obj_callmethod0 = py.function(objCallmethod0, .{ .doc = "Call method with no args" }),
     .obj_callmethod1 = py.function(objCallmethod1, .{ .doc = "Call method with one arg" }),
     .obj_is_callable = py.function(objIsCallable, .{ .doc = "Check if object is callable" }),
@@ -717,6 +781,112 @@ fn objectFromOwned() !i64 {
     return first + second;
 }
 
+// ============================================================================
+// Ownership safety and consuming helpers
+// ============================================================================
+
+fn borrowedDeinitNoop(list: py.List, index: i64) !py.Object {
+    const item = try list.get(@intCast(index));
+    defer item.deinit();
+    return item.incref();
+}
+
+fn noneDeinitNoop() !py.Object {
+    const value = py.none();
+    defer value.deinit();
+    return value.incref();
+}
+
+fn tupleIntoOwned(value: py.Object) !py.Object {
+    var tuple: py.Tuple = try .init(1);
+    errdefer tuple.deinit();
+    try tuple.set(0, value);
+    return tuple.intoObject();
+}
+
+fn tupleIntoBorrowed(obj: py.Object) !py.Object {
+    const tuple: py.Tuple = try .fromObject(obj);
+    return tuple.intoObject();
+}
+
+fn listIntoOwned() !py.Object {
+    const list: py.List = try .fromSlice(i64, &.{ 1, 2, 3 });
+    return list.intoObject();
+}
+
+fn dictIntoOwned() !py.Object {
+    var dict: py.Dict = try .init();
+    errdefer dict.deinit();
+    try dict.setItem("a", @as(i64, 1));
+    return dict.intoObject();
+}
+
+fn bytesIntoOwned(data: []const u8) !py.Object {
+    const bytes: py.Bytes = try .fromSlice(data);
+    return bytes.intoObject();
+}
+
+fn bytesIntoBorrowed(data: py.Bytes) !py.Object {
+    const borrowed: py.Bytes = try .fromObject(data.obj);
+    return borrowed.intoObject();
+}
+
+fn objectIntoBorrowed(value: py.Object) !py.Object {
+    return value.intoObject();
+}
+
+// ============================================================================
+// Sequence, iterator, and mapping helpers
+// ============================================================================
+
+fn sequenceSum(obj: py.Object) !i64 {
+    var seq: py.Sequence = try .fast(obj, "expected a sequence");
+    defer seq.deinit();
+    const count = try seq.len();
+    var total: i64 = 0;
+    for (0..count) |i| {
+        const item = try seq.get(i);
+        defer item.deinit();
+        total += try item.as(i64);
+    }
+    return total;
+}
+
+fn fastSequenceLen(obj: py.Object) !usize {
+    var seq: py.Sequence = try obj.fastSequence("expected a sequence");
+    defer seq.deinit();
+    return seq.len();
+}
+
+fn sequenceGet(obj: py.Object, index: i64) !py.Object {
+    var seq: py.Sequence = try .fast(obj, "expected a sequence");
+    defer seq.deinit();
+    return seq.get(@intCast(index));
+}
+
+fn collectIterator(iter: py.Iterator) !py.List {
+    defer iter.deinit();
+    var out: py.List = try .init(0);
+    errdefer out.deinit();
+    while (try iter.next()) |item| {
+        defer item.deinit();
+        try out.append(item);
+    }
+    return out;
+}
+
+fn iteratorCollect(obj: py.Object) !py.List {
+    return collectIterator(try .fromObject(obj));
+}
+
+fn objectIterCollect(obj: py.Object) !py.List {
+    return collectIterator(try obj.iter());
+}
+
+fn mappingItems(obj: py.Object) !py.List {
+    return obj.mappingItems();
+}
+
 fn objCallmethod0(obj: py.Object, name: [:0]const u8) !py.Object {
     return obj.callMethod(name, .{});
 }
@@ -1260,11 +1430,7 @@ const GcState = struct {
     }
 
     pub fn traverse(self: *GcState, visit: py.c.visitproc, arg: ?*anyopaque) c_int {
-        if (self.ref) |obj| {
-            const visit_fn = visit orelse return 0;
-            return visit_fn(obj.ptr, arg);
-        }
-        return 0;
+        return py.visitOptional(self.ref, visit, arg);
     }
 
     pub fn clear(self: *GcState) void {

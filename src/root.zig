@@ -46,6 +46,8 @@ pub const Buffer = types.Buffer;
 pub const List = types.List;
 pub const Dict = types.Dict;
 pub const Tuple = types.Tuple;
+pub const Sequence = types.Sequence;
+pub const Iterator = types.Iterator;
 pub const DictEntry = types.DictEntry;
 pub const DictIter = types.DictIter;
 pub const Gil = types.Gil;
@@ -61,5 +63,7 @@ pub const unwrapOptional = types.unwrapOptional;
 pub const fromPy = types.fromPy;
 pub const toPy = types.toPy;
 pub const none = types.none;
+pub const visit = types.visit;
+pub const visitOptional = types.visitOptional;
 
 // TODO: BigInt/Int disabled for now; revisit once allocator boundary is explicit.

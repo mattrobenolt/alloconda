@@ -67,6 +67,21 @@ def obj_getattr(obj: Any, name: str) -> Any: ...
 def obj_setattr(obj: Any, name: str, value: Any) -> bool: ...
 def obj_setattr_owned(obj: Any) -> int: ...
 def object_from_owned() -> int: ...
+def borrowed_deinit_noop(lst: list[Any], index: int) -> Any: ...
+def none_deinit_noop() -> None: ...
+def tuple_into_owned(value: Any) -> tuple[Any, ...]: ...
+def tuple_into_borrowed(value: tuple[Any, ...]) -> tuple[Any, ...]: ...
+def list_into_owned() -> list[int]: ...
+def dict_into_owned() -> dict[str, int]: ...
+def bytes_into_owned(data: str) -> bytes: ...
+def bytes_into_borrowed(data: bytes) -> bytes: ...
+def object_into_borrowed(value: _T) -> _T: ...
+def sequence_sum(obj: Any) -> int: ...
+def fast_sequence_len(obj: Any) -> int: ...
+def sequence_get(obj: Any, index: int) -> Any: ...
+def iterator_collect(obj: Any) -> list[Any]: ...
+def object_iter_collect(obj: Any) -> list[Any]: ...
+def mapping_items(obj: Any) -> list[tuple[Any, Any]]: ...
 def obj_callmethod0(obj: Any, name: str) -> Any: ...
 def obj_callmethod1(obj: Any, name: str, arg: Any) -> Any: ...
 def obj_is_callable(obj: Any) -> bool: ...
@@ -388,9 +403,12 @@ __all__ = [
     "add_named",
     "baseadder_expect",
     "baseadder_expect_exact",
+    "borrowed_deinit_noop",
     "buffer_len",
     "buffer_sum",
     "bytes_create",
+    "bytes_into_borrowed",
+    "bytes_into_owned",
     "bytes_len",
     "bytes_slice",
     "bytes_view_is_buffer",
@@ -402,11 +420,13 @@ __all__ = [
     "check_signals_propagates_interrupt",
     "dict_create",
     "dict_get",
+    "dict_into_owned",
     "dict_keys",
     "dict_len",
     "dict_owned_set_item",
     "dict_set",
     "divide",
+    "fast_sequence_len",
     "get_del_count",
     "get_gc_clear_count",
     "get_gc_deinit_count",
@@ -437,9 +457,11 @@ __all__ = [
     "is_list",
     "is_tuple",
     "is_unicode",
+    "iterator_collect",
     "list_append",
     "list_create",
     "list_get",
+    "list_into_owned",
     "list_len",
     "list_owned_append",
     "list_owned_set",
@@ -448,10 +470,12 @@ __all__ = [
     "list_sum",
     "make_lifecycle_new",
     "make_lifecycle_with_payload",
+    "mapping_items",
     "mask_u32",
     "mask_u64",
     "my_error_type",
     "new_unregistered_error",
+    "none_deinit_noop",
     "obj_call0",
     "obj_call1",
     "obj_call2",
@@ -463,6 +487,8 @@ __all__ = [
     "obj_setattr",
     "obj_setattr_owned",
     "object_from_owned",
+    "object_into_borrowed",
+    "object_iter_collect",
     "payloadbox_expect",
     "payloadbox_payload_from",
     "raise_attribute_error",
@@ -487,11 +513,16 @@ __all__ = [
     "reset_gc_counts",
     "reset_lifecycle_counts",
     "reset_newpayload_counts",
+    "sequence_get",
+    "sequence_sum",
     "tuple_create",
     "tuple_create_manual",
     "tuple_get",
+    "tuple_into_borrowed",
+    "tuple_into_owned",
     "tuple_len",
     "tuple_owned_set",
     "unregistered_error_type",
     "write_all",
 ]
+

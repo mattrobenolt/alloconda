@@ -8,6 +8,8 @@ Available wrappers include:
 - `py.Object` for owned and borrowed objects.
 - `py.Bytes` for byte strings.
 - `py.List`, `py.Dict`, and `py.Tuple` for containers.
+- `py.Sequence` for `PySequence_Fast` materialization and `py.Iterator` for
+  Python iteration.
 - `py.DictIter` for iterating dictionaries (yields `py.DictIter.Entry` key/value pairs).
 
 Use these wrappers to construct values, inspect contents, and manage ownership.
@@ -25,7 +27,9 @@ pub const Object = struct {
 ```
 
 **Borrowed references** point to objects owned by someone else (Python, a
-container, or another Object). You must not call `deinit()` on them.
+container, or another Object). Calling `deinit()` on a borrowed wrapper is a
+no-op, so `defer value.deinit()` works uniformly; it never decrements the
+owner's refcount.
 
 **Owned references** are yours to manage. You must call `deinit()` when done,
 or transfer ownership to something else.
@@ -47,17 +51,18 @@ defer obj.deinit();  // You own it, so you must release it
 ### Releasing ownership
 
 ```zig
-// CORRECT: release an owned reference
+// Release an owned reference
 const obj = try py.Object.from("hello");
 defer obj.deinit();
 
-// WRONG: calling deinit on a borrowed reference
-const item = try list.get(0);  // Returns borrowed
-item.deinit();  // BUG! This will panic in debug builds
+// Borrowed wrappers can defer deinit() too; it is a no-op
+const item = try list.get(0);  // Borrowed
+defer item.deinit();          // No refcount change
 ```
 
-In debug builds, calling `deinit()` on a borrowed Object will panic to help
-catch this bug early.
+`deinit()` on a borrowed wrapper is a no-op, so `defer value.deinit()` works
+for both owned and borrowed values. The same applies to `py.Bytes`, `py.List`,
+`py.Dict`, `py.Tuple`, `py.Sequence`, and `py.Iterator` wrappers.
 
 ### Converting between borrowed and owned
 
@@ -67,9 +72,29 @@ const borrowed = try list.get(0);
 const owned = borrowed.incref();
 defer owned.deinit();
 
+// Consume a wrapper and get an owned Object (borrowed wrappers are incref'd)
+const moved = borrowed.intoObject();
+defer moved.deinit();
+
 // toPyObject() returns an owned raw pointer (increments if borrowed)
 const raw_ptr = try obj.toPyObject();  // Always owned
+
+// toObject() returns a new owned Object without consuming the wrapper
+const same = try list.toObject();
+defer same.deinit();
+
+// intoObject() consumes the wrapper and transfers ownership without incref
+const bytes = try py.Bytes.fromSlice("data");
+return bytes.intoObject();
 ```
+
+`toObject()` on `py.Bytes`, `py.List`, `py.Dict`, and `py.Tuple` returns a new
+owned `Object` referencing the same object and does not consume the source
+wrapper; an owned source still needs `deinit()`. `intoObject()` on `py.Object`
+and those wrappers consumes the source wrapper: an owned reference is
+transferred to the returned `Object` without an incref, and a borrowed wrapper
+is incref'd. The returned `Object` is always owned. After `intoObject()`, do not
+use or `deinit()` the source wrapper.
 
 ### Common patterns
 
@@ -89,7 +114,7 @@ fn compute(self: py.Object) !py.Object {
 // Pattern 3: Borrow from container, use without deinit
 const item = try list.get(0);  // Borrowed
 const value = try item.as(i64);  // Use it
-// No deinit needed - list owns the reference
+// No deinit needed; defer item.deinit() is also a safe no-op
 ```
 
 ## Type conversions
@@ -140,7 +165,7 @@ increment the refcount for their own reference and leave the borrower alone.
 const item = try list.get(0);  // Borrowed from list
 try self.setAttr("copy", item);
 // setAttr took its own reference; list still owns the original.
-// Don't call deinit() on borrowed references.
+// deinit() on the borrowed wrapper would be a no-op.
 ```
 
 **Returning to Python transfers ownership.** When a Zig function bound to Python
@@ -162,7 +187,9 @@ wraps a raw pointer you already own, while `py.Object.borrowed(ptr)` wraps one
 you do not own. `toPyObject()` returns a raw pointer for return conversion
 (transferring an owned wrapper's reference, or incref'ing a borrowed one), and
 `toObject()` on container and bytes wrappers returns a new owned wrapper that
-increments the refcount.
+increments the refcount without consuming the source. `intoObject()` consumes
+the wrapper and returns an owned `Object`, transferring an owned reference
+without incref or incref'ing a borrowed one.
 
 **Important:** Helper methods never consume wrapper arguments. After passing an
 owned `Object` to `setAttr`, `append`, `set`, `setItem`, or `call`, you still
@@ -256,6 +283,8 @@ Container helpers never consume the caller's wrappers:
 - `py.List.fromSlice`, `py.List.from`, `py.Tuple.fromSlice`, `py.Tuple.from`, and
   `py.Dict.fromEntries` follow the same rule for wrapper elements.
 - `py.List.get` / `py.Tuple.get` / `py.Dict.getItem` return borrowed references.
+- `py.Sequence.get` and `py.Iterator.next` return owned references; release
+  them with `deinit()`.
 - `py.DictIter` yields borrowed key/value pairs.
 
 `py.List.init(n)` preallocates `n` NULL slots for fixed-size construction: fill
@@ -287,11 +316,7 @@ const State = struct {
     }
 
     pub fn traverse(self: *State, visit: py.c.visitproc, arg: ?*anyopaque) c_int {
-        if (self.child) |obj| {
-            const visit_fn = visit orelse return 0;
-            return visit_fn(obj.ptr, arg);
-        }
-        return 0;
+        return py.visitOptional(self.child, visit, arg);
     }
 
     pub fn clear(self: *State) void {
@@ -321,6 +346,10 @@ const State = struct {
   requires for heap types, so cycles through Python subclasses collect safely.
   `clear` must release the payload's owned references and leave the payload
   safe for a later `deinit`.
+- `py.visit(obj, visit, arg)` and `py.visitOptional(obj, visit, arg)` handle the
+  null `visitproc` check and call `visit(obj.ptr, arg)`; they return 0 when the
+  visit function is null or the optional object is absent, and otherwise
+  propagate the visit return code.
 - A payload that owns Python references needs both `deinit` and
   `traverse`/`clear`; defining `traverse`/`clear` without `deinit` leaks on
   ordinary deallocation because GC hooks are not called on refcount teardown.
@@ -372,6 +401,59 @@ var fixed = try py.List.init(2);
 errdefer fixed.deinit();
 try fixed.set(0, "left");
 try fixed.set(1, "right");
+```
+
+## Sequences, iterators, and mappings
+
+`py.Sequence` wraps `PySequence_Fast`, which materializes any iterable as a
+list or tuple without copying exact lists and tuples:
+
+```zig
+fn sumSequence(obj: py.Object) py.PyError!i64 {
+    var seq: py.Sequence = try .fast(obj, "expected a sequence");
+    defer seq.deinit();
+    var total: i64 = 0;
+    for (0..try seq.len()) |i| {
+        const item = try seq.get(i);  // Owned reference
+        defer item.deinit();
+        total += try item.as(i64);
+    }
+    return total;
+}
+```
+
+`Sequence.get()` returns an owned `py.Object` because `PySequence_GetItem`
+returns a new reference. `Object.fastSequence(message)` is shorthand for
+`py.Sequence.fast(obj, message)`. If the input cannot be iterated, the supplied
+message becomes the `TypeError` message.
+
+`py.Iterator` wraps `PyObject_GetIter` and `PyIter_Next`:
+
+```zig
+fn collect(obj: py.Object) py.PyError!py.List {
+    var iter: py.Iterator = try .fromObject(obj);  // or try obj.iter()
+    defer iter.deinit();
+    var out: py.List = try .init(0);
+    errdefer out.deinit();
+    while (try iter.next()) |item| {
+        defer item.deinit();
+        try out.append(item);
+    }
+    return out;
+}
+```
+
+`Iterator.next()` returns an owned item, or null when the iterator is
+exhausted. A Python exception raised by `__next__` (including from a generator)
+propagates as `error.PythonError` with the exception set.
+
+`Object.mappingItems()` wraps `PyMapping_Items` and returns an owned `py.List`
+of `(key, value)` tuples:
+
+```zig
+fn items(obj: py.Object) py.PyError!py.List {
+    return obj.mappingItems();
+}
 ```
 
 ## Calling Python objects

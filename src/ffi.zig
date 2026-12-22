@@ -326,6 +326,57 @@ pub const PyTuple = struct {
     }
 };
 
+/// C API analog: PySequence_* helpers.
+pub const PySequence = struct {
+    /// New reference: returns a list or tuple containing the items of `obj`.
+    ///
+    /// Lists and tuples are returned as-is with an incremented reference;
+    /// other iterables are converted to a new list. Raises TypeError with
+    /// `message` when `obj` cannot be iterated.
+    pub inline fn fast(obj: *c.PyObject, message: [:0]const u8) !*c.PyObject {
+        return objectOrError(c.PySequence_Fast(obj, @ptrCast(message.ptr)));
+    }
+
+    pub inline fn size(obj: *c.PyObject) !usize {
+        return ssizeOrError(c.PySequence_Size(obj));
+    }
+
+    /// New reference.
+    pub inline fn getItem(obj: *c.PyObject, index: usize) !*c.PyObject {
+        return objectOrError(c.PySequence_GetItem(obj, @intCast(index)));
+    }
+};
+
+/// C API analog: PyIter_* helpers.
+pub const PyIter = struct {
+    /// New reference: call `PyObject_GetIter`.
+    pub inline fn iter(obj: *c.PyObject) !*c.PyObject {
+        return objectOrError(c.PyObject_GetIter(obj));
+    }
+
+    /// New reference, or null at exhaustion.
+    ///
+    /// `PyIter_Next` returns null both at exhaustion and on error. A pending
+    /// Python exception is reraised; otherwise null means the iterator is
+    /// exhausted.
+    pub inline fn next(iter_obj: *c.PyObject) !?*c.PyObject {
+        const item = c.PyIter_Next(iter_obj);
+        if (item == null) {
+            try errors.reraise();
+            return null;
+        }
+        return item;
+    }
+};
+
+/// C API analog: PyMapping_* helpers.
+pub const PyMapping = struct {
+    /// New reference: call `PyMapping_Items`.
+    pub inline fn items(obj: *c.PyObject) !*c.PyObject {
+        return objectOrError(c.PyMapping_Items(obj));
+    }
+};
+
 /// C API analog: PyDict_* helpers.
 pub const PyDict = struct {
     /// New reference.
