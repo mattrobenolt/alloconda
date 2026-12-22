@@ -1,14 +1,17 @@
 const std = @import("std");
 const fmt = std.fmt;
+const mem = std.mem;
 
+const py = @import("alloconda");
 const fastproto = @import("fastproto");
 const wire = fastproto.wire;
-const py = @import("alloconda");
 
-const Reader = @import("Reader.zig");
 const wrap = @import("errors.zig").wrap;
+const Reader = @import("Reader.zig");
 
-pub const Field = py.class("Field", "Represents a single field from a protobuf message.", .{
+// py.Class returns a type; ziglint cannot see through the .withPayload call.
+// ziglint-ignore: Z006
+pub const Field = py.Class("Field", "Represents a single field from a protobuf message.", .{
     .expect = py.method(
         fieldExpect,
         .{ .doc = "Assert the wire type and return this field.", .args = &.{"wire_type"} },
@@ -32,19 +35,20 @@ const State = struct {
     field: fastproto.Field,
     owner: ?py.Object = null,
 
-    fn require(self: *const @This(), expected: wire.WireType) !void {
+    fn require(self: *const State, expected: wire.WireType) !void {
         const actual = fieldWireType(self.field);
         if (actual == expected) return;
         var buf: [96]u8 = undefined;
-        const msg = fmt.bufPrintZ(
+        const msg = mem.printSentinel(
             &buf,
             "wire type mismatch: expected {f}, got {f}",
             .{ expected, actual },
+            0,
         ) catch "wire type mismatch";
         return py.raise(.ValueError, msg);
     }
 
-    fn deinit(self: *@This()) void {
+    fn deinit(self: *State) void {
         if (self.owner) |obj| {
             obj.deinit();
             self.owner = null;
@@ -62,7 +66,7 @@ pub fn init(field: fastproto.Field, owner: py.Object) !py.Object {
     const number = field.fieldNumber();
     const wire_type = fieldWireType(field);
     try obj.setAttr("number", number);
-    try obj.setAttr("wire_type", @intFromEnum(wire_type));
+    try obj.setAttr("wire_type", @backingInt(wire_type));
     return obj;
 }
 
@@ -76,19 +80,11 @@ fn fieldWireType(field: fastproto.Field) wire.WireType {
 }
 
 fn parseWireType(value: i64) !wire.WireType {
-    return std.meta.intToEnum(wire.WireType, @as(u3, @intCast(value)));
+    return std.enums.fromInt(wire.WireType, @as(u3, @intCast(value))) orelse error.InvalidEnumTag;
 }
 
 fn parseScalar(value: i64) !wire.Scalar {
-    return std.meta.intToEnum(wire.Scalar, value);
-}
-
-fn scalarWireType(scalar: wire.Scalar) wire.WireType {
-    return switch (scalar) {
-        .i32, .i64, .u32, .u64, .sint32, .sint64, .bool => .varint,
-        .fixed64, .sfixed64, .double => .fixed64,
-        .fixed32, .sfixed32, .float => .fixed32,
-    };
+    return std.enums.fromInt(wire.Scalar, value) orelse error.InvalidEnumTag;
 }
 
 fn fieldExpect(self: py.Object, wire_type_raw: i64) !py.Object {

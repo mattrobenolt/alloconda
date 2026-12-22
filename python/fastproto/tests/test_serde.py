@@ -1,3 +1,4 @@
+# ruff: noqa: RUF009
 """Tests for dataclass serialization/deserialization (encode/decode)."""
 
 import io

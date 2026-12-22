@@ -54,7 +54,7 @@ class TestBuffer:
 
     def test_buffer_type_error(self) -> None:
         with pytest.raises(TypeError):
-            allotest.buffer_len("not-bytes")  # type: ignore[arg-type]
+            allotest.buffer_len("not-bytes")  # ty: ignore[invalid-argument-type]
 
 
 class TestBytesView:
@@ -78,7 +78,7 @@ class TestBytesView:
 
     def test_bytes_view_type_error(self) -> None:
         with pytest.raises(TypeError):
-            allotest.bytes_view_len("not-bytes")  # type: ignore[arg-type]
+            allotest.bytes_view_len("not-bytes")  # ty: ignore[invalid-argument-type]
 
 
 class TestIntConversion:
@@ -106,7 +106,7 @@ class TestIntConversion:
 
     def test_int64_or_uint64_type_error(self) -> None:
         with pytest.raises(TypeError):
-            allotest.int64_or_uint64("not-int")  # type: ignore[arg-type]
+            allotest.int64_or_uint64("not-int")  # ty: ignore[invalid-argument-type]
 
     def test_mask_u32(self) -> None:
         assert allotest.mask_u32(0xFFFFFFFF) == 0xFFFFFFFF

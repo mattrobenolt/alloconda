@@ -16,7 +16,7 @@ def get_directory_size(path: Path) -> int:
         for entry in path.rglob("*"):
             if entry.is_file():
                 total += entry.stat().st_size
-    except (OSError, PermissionError):
+    except OSError, PermissionError:
         pass
     return total
 
@@ -34,7 +34,6 @@ def format_size(size_bytes: int) -> str:
 @click.group()
 def cache() -> None:
     """Manage cached python-build-standalone headers."""
-    pass
 
 
 @cache.command("path")

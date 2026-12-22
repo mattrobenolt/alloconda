@@ -4,8 +4,8 @@ This tutorial creates a tiny extension module that exposes `hello(name)`.
 
 ## Prerequisites
 
-- Zig 0.15.x.
-- Python 3.10+.
+- Zig 0.17.x.
+- Python 3.11+.
 - `uv` for project init and running the CLI via `uvx`.
 - Network access for `zig fetch` (or pass `--alloconda-path`).
 
@@ -16,7 +16,7 @@ Start by creating a `pyproject.toml` with `uv`:
 ```bash
 mkdir hello_alloconda
 cd hello_alloconda
-uv init
+uv init --bare
 ```
 
 `uv init` writes a `pyproject.toml` with basic project metadata, including the
@@ -75,7 +75,7 @@ uv run python -c "import hello_alloconda; print(hello_alloconda.hello('alloconda
 ## 5) Edit the module
 
 Open `src/root.zig` and add new functions or classes using `py.function`,
-`py.method`, and `py.class`. The next chapters show the available patterns.
+`py.method`, and `py.Class`. The next chapters show the available patterns.
 
 ## 6) Cross-compile your first wheel matrix
 
@@ -83,13 +83,13 @@ Alloconda can build a multi-platform wheel matrix from one machine. Start with a
 dry run to see the matrix:
 
 ```bash
-uvx alloconda wheel-all --python-version 3.14 --include-musllinux --include-windows --dry-run
+uvx alloconda wheel-all --python-version 3.15 --include-musllinux --include-windows --dry-run
 ```
 
 Then run the build (headers are fetched automatically by default):
 
 ```bash
-uvx alloconda wheel-all --python-version 3.14 --include-musllinux --include-windows
+uvx alloconda wheel-all --python-version 3.15 --include-musllinux --include-windows
 ```
 
 For detailed targeting and configuration, see the cross-compilation chapter.

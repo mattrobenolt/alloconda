@@ -13,15 +13,7 @@ from alloconda.cli_build import build as build_cmd
 def test_build_uses_project_root_as_workdir(monkeypatch, tmp_path: Path) -> None:
     root = tmp_path / "project"
     root.mkdir()
-    (root / "pyproject.toml").write_text(
-        "\n".join(
-            [
-                "[project]",
-                'name = "demo"',
-                'version = "0.0.0"',
-            ]
-        )
-    )
+    (root / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "0.0.0"')
 
     nested = root / "nested"
     nested.mkdir()
@@ -50,15 +42,7 @@ def test_build_uses_configured_build_step(monkeypatch, tmp_path: Path) -> None:
     root = tmp_path / "project"
     root.mkdir()
     (root / "pyproject.toml").write_text(
-        "\n".join(
-            [
-                "[project]",
-                'name = "demo"',
-                'version = "0.0.0"',
-                "[tool.alloconda]",
-                'build-step = "lib"',
-            ]
-        )
+        '[project]\nname = "demo"\nversion = "0.0.0"\n[tool.alloconda]\nbuild-step = "lib"'
     )
 
     captured: dict[str, str | None] = {"build_step": None}

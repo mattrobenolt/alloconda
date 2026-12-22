@@ -1,3 +1,4 @@
+# ruff: noqa: RUF009
 """Benchmarks for fastproto encoding and decoding."""
 
 import io
@@ -113,7 +114,7 @@ def make_nested_message(backend) -> bytes:
     for i in range(10):
         nested_stream = io.BytesIO()
         nested = backend.Writer(nested_stream)
-        _write_len_field(nested, 1, f"child_{i}".encode("utf-8"))
+        _write_len_field(nested, 1, f"child_{i}".encode())
         _write_scalar_field(nested, 2, Scalar.i64, i * 1000)
         _write_scalar_field(nested, 3, Scalar.double, i * 1.5)
         nested_data = _finish(nested, nested_stream)
@@ -215,7 +216,7 @@ def test_encode_nested(benchmark, backend):
         for i in range(10):
             nested_stream = io.BytesIO()
             nested = backend.Writer(nested_stream)
-            _write_len_field(nested, 1, f"child_{i}".encode("utf-8"))
+            _write_len_field(nested, 1, f"child_{i}".encode())
             _write_scalar_field(nested, 2, Scalar.i64, i * 1000)
             _write_scalar_field(nested, 3, Scalar.double, i * 1.5)
             nested_data = _finish(nested, nested_stream)

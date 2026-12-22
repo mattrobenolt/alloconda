@@ -1,12 +1,14 @@
-const fastproto = @import("fastproto");
 const py = @import("alloconda");
+const fastproto = @import("fastproto");
 
-const Field = @import("Field.zig");
 const wrap = @import("errors.zig").wrap;
+const Field = @import("Field.zig");
 
 const default_buffer_size = 8192;
 
-pub const Reader = py.class("Reader", "Reads fields from a protobuf-encoded message.", .{
+// py.Class returns a type; ziglint cannot see through the .withPayload call.
+// ziglint-ignore: Z006
+pub const Reader = py.Class("Reader", "Reads fields from a protobuf-encoded message.", .{
     .__init__ = py.method(
         readerInit,
         .{ .doc = "Initialize reader from a binary IO stream.", .args = &.{"stream"} },
@@ -24,7 +26,7 @@ const State = struct {
     owner: ?py.Object = null,
     buffer: [default_buffer_size]u8 = undefined,
 
-    fn deinit(self: *@This()) void {
+    fn deinit(self: *State) void {
         if (self.io) |*io| io.deinit();
         if (self.owner) |obj| obj.deinit();
         self.* = undefined;

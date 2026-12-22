@@ -18,7 +18,7 @@ from .cli_helpers import resolve_zig_command
 DEFAULT_ALLOCONDA_URL = "git+https://github.com/mattrobenolt/alloconda?ref=main"
 FINGERPRINT_RE = re.compile(r"use this value: (0x[0-9a-fA-F]+)")
 ZON_VERSION = "0.0.1"
-MINIMUM_ZIG_VERSION = "0.15.2"
+MINIMUM_ZIG_VERSION = "0.17.0"
 TEMPLATE_ENV = Environment(
     loader=PackageLoader("alloconda", "templates"),
     autoescape=False,
@@ -80,6 +80,7 @@ def resolve_fingerprint(dest_dir: Path, use_pypi_zig: bool = False) -> str:
         cwd=dest_dir,
         capture_output=True,
         text=True,
+        check=False,
     )
     if not had_cache and cache_dir.exists():
         shutil.rmtree(cache_dir)
@@ -127,11 +128,11 @@ def update_pyproject(pyproject_path: Path, package_dir: str) -> bool:
         doc = tomlkit.parse(pyproject_path.read_text())
         updated = False
 
-    if "build-system" not in doc:
-        build_system = tomlkit.table()
-        requires = "alloconda[zig]" if not shutil.which("zig") else "alloconda"
-        build_system.add("requires", [requires])
-        build_system.add("build-backend", "alloconda.build_backend")
+    build_system = tomlkit.table()
+    requires = "alloconda[zig]" if not shutil.which("zig") else "alloconda"
+    build_system.add("requires", [requires])
+    build_system.add("build-backend", "alloconda.build_backend")
+    if doc.get("build-system") != dict(build_system):
         doc["build-system"] = build_system
         updated = True
 

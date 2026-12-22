@@ -1,15 +1,15 @@
 const std = @import("std");
-const Allocator = std.mem.Allocator;
-const Zoir = std.zig.Zoir;
-const Ast = std.zig.Ast;
-const ZonGen = std.zig.ZonGen;
 const Writer = std.Io.Writer;
 const math = std.math;
+const Allocator = std.mem.Allocator;
+const Ast = std.zig.Ast;
+const Zoir = std.zig.Zoir;
+const ZonGen = std.zig.ZonGen;
 
 const py = @import("alloconda");
 const PyObject = py.PyObject;
 
-const ZonDocument = py.class("ZonDocument", "Small helper for stored ZON text/value.", .{
+const ZonDocument = py.Class("ZonDocument", "Small helper for stored ZON text/value.", .{
     .set_text = py.method(docSetText, .{ .args = &.{"text"} }),
     .get_text = py.method(docGetText, .{}),
     .loads = py.method(docLoads, .{}),
@@ -17,6 +17,7 @@ const ZonDocument = py.class("ZonDocument", "Small helper for stored ZON text/va
     .dumps = py.method(docDumps, .{}),
 });
 
+// ziglint-ignore: Z006
 pub const MODULE = py.module("ZON codec implemented in Zig.", .{
     .loads = py.function(loads, .{
         .doc = "Parse ZON text into Python objects.",
@@ -34,11 +35,11 @@ pub const MODULE = py.module("ZON codec implemented in Zig.", .{
         .doc = "Serialize a Python value to a file-like object.",
         .args = &.{ "value", "fp" },
     }),
-    .to_python = py.function(to_python, .{
+    .to_python = py.function(toPython, .{
         .doc = "Alias for loads().",
         .args = &.{"data"},
     }),
-    .from_python = py.function(from_python, .{
+    .from_python = py.function(fromPython, .{
         .doc = "Alias for dumps().",
         .args = &.{"value"},
     }),
@@ -53,7 +54,7 @@ fn loads(input: py.Object) !py.Object {
     return parseZon(allocator, source);
 }
 
-fn to_python(input: py.Object) !py.Object {
+fn toPython(input: py.Object) !py.Object {
     return loads(input);
 }
 
@@ -71,7 +72,7 @@ fn dumps(value: py.Object) !py.Object {
     return .from(text);
 }
 
-fn from_python(value: py.Object) !py.Object {
+fn fromPython(value: py.Object) !py.Object {
     return dumps(value);
 }
 
@@ -112,19 +113,14 @@ fn docDumps(self: py.Object) !py.Object {
 }
 
 fn parseZon(gpa: Allocator, source: [:0]const u8) !py.Object {
-    var diag: std.zon.parse.Diagnostics = .{};
-    defer diag.deinit(gpa);
-
-    const ast: Ast = try .parse(gpa, source, .zon);
+    const ast: Ast = try .parse(gpa, source, .{ .mode = .zon });
     const zoir = try ZonGen.generate(gpa, ast, .{ .parse_str_lits = true });
-    diag.ast = ast;
-    diag.zoir = zoir;
 
     if (zoir.hasCompileErrors()) {
-        return raiseParseError(gpa, &diag);
+        return raiseParseError(gpa, &ast, &zoir);
     }
 
-    return zoirToPy(gpa, zoir, .root);
+    return zoirToPy(gpa, &zoir, .root);
 }
 
 fn coerceSource(gpa: Allocator, input: py.Object) ![:0]const u8 {
@@ -146,19 +142,54 @@ fn copyWithSentinel(gpa: Allocator, data: []const u8) ![:0]const u8 {
     return buf[0..data.len :0];
 }
 
-fn raiseParseError(gpa: Allocator, diag: *const std.zon.parse.Diagnostics) py.PyError {
+fn raiseParseError(gpa: Allocator, ast: *const Ast, zoir: *const Zoir) py.PyError {
     var output: Writer.Allocating = .init(gpa);
     defer output.deinit();
+    const writer = &output.writer;
 
-    diag.format(&output.writer) catch {
-        return py.raise(.ValueError, "ZON parse error");
-    };
+    for (zoir.compile_errors, 0..) |err, i| {
+        if (i > 0) writer.writeByte('\n') catch {
+            return py.raise(.ValueError, "ZON parse error");
+        };
+        const loc = errorLocation(ast, err.token, err.node_or_offset);
+        writer.print("input.zon:{d}:{d}: error: {s}", .{
+            loc.line + 1,
+            loc.column + 1,
+            err.msg.get(zoir),
+        }) catch {
+            return py.raise(.ValueError, "ZON parse error");
+        };
+        for (err.getNotes(zoir)) |note| {
+            const note_loc = errorLocation(ast, note.token, note.node_or_offset);
+            writer.print("\ninput.zon:{d}:{d}: note: {s}", .{
+                note_loc.line + 1,
+                note_loc.column + 1,
+                note.msg.get(zoir),
+            }) catch {
+                return py.raise(.ValueError, "ZON parse error");
+            };
+        }
+    }
 
     const msg = output.toOwnedSliceSentinel(0) catch {
         return py.raise(.ValueError, "ZON parse error");
     };
-
     return py.raise(.ValueError, msg);
+}
+
+fn errorLocation(
+    ast: *const Ast,
+    maybe_token: Ast.OptionalTokenIndex,
+    node_or_offset: u32,
+) Ast.Location {
+    if (maybe_token.unwrap()) |token| {
+        var loc = ast.tokenLocation(0, token);
+        loc.column += node_or_offset;
+        return loc;
+    }
+    const node: Ast.Node.Index = @fromBackingInt(@intCast(node_or_offset));
+    const token = ast.nodeMainToken(node);
+    return ast.tokenLocation(0, token);
 }
 
 fn renderZon(gpa: Allocator, obj: *PyObject) ![]const u8 {
@@ -168,7 +199,7 @@ fn renderZon(gpa: Allocator, obj: *PyObject) ![]const u8 {
     return output.toOwnedSlice();
 }
 
-fn zoirToPy(gpa: Allocator, zoir: Zoir, node: Zoir.Node.Index) anyerror!py.Object {
+fn zoirToPy(gpa: Allocator, zoir: *const Zoir, node: Zoir.Node.Index) anyerror!py.Object {
     return switch (node.get(zoir)) {
         .true => try .from(true),
         .false => try .from(false),
@@ -209,7 +240,7 @@ fn charLiteralToPy(value: u21) anyerror!py.Object {
     return .from(@as([]const u8, buf[0..len]));
 }
 
-fn arrayToPy(gpa: Allocator, zoir: Zoir, range: Zoir.Node.Index.Range) anyerror!py.Object {
+fn arrayToPy(gpa: Allocator, zoir: *const Zoir, range: Zoir.Node.Index.Range) anyerror!py.Object {
     var list: py.List = try .init(@intCast(range.len));
     errdefer list.deinit();
     var i: u32 = 0;
@@ -220,7 +251,7 @@ fn arrayToPy(gpa: Allocator, zoir: Zoir, range: Zoir.Node.Index.Range) anyerror!
     return list.obj;
 }
 
-fn structToPy(gpa: Allocator, zoir: Zoir, fields: anytype) anyerror!py.Object {
+fn structToPy(gpa: Allocator, zoir: *const Zoir, fields: anytype) anyerror!py.Object {
     var dict: py.Dict = try .init();
     errdefer dict.deinit();
     var i: usize = 0;
@@ -295,7 +326,7 @@ const ListOrTuple = union(enum) {
     list: py.List,
     tuple: py.Tuple,
 
-    fn get(self: @This(), index: usize) anyerror!py.Object {
+    fn get(self: ListOrTuple, index: usize) anyerror!py.Object {
         return switch (self) {
             .list => |list| try list.get(index),
             .tuple => |tuple| try tuple.get(index),

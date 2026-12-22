@@ -10,7 +10,7 @@ Use `uvx` to run the CLI:
 ```bash
 uvx alloconda build
 uvx alloconda wheel
-uvx alloconda wheel-all --python-version 3.14 --include-musllinux
+uvx alloconda wheel-all --python-version 3.15 --include-musllinux
 ```
 
 ## Scaffold

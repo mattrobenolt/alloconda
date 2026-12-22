@@ -22,6 +22,7 @@ classifiers = [
     "Environment :: Console",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Software Development :: Build Tools",
 ]
 dependencies = [
@@ -33,7 +34,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-zig = ["ziglang~=0.15.0"]
+zig = ["ziglang~=0.17.0"]
 
 [project.urls]
 Homepage = "https://github.com/mattrobenolt/alloconda"

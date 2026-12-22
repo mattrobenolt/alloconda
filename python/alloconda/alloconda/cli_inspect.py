@@ -132,9 +132,9 @@ def inspect_wheel(wheel_path: Path, verify: bool) -> dict[str, object]:
             {
                 name.split("/", 1)[0]
                 for name in names
-                if name.endswith(".dist-info/WHEEL")
-                or name.endswith(".dist-info/METADATA")
-                or name.endswith(".dist-info/RECORD")
+                if name.endswith(
+                    (".dist-info/WHEEL", ".dist-info/METADATA", ".dist-info/RECORD")
+                )
             }
         )
         dist_info_dir = dist_info_dirs[0] if len(dist_info_dirs) == 1 else None

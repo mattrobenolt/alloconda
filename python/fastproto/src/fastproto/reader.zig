@@ -5,19 +5,19 @@
 const std = @import("std");
 const Io = std.Io;
 const mem = std.mem;
+const Allocator = mem.Allocator;
 const meta = std.meta;
 const testing = std.testing;
 const unicode = std.unicode;
-const Allocator = mem.Allocator;
 
 const wire = @import("wire.zig");
-const Error = wire.Error;
-const Tag = wire.Tag;
-const Scalar = wire.Scalar;
-const Encoding = wire.Encoding;
 const decodeVarint = wire.decodeVarint;
-const zigzagDecode = wire.zigzagDecode;
+const Encoding = wire.Encoding;
+const Error = wire.Error;
 const readVarintFromIo = wire.readVarintFromIo;
+const Scalar = wire.Scalar;
+const Tag = wire.Tag;
+const zigzagDecode = wire.zigzagDecode;
 
 /// A protobuf field, tagged by wire type.
 pub const Field = union(enum) {
@@ -26,28 +26,29 @@ pub const Field = union(enum) {
     len: Len,
     fixed32: Fixed32,
 
-    const Kind = meta.Tag(@This());
+    pub const Kind = meta.Tag(Field);
 
-    fn Payload(comptime kind: Kind) type {
-        return meta.TagPayload(@This(), kind);
+    pub fn Payload(comptime kind: Kind) type {
+        const info = @typeInfo(Field).@"union";
+        return info.field_types[@backingInt(kind)];
     }
 
     /// Get the field number regardless of wire type.
-    pub fn fieldNumber(self: @This()) u32 {
+    pub fn fieldNumber(self: Field) u32 {
         return switch (self) {
             inline else => |f| f.field_number,
         };
     }
 
     /// Get the payload as a specific scalar type.
-    pub fn as(self: @This(), comptime scalar: Scalar) Scalar.Type(scalar) {
+    pub fn as(self: Field, comptime scalar: Scalar) Scalar.Type(scalar) {
         return switch (self) {
             inline else => |f| f.as(scalar),
         };
     }
 
     /// Assert the wire type and return the payload.
-    pub fn expect(self: @This(), comptime kind: Kind) Payload(kind) {
+    pub fn expect(self: Field, comptime kind: Kind) Payload(kind) {
         return @field(self, @tagName(kind));
     }
 
@@ -57,7 +58,7 @@ pub const Field = union(enum) {
         value: u64,
 
         /// Interpret as a specific scalar type.
-        pub fn as(self: @This(), comptime scalar: Scalar) Scalar.Type(scalar) {
+        pub fn as(self: Varint, comptime scalar: Scalar) Scalar.Type(scalar) {
             return switch (scalar) {
                 .i32 => @bitCast(@as(u32, @truncate(self.value))),
                 .i64 => @bitCast(self.value),
@@ -77,7 +78,7 @@ pub const Field = union(enum) {
         value: u64,
 
         /// Interpret as a specific scalar type.
-        pub fn as(self: @This(), comptime scalar: Scalar) Scalar.Type(scalar) {
+        pub fn as(self: Fixed64, comptime scalar: Scalar) Scalar.Type(scalar) {
             return switch (scalar) {
                 .fixed64 => self.value,
                 .sfixed64 => @bitCast(self.value),
@@ -93,7 +94,7 @@ pub const Field = union(enum) {
         value: u32,
 
         /// Interpret as a specific scalar type.
-        pub fn as(self: @This(), comptime scalar: Scalar) Scalar.Type(scalar) {
+        pub fn as(self: Fixed32, comptime scalar: Scalar) Scalar.Type(scalar) {
             return switch (scalar) {
                 .fixed32 => self.value,
                 .sfixed32 => @bitCast(self.value),
@@ -111,14 +112,14 @@ pub const Field = union(enum) {
         parent: ?*Reader = null,
 
         /// Read as UTF-8 string into the provided buffer.
-        pub fn string(self: @This(), buf: []u8) ![]const u8 {
+        pub fn string(self: Len, buf: []u8) ![]const u8 {
             const data = try self.bytes(buf);
             if (!unicode.utf8ValidateSlice(data)) return Error.InvalidUtf8;
             return data;
         }
 
         /// Read as UTF-8 string with allocation.
-        pub fn stringAlloc(self: @This(), gpa: Allocator) ![]u8 {
+        pub fn stringAlloc(self: Len, gpa: Allocator) ![]u8 {
             const data = try self.bytesAlloc(gpa);
             if (!unicode.utf8ValidateSlice(data)) {
                 gpa.free(data);
@@ -128,7 +129,7 @@ pub const Field = union(enum) {
         }
 
         /// Read raw bytes into the provided buffer.
-        pub fn bytes(self: @This(), buf: []u8) ![]u8 {
+        pub fn bytes(self: Len, buf: []u8) ![]u8 {
             if (buf.len < self.length) return Error.BufferTooSmall;
             const dest = buf[0..self.length];
             self.io.readSliceAll(dest) catch |err| switch (err) {
@@ -144,7 +145,7 @@ pub const Field = union(enum) {
         }
 
         /// Read raw bytes with allocation.
-        pub fn bytesAlloc(self: @This(), gpa: Allocator) ![]u8 {
+        pub fn bytesAlloc(self: Len, gpa: Allocator) ![]u8 {
             const buf = try gpa.alloc(u8, self.length);
             errdefer gpa.free(buf);
             self.io.readSliceAll(buf) catch |err| switch (err) {
@@ -162,7 +163,7 @@ pub const Field = union(enum) {
         /// Read as embedded message (streaming, no copy).
         /// Returns a Reader that reads directly from the parent stream.
         /// Decrements parent's remaining since the bytes will be consumed by the nested reader.
-        pub fn message(self: @This()) Reader {
+        pub fn message(self: Len) Reader {
             if (self.parent) |p| {
                 if (p.remaining) |*rem| {
                     rem.* -= self.length;
@@ -172,7 +173,7 @@ pub const Field = union(enum) {
         }
 
         /// Skip this field without reading the data.
-        pub fn skip(self: @This()) !void {
+        pub fn skip(self: Len) !void {
             self.io.discardAll(self.length) catch |err| switch (err) {
                 error.EndOfStream => return Error.Truncated,
                 error.ReadFailed => return Error.ReadFailed,
@@ -187,10 +188,11 @@ pub const Field = union(enum) {
         /// Iterator for packed repeated fields.
         pub fn PackedIterator(comptime T: type, comptime encoding: Encoding) type {
             return struct {
+                const Self = @This();
                 data: []const u8,
                 pos: usize,
 
-                pub fn next(self: *@This()) !?T {
+                pub fn next(self: *Self) !?T {
                     switch (encoding) {
                         .varint => {
                             if (self.pos >= self.data.len) return null;
@@ -233,10 +235,11 @@ pub const Field = union(enum) {
         /// Result of repeatedAlloc - holds iterator and allocated data.
         pub fn PackedRepeated(comptime T: type, comptime encoding: Encoding) type {
             return struct {
+                const Self = @This();
                 iter: PackedIterator(T, encoding),
                 data: []u8,
 
-                pub fn deinit(self: *@This(), gpa: Allocator) void {
+                pub fn deinit(self: *Self, gpa: Allocator) void {
                     gpa.free(self.data);
                     self.* = undefined;
                 }
@@ -245,7 +248,7 @@ pub const Field = union(enum) {
 
         /// Read packed repeated field into buffer, returns iterator.
         pub fn repeated(
-            self: @This(),
+            self: Len,
             comptime T: type,
             comptime encoding: Encoding,
             buf: []u8,
@@ -257,7 +260,7 @@ pub const Field = union(enum) {
         /// Read packed repeated field with allocation, returns iterator.
         /// Call deinit() on the result to free the allocated buffer.
         pub fn repeatedAlloc(
-            self: @This(),
+            self: Len,
             comptime T: type,
             comptime encoding: Encoding,
             gpa: Allocator,
@@ -278,17 +281,17 @@ pub const Reader = struct {
     remaining: ?usize = null,
     parent: ?*Reader = null,
 
-    pub fn init(reader: *Io.Reader) @This() {
+    pub fn init(reader: *Io.Reader) Reader {
         return .{ .io = reader };
     }
 
     /// Decrement remaining bytes (for bounded readers).
-    fn advance(self: *@This(), n: usize) void {
+    fn advance(self: *Reader, n: usize) void {
         if (self.remaining) |*rem| rem.* -= n;
     }
 
     /// Read the next field, or return null if at end of message.
-    pub fn next(self: *@This()) !?Field {
+    pub fn next(self: *Reader) !?Field {
         // If bounded and exhausted, return null
         if (self.remaining) |rem| {
             if (rem == 0) return null;

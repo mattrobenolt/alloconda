@@ -10,7 +10,7 @@ const py = @import("alloconda");
 pub const MODULE = py.module("Example module", .{})
     .withTypes(.{ .Greeter = Greeter });
 
-const Greeter = py.class("Greeter", "A tiny class", .{
+const Greeter = py.Class("Greeter", "A tiny class", .{
     .hello = py.method(hello, .{}),
 });
 

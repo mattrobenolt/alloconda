@@ -1,22 +1,27 @@
 # Zig Style Guide
 
-General Zig conventions and patterns. For alloconda-specific conventions, see [AGENTS.md](AGENTS.md).
+General Zig conventions for this repository. For alloconda-specific rules, see [AGENTS.md](AGENTS.md).
 
 ## Zig Development
 
-Always use `zigdoc` to discover APIs for the Zig standard library and any third-party dependencies.
+Check the pinned toolchain before relying on memory. The standard library source
+is the source of truth for an API.
 
-Examples:
 ```bash
-zigdoc std.fs
-zigdoc std.posix.getuid
-zigdoc ghostty-vt.Terminal
-zigdoc vaxis.Window
+zig env                 # prints .std_dir
+zigdoc std.Io.File
 ```
 
-## Common Zig Patterns
+## Zig 0.17 patterns
 
-These patterns reflect current Zig APIs and may differ from older documentation.
+- Use `std.lang.Optimize`. The tags are `debug`, `safe`, `fast`, and `small`.
+- `@cImport` does not exist. Alloconda imports the generated `python_c` module.
+- Array multiplication does not exist. Use `@splat` with the result type in context.
+- `@typeInfo` reports structs, unions, and enums as parallel arrays. Read
+  `field_names`, `field_types`, and `field_attrs` together.
+- A cast builtin takes the destination from context. Type the left side:
+  `const big: u64 = @intCast(small);`.
+- `@Int(signedness, bits)` builds an integer type. `@Tuple` builds a tuple type.
 
 **ArrayList:**
 ```zig
@@ -32,19 +37,12 @@ defer map.deinit(allocator);
 try map.put(allocator, "key", 42);
 ```
 
-**HashMap/StringHashMap (managed):**
-```zig
-var map: std.StringHashMap(u32) = .init(allocator);
-defer map.deinit();
-try map.put("key", 42);
-```
-
-**stdout/stderr Writer:**
+**stdout/stderr writer:**
 ```zig
 var buf: [4096]u8 = undefined;
-const writer = std.fs.File.stdout().writer(&buf);
-defer writer.flush() catch {};
-try writer.print("hello {s}\n", .{"world"});
+var file_writer: std.Io.File.Writer = .init(.stdout(), io, &buf);
+defer file_writer.interface.flush() catch {};
+try file_writer.interface.print("hello {s}\n", .{"world"});
 ```
 
 **build.zig executable/test:**
@@ -61,82 +59,74 @@ b.addExecutable(.{
 
 ## Zig Code Style
 
+The `ziglint` rules enforce the house style. Run `ziglint` and
+`ziglint fmt --check`. `ziglint fmt` sorts imports and runs `zig fmt`.
+
 **Naming:**
 - `camelCase` for functions and methods
-- `snake_case` for variables and parameters
+- `snake_case` for variables, parameters, and constants
 - `PascalCase` for types, structs, and enums
+- Standard acronym casing: `Gil`, `HttpClient`, `XmlParser`
 
-**Type inference with anonymous literals:** Prefer explicit type annotation with `.` access:
+**Type inference with anonymous literals:** Put the type on the left and use an
+anonymous initializer on the right.
 ```zig
-// Struct initialization
-const foo: Type = .{ .field = value };  // Good
-const foo = Type{ .field = value };     // Avoid
-
-// Function calls
-var arena: std.heap.ArenaAllocator = .init(gpa);  // Good
-var arena = std.heap.ArenaAllocator.init(gpa);    // Avoid
-var arena: std.heap.ArenaAllocator = std.heap.ArenaAllocator.init(gpa);    // Avoid
+const foo: Type = .{ .field = value };
+var arena: std.heap.ArenaAllocator = .init(gpa);
+var buffer: Buffer = try .fromObject(obj);
 ```
 
-**Control flow as expressions:** Prefer `return switch`/`return if` over returns in each branch:
+**Control flow as expressions:** Prefer `return switch` and `return if`.
 ```zig
-// Good - single return, switch is an expression
 return switch (str[0]) {
     'D' => .debug,
     'L' => .info,
     else => .info,
 };
-
-// Avoid - repetitive returns in each branch
-switch (str[0]) {
-    'D' => return .debug,
-    'L' => return .info,
-    else => return .info,
-}
 ```
 
 **File structure:**
-1. `//!` doc comment describing the module
-2. `const Self = @This();` (for self-referential types)
-3. `const log = std.log.scoped(.module_name);`
+1. `//!` module doc comment
+2. Imports, sorted by `ziglint fmt`
+3. `const TypeName = @This();` for a file that is a type
+4. A scoped logger when the file logs
 
-**Import aliases:** Create short aliases for modules and types used more than once:
-```zig
-const std = @import("std");
-const mem = std.mem;
-const fs = std.fs;
-const Allocator = mem.Allocator;  // Always alias this common type
-```
+**Imports:** Alias every std path a body uses. A body must not say
+`std.mem.eql` or `std.debug.assert`.
 
-**Functions:** Order methods as `init` → `deinit` → public API → private helpers
+**Functions:** Order methods as `init`, `deinit`, public API, private helpers.
+Use the type name instead of `@This()` in a named struct. Use `Self` in an
+anonymous struct. Keep a function under 70 lines.
 
-**Memory:** Pass allocators explicitly, use `errdefer` for cleanup on error
+**Memory:** Pass allocators explicitly. Use `errdefer` for cleanup on error. An
+allocator is the first argument after comptime type parameters.
 
-**Allocator argument order:** When a function takes an allocator, it should be the first argument (after comptime type parameters):
-```zig
-fn process(allocator: Allocator, data: []const u8) !void { ... }  // Good
-fn process(data: []const u8, allocator: Allocator) !void { ... }  // Avoid
-```
+**Sizes:** Use explicit widths (`u32`, `u64`) for state. Use `usize` only where
+a std API requires it, and cast at the boundary.
 
-**Documentation:** Use `///` for public API, `//` for implementation notes. Always explain *why*, not just *what*.
+**Boolean state:** Name a two-state condition with an enum. Use
+`std.EnumSet(Flag)` for a set of flags.
 
-**Tests:** Inline in the same file, register in src/main.zig test block
+**Documentation:** Use `///` for public API and `//` for implementation notes.
+Explain why, not what.
+
+**Tests:** Keep tests at the bottom of the file they cover. Use
+`std.testing.expectEqual` and its siblings.
 
 ## Safety Conventions
 
 Inspired by [TigerStyle](https://github.com/tigerbeetle/tigerbeetle/blob/main/docs/TIGER_STYLE.md).
 
 **Assertions:**
-- Add assertions that catch real bugs, not trivially true statements
-- Focus on API boundaries and state transitions where invariants matter
-- Good: bounds checks, null checks before dereference, state machine transitions
-- Avoid: asserting something immediately after setting it, checking internal function arguments
+- Add assertions that catch real bugs, not trivially true statements.
+- Focus on API boundaries and state transitions where invariants matter.
+- Check bounds and null values before dereference.
 
 **Function size:**
-- Soft limit of 70 lines per function
-- Centralize control flow (switch/if) in parent functions
-- Push pure computation to helper functions
+- Soft limit of 70 lines per function.
+- Centralize control flow in parent functions.
+- Push pure computation to helper functions.
 
 **Comments:**
-- Explain *why* the code exists, not *what* it does
-- Document non-obvious thresholds, timing values, protocol details
+- Explain why the code exists, not what it does.
+- Document non-obvious thresholds, timing values, and protocol details.

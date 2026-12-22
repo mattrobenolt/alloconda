@@ -2,16 +2,15 @@ default:
     @just --list
 
 fmt:
-    ruff check --select I --fix
-    ruff format
+    uv run --all-packages --all-groups --all-extras ruff check --select I --fix
+    uv run --all-packages --all-groups --all-extras ruff format
 
 lint:
-    ruff check
-    ty check
-    fd -e zig.j2 | zlint --stdin
+    uv run --all-packages --all-groups --all-extras ruff check
+    uv run --all-packages --all-groups --all-extras ty check
 
 test:
-    pytest tests/
+    uv run --all-packages --all-groups --all-extras pytest tests/
 
 clean:
     rm -rf *.egg-info

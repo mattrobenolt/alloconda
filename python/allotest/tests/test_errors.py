@@ -89,12 +89,14 @@ class TestExceptionInheritance:
     """Test that exceptions have correct inheritance."""
 
     def test_type_error_is_exception(self) -> None:
-        with pytest.raises(Exception):
+        with pytest.raises(TypeError) as exc_info:
             allotest.raise_type_error()
+        assert isinstance(exc_info.value, Exception)
 
     def test_value_error_is_exception(self) -> None:
-        with pytest.raises(Exception):
+        with pytest.raises(ValueError) as exc_info:
             allotest.raise_value_error()
+        assert isinstance(exc_info.value, Exception)
 
     def test_zero_division_is_arithmetic_error(self) -> None:
         with pytest.raises(ArithmeticError):

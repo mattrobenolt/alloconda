@@ -8,8 +8,8 @@ Alloconda is Zig-first Python extensions with cross-compiled wheels.
 
 ## Supported Versions
 
-- **Python**: 3.10 – 3.14
-- **Zig**: 0.15
+- **Python**: 3.10 – 3.15
+- **Zig**: 0.17
 
 ## Global Options
 
@@ -72,7 +72,7 @@ If `--python-tag` is omitted, it defaults from `--python-version` (e.g. `cp314`)
 Build a full wheel matrix across common platforms and Python versions.
 
 ```bash
-uvx alloconda wheel-all --python-version 3.14 --include-musllinux
+uvx alloconda wheel-all --python-version 3.15 --include-musllinux
 ```
 
 Options:
@@ -134,8 +134,8 @@ Inspect built wheels (inspect) or libraries (inspect-lib) and print derived
 metadata. Useful for quick sanity checks in scripts.
 
 ```bash
-uvx alloconda inspect dist/zigadd-0.1.0-*.whl --verify
-uvx alloconda inspect-lib zig-out/lib/libzigadd.dylib
+uvx alloconda inspect dist/allotest-0.1.0-*.whl --verify
+uvx alloconda inspect-lib zig-out/lib/liballotest.dylib
 ```
 
 ### `alloconda python fetch`
@@ -143,7 +143,7 @@ uvx alloconda inspect-lib zig-out/lib/libzigadd.dylib
 Fetch and cache python-build-standalone headers for cross builds.
 
 ```bash
-uvx alloconda python fetch --version 3.14 --manylinux 2_28 --arch x86_64
+uvx alloconda python fetch --version 3.15 --manylinux 2_28 --arch x86_64
 ```
 
 The cache location follows `XDG_CACHE_HOME` (fallback `~/.cache/alloconda/pbs`) and can
@@ -178,8 +178,8 @@ Alloconda reads optional defaults from `pyproject.toml`:
 
 ```toml
 [tool.alloconda]
-module-name = "_zigadd"
-package-dir = "zigadd"
+module-name = "_allotest"
+package-dir = "allotest"
 python-version = "3.14"
 optimize = "ReleaseFast"
 build-step = "lib"

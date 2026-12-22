@@ -16,7 +16,7 @@ pub const WireType = enum(u3) {
     // 3 and 4 are deprecated (start/end group)
     fixed32 = 5, // fixed32, sfixed32, float
 
-    pub fn format(self: @This(), writer: *Io.Writer) Io.Writer.Error!void {
+    pub fn format(self: WireType, writer: *Io.Writer) Io.Writer.Error!void {
         const value = switch (self) {
             .varint => "VARINT",
             .fixed64 => "FIXED64",
@@ -51,12 +51,12 @@ pub const Error = error{
 
 /// Returns the unsigned integer type with the same bit width as T.
 pub fn Unsigned(comptime T: type) type {
-    return meta.Int(.unsigned, @typeInfo(T).int.bits);
+    return @Int(.unsigned, @typeInfo(T).int.bits);
 }
 
 /// Returns the signed integer type with the same bit width as T.
 pub fn Signed(comptime T: type) type {
-    return meta.Int(.signed, @typeInfo(T).int.bits);
+    return @Int(.signed, @typeInfo(T).int.bits);
 }
 
 /// Maximum bytes a varint can occupy (64-bit value).
@@ -233,7 +233,7 @@ pub const Tag = struct {
 
     /// Parse a tag from its raw encoded form.
     pub fn parse(raw: u64) !Tag {
-        const wire_type = meta.intToEnum(WireType, @as(u3, @truncate(raw))) catch
+        const wire_type = std.enums.fromInt(WireType, @as(u3, @truncate(raw))) orelse
             return Error.InvalidWireType;
         const field_number: u32 = @truncate(raw >> 3);
         if (field_number < 1) return Error.InvalidFieldNumber;
@@ -241,8 +241,8 @@ pub const Tag = struct {
     }
 
     /// Encode the tag to its raw form.
-    pub fn encode(self: @This()) u32 {
-        return (self.field_number << 3) | @intFromEnum(self.wire_type);
+    pub fn encode(self: Tag) u32 {
+        return (self.field_number << 3) | @backingInt(self.wire_type);
     }
 
     test init {
@@ -322,7 +322,7 @@ pub const Scalar = enum {
         };
     }
 
-    fn readType(comptime self: Scalar) type {
+    fn ReadType(comptime self: Scalar) type {
         return switch (self.size()) {
             1 => u8,
             4 => u32,
@@ -333,10 +333,10 @@ pub const Scalar = enum {
 
     pub fn readInt(
         comptime self: Scalar,
-        buffer: *const [@divExact(@typeInfo(self.readType()).int.bits, 8)]u8,
+        buffer: *const [@divExact(@typeInfo(self.ReadType()).int.bits, 8)]u8,
     ) Type(self) {
-        const T = self.readType();
-        return @bitCast(std.mem.readInt(T, buffer, .little));
+        const int_type = self.ReadType();
+        return @bitCast(std.mem.readInt(int_type, buffer, .little));
     }
 
     pub fn fromVarint(comptime self: Scalar, value: u64) Type(self) {

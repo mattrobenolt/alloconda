@@ -1,16 +1,18 @@
 const std = @import("std");
-const intToEnum = std.meta.intToEnum;
+const fromInt = std.enums.fromInt;
 
+const py = @import("alloconda");
 const fastproto = @import("fastproto");
 const wire = fastproto.wire;
-const py = @import("alloconda");
 
 const wrap = @import("errors.zig").wrap;
 const writeScalarValue = @import("scalar.zig").writeScalarValue;
 
 const default_buffer_size = 8192;
 
-pub const Writer = py.class("Writer", "Writes protobuf wire format to a binary IO stream.", .{
+// py.Class returns a type; ziglint cannot see through the .withPayload call.
+// ziglint-ignore: Z006
+pub const Writer = py.Class("Writer", "Writes protobuf wire format to a binary IO stream.", .{
     .__init__ = py.method(
         writerInit,
         .{ .doc = "Initialize a writer for a binary IO stream.", .args = &.{"stream"} },
@@ -40,7 +42,7 @@ const State = struct {
     writer: fastproto.Writer = undefined,
     buffer: [default_buffer_size]u8 = undefined,
 
-    fn deinit(self: *@This()) void {
+    fn deinit(self: *State) void {
         if (self.io) |*io| io.deinit();
         self.* = undefined;
     }
@@ -112,11 +114,11 @@ fn writeVarint(comptime T: type, writer: *fastproto.Writer, value: T) !void {
 }
 
 fn parseScalar(value: i64) !wire.Scalar {
-    return intToEnum(wire.Scalar, value);
+    return fromInt(wire.Scalar, value) orelse error.InvalidEnumTag;
 }
 
 fn parseWireType(value: i64) !wire.WireType {
-    return intToEnum(wire.WireType, @as(u3, @intCast(value)));
+    return fromInt(wire.WireType, @as(u3, @intCast(value))) orelse error.InvalidEnumTag;
 }
 
 fn flushStream(stream: py.Object) !void {

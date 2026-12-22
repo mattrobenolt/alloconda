@@ -17,13 +17,15 @@ jobs:
   test-system-zig:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-
-      - uses: astral-sh/setup-uv@v7
-
-      - uses: mlugg/setup-zig@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          version: 0.15.2
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
 
       - name: Sync dependencies
         run: uv sync --all-packages --all-groups
@@ -31,20 +33,22 @@ jobs:
       - name: Build allotest with system zig
         run: |
           cd python/allotest
-          uv run alloconda -v build
+          uv run --no-sync alloconda -v build
 
       - name: Test allotest
         run: |
           cd python/allotest
-          uv run pytest
+          uv run --no-sync pytest
 
   # Test with ziglang PyPI package (no system zig)
   test-ziglang-pypi:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: Sync dependencies with ziglang
         run: uv sync --all-packages --all-groups --extra zig
@@ -59,20 +63,22 @@ jobs:
       - name: Build allotest with ziglang PyPI
         run: |
           cd python/allotest
-          uv run alloconda -v build
+          uv run --no-sync alloconda -v build
 
       - name: Test allotest
         run: |
           cd python/allotest
-          uv run pytest
+          uv run --no-sync pytest
 
   # Test uvx fallback (no system zig, no ziglang installed)
   test-uvx-fallback:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: Sync dependencies (without ziglang)
         run: uv sync --all-packages --all-groups
@@ -87,9 +93,9 @@ jobs:
       - name: Build allotest with uvx fallback
         run: |
           cd python/allotest
-          uv run alloconda -v build
+          uv run --no-sync alloconda -v build
 
       - name: Test allotest
         run: |
           cd python/allotest
-          uv run pytest
+          uv run --no-sync pytest

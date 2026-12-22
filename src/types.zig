@@ -1,29 +1,29 @@
 const std = @import("std");
 const fmt = std.fmt;
+const Io = std.Io;
 const mem = std.mem;
 const Allocator = mem.Allocator;
-const Io = std.Io;
 const builtin = @import("builtin");
 
 const errors = @import("errors.zig");
-const raise = errors.raise;
 const PyError = errors.PyError;
+const raise = errors.raise;
 const ffi = @import("ffi.zig");
 const c = ffi.c;
+const PyBool = ffi.PyBool;
+const PyBuffer = ffi.PyBuffer;
+const PyBytes = ffi.PyBytes;
+const PyDict = ffi.PyDict;
 const PyErr = ffi.PyErr;
-const PyObject = ffi.PyObject;
+const PyFloat = ffi.PyFloat;
 const PyImport = ffi.PyImport;
 const PyList = ffi.PyList;
-const PyTuple = ffi.PyTuple;
-const PyDict = ffi.PyDict;
-const PyType = ffi.PyType;
-const PyBytes = ffi.PyBytes;
-const PyUnicode = ffi.PyUnicode;
-const PyBuffer = ffi.PyBuffer;
-const PyMemoryView = ffi.PyMemoryView;
 const PyLong = ffi.PyLong;
-const PyFloat = ffi.PyFloat;
-const PyBool = ffi.PyBool;
+const PyMemoryView = ffi.PyMemoryView;
+const PyObject = ffi.PyObject;
+const PyTuple = ffi.PyTuple;
+const PyType = ffi.PyType;
+const PyUnicode = ffi.PyUnicode;
 const math = @import("math.zig");
 
 /// Wrapper for a Python object with ownership tracking.
@@ -43,7 +43,7 @@ pub const Object = struct {
 
     /// Release the reference if owned.
     pub fn deinit(self: Object) void {
-        if (builtin.mode == .Debug and !self.owns_ref) {
+        if (builtin.mode == .debug and !self.owns_ref) {
             // Catch calling deinit on borrowed references - this is always a bug
             @panic("deinit() called on borrowed Object - this is a bug");
         }
@@ -164,14 +164,15 @@ pub const Object = struct {
         if (info != .@"struct" or !info.@"struct".is_tuple) {
             @compileError("call() expects a tuple of arguments");
         }
-        const fields = info.@"struct".fields;
-        if (fields.len == 0) {
+        const field_names = info.@"struct".field_names;
+        const field_types = info.@"struct".field_types;
+        if (field_names.len == 0) {
             return .owned(try PyObject.callNoArgs(self.ptr));
         }
-        const tuple = try PyTuple.new(fields.len);
+        const tuple = try PyTuple.new(field_names.len);
         defer PyObject.decRef(tuple);
-        inline for (fields, 0..) |field, i| {
-            var obj: ?*c.PyObject = try toPyNewRef(field.type, @field(args, field.name));
+        inline for (field_names, field_types, 0..) |field_name, field_type, i| {
+            var obj: ?*c.PyObject = try toPyNewRef(field_type, @field(args, field_name));
             errdefer if (obj) |o| PyObject.decRef(o);
             try PyTuple.setItem(tuple, i, obj.?);
             obj = null;
@@ -312,7 +313,7 @@ pub const BytesView = struct {
             return .{ .len_value = len_value, .storage = .{ .bytes = owned } };
         }
 
-        var buffer = try Buffer.fromObject(obj);
+        var buffer: Buffer = try .fromObject(obj);
         const len_value = buffer.len();
         return .{ .len_value = len_value, .storage = .{ .buffer = buffer } };
     }
@@ -378,13 +379,13 @@ pub const IoReader = struct {
         len: usize,
 
         /// Free the owned buffer.
-        pub fn deinit(self: *@This(), allocator: Allocator) void {
+        pub fn deinit(self: *Slice, allocator: Allocator) void {
             allocator.free(self.buf);
             self.* = undefined;
         }
 
         /// Return the valid data slice.
-        pub fn slice(self: *const @This()) []const u8 {
+        pub fn slice(self: *const Slice) []const u8 {
             return self.buf[0..self.len];
         }
     };
@@ -499,7 +500,7 @@ pub const IoWriter = struct {
     }
 
     /// Write all bytes to the underlying stream.
-    pub fn writeAll(self: *@This(), bytes: []const u8) PyError!void {
+    pub fn writeAll(self: *IoWriter, bytes: []const u8) PyError!void {
         const writer = &self.interface;
         writer.writeAll(bytes) catch |err| switch (err) {
             error.WriteFailed => {
@@ -510,7 +511,7 @@ pub const IoWriter = struct {
     }
 
     /// Flush buffered data to the underlying stream.
-    pub fn flush(self: *@This()) PyError!void {
+    pub fn flush(self: *IoWriter) PyError!void {
         const writer = &self.interface;
         writer.flush() catch |err| switch (err) {
             error.WriteFailed => {
@@ -789,11 +790,11 @@ pub const List = struct {
         if (info != .@"struct" or !info.@"struct".is_tuple) {
             @compileError("List.from() expects a tuple literal");
         }
-        const fields = info.@"struct".fields;
-        var list: List = try .init(fields.len);
+        const field_names = info.@"struct".field_names;
+        var list: List = try .init(field_names.len);
         errdefer list.deinit();
-        inline for (fields, 0..) |field, i| {
-            try list.set(i, @field(values, field.name));
+        inline for (field_names, 0..) |field_name, i| {
+            try list.set(i, @field(values, field_name));
         }
         return list;
     }
@@ -967,17 +968,17 @@ pub const DictIter = struct {
     };
 
     /// Borrow a dict without changing refcount.
-    pub fn fromObject(obj: Object) PyError!@This() {
+    pub fn fromObject(obj: Object) PyError!DictIter {
         if (!obj.isDict()) return raise(.TypeError, "expected dict");
         return .{ .dict = obj.ptr };
     }
 
-    pub fn fromPtr(ptr: *c.PyObject) PyError!@This() {
+    pub fn fromPtr(ptr: *c.PyObject) PyError!DictIter {
         return .fromObject(.borrowed(ptr));
     }
 
     /// Return the next borrowed entry, or null when complete.
-    pub fn next(self: *@This()) ?Entry {
+    pub fn next(self: *DictIter) ?Entry {
         const entry = PyDict.next(self.dict, &self.pos) orelse return null;
         return .{
             .key = .borrowed(entry.key),
@@ -1042,11 +1043,12 @@ pub const Tuple = struct {
         if (info != .@"struct" or !info.@"struct".is_tuple) {
             @compileError("Tuple.from() expects a tuple literal");
         }
-        const fields = info.@"struct".fields;
-        const tuple_obj = try PyTuple.new(fields.len);
+        const field_names = info.@"struct".field_names;
+        const field_types = info.@"struct".field_types;
+        const tuple_obj = try PyTuple.new(field_names.len);
         errdefer PyObject.decRef(tuple_obj);
-        inline for (fields, 0..) |field, i| {
-            var item_obj: ?*c.PyObject = try toPy(field.type, @field(values, field.name));
+        inline for (field_names, field_types, 0..) |field_name, field_type, i| {
+            var item_obj: ?*c.PyObject = try toPy(field_type, @field(values, field_name));
             errdefer if (item_obj) |obj| PyObject.decRef(obj);
             try PyTuple.setItem(tuple_obj, i, item_obj.?);
             item_obj = null;
@@ -1092,17 +1094,18 @@ pub const Tuple = struct {
 };
 
 /// RAII guard for the Python GIL.
-pub const GIL = struct {
+pub const Gil = struct {
     state: c.PyGILState_STATE,
 
     /// Acquire the GIL and return a guard.
-    pub fn acquire() @This() {
+    pub fn acquire() Gil {
         return .{ .state = c.PyGILState_Ensure() };
     }
 
     /// Release the GIL for this guard.
-    pub fn deinit(self: *const @This()) void {
+    pub fn deinit(self: *Gil) void {
         c.PyGILState_Release(self.state);
+        self.* = undefined;
     }
 };
 
@@ -1178,28 +1181,28 @@ const CachedModules = struct {
     dataclasses_mod: ?*c.PyObject = null,
     none_type_obj: ?*c.PyObject = null,
 
-    fn getBuiltins(self: *@This()) Object {
+    fn getBuiltins(self: *CachedModules) Object {
         if (self.builtins_mod) |ptr| return .borrowed(ptr);
         const mod = importModule("builtins") catch unreachable;
         self.builtins_mod = mod.ptr;
         return .borrowed(mod.ptr);
     }
 
-    fn getTyping(self: *@This()) Object {
+    fn getTyping(self: *CachedModules) Object {
         if (self.typing_mod) |ptr| return .borrowed(ptr);
         const mod = importModule("typing") catch unreachable;
         self.typing_mod = mod.ptr;
         return .borrowed(mod.ptr);
     }
 
-    fn getDataclasses(self: *@This()) Object {
+    fn getDataclasses(self: *CachedModules) Object {
         if (self.dataclasses_mod) |ptr| return .borrowed(ptr);
         const mod = importModule("dataclasses") catch unreachable;
         self.dataclasses_mod = mod.ptr;
         return .borrowed(mod.ptr);
     }
 
-    fn getNoneType(self: *@This()) Object {
+    fn getNoneType(self: *CachedModules) Object {
         if (self.none_type_obj) |ptr| return .borrowed(ptr);
         const builtins_mod = self.getBuiltins();
         const type_func = builtins_mod.getAttr("type") catch unreachable;

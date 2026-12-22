@@ -2,12 +2,12 @@ default:
     @just --list
 
 fmt:
-    ruff check --select I --fix
-    ruff format
-    zig fmt .
+    uv run --all-packages --all-groups --all-extras ruff check --select I --fix
+    uv run --all-packages --all-groups --all-extras ruff format
+    ziglint fmt
 
 lint:
-    zig fmt --check .
-    zlint
-    ruff check
-    ty check
+    ziglint
+    ziglint fmt --check
+    uv run --all-packages --all-groups --all-extras ruff check
+    uv run --all-packages --all-groups --all-extras ty check

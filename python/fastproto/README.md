@@ -237,8 +237,8 @@ reader.remaining()  # Bytes left to read for bounded readers
 The `Field` class represents a single parsed field.
 
 ```python
-field.number      # Field number (int)
-field.wire_type   # Wire type (WireType enum)
+field.number  # Field number (int)
+field.wire_type  # Wire type (WireType enum)
 
 field.expect(WireType.LEN)
 field.string()

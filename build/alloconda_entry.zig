@@ -17,8 +17,8 @@ comptime {
 }
 
 const ReturnType = @TypeOf(user.MODULE.create());
-const ReturnInfo = @typeInfo(ReturnType);
-const PayloadType = if (ReturnInfo == .error_union) ReturnInfo.error_union.payload else @compileError(
+const return_info = @typeInfo(ReturnType);
+const PayloadType = if (return_info == .error_union) return_info.error_union.payload else @compileError(
     "MODULE.create must return PyError!*c.PyObject",
 );
 

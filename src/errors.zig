@@ -1,5 +1,6 @@
 const std = @import("std");
 const fmt = std.fmt;
+const mem = std.mem;
 
 const c = @import("ffi.zig").c;
 
@@ -83,7 +84,7 @@ pub fn setPythonError(err: anyerror) void {
 pub fn setPythonErrorKind(comptime kind: Exception, err: anyerror) void {
     var buf: [128]u8 = undefined;
     const fallback = "alloconda error";
-    const msg = fmt.bufPrintZ(&buf, "{s}", .{@errorName(err)}) catch fallback;
+    const msg = mem.printSentinel(&buf, "{s}", .{@errorName(err)}, 0) catch fallback;
     setError(kind, msg);
 }
 
@@ -91,11 +92,11 @@ pub fn setPythonErrorKind(comptime kind: Exception, err: anyerror) void {
 ///
 /// Example:
 ///     const WIRE_ERRORS = [_]ErrorMap{ ... };
-///     const WireErrors = makeErrorWrapper(&WIRE_ERRORS);
+///     const WireErrors = MakeErrorWrapper(&WIRE_ERRORS);
 ///
 ///     // Then use naturally with try:
 ///     const field = try WireErrors.wrap(reader.next());
-pub fn makeErrorWrapper(comptime mapping: []const ErrorMap) type {
+pub fn MakeErrorWrapper(comptime mapping: []const ErrorMap) type {
     return struct {
         pub inline fn wrap(result: anytype) PyError!@typeInfo(@TypeOf(result)).error_union.payload {
             return result catch |err| raiseError(err, mapping);

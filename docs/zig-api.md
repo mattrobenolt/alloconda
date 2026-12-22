@@ -64,10 +64,10 @@ and accept `cls: py.Object`. For static methods, use `py.staticmethod` and omit
 
 ## Classes
 
-Define classes with `py.class` and attach them via `.withTypes`:
+Define classes with `py.Class` and attach them via `.withTypes`:
 
 ```zig
-const Greeter = py.class("Greeter", "A tiny class", .{
+const Greeter = py.Class("Greeter", "A tiny class", .{
     .hello = py.method(hello, .{}),
 });
 
@@ -79,7 +79,7 @@ fn hello(_: py.Object, name: []const u8) []const u8 {
 }
 ```
 
-To allow Python subclassing, use `py.baseclass` instead of `py.class`.
+To allow Python subclassing, use `py.BaseClass` instead of `py.Class`.
 
 Attach inline payload storage with `.withPayload`, then access it with
 the typed class wrapper:
@@ -89,7 +89,7 @@ const BoxState = struct {
     value: i64,
 };
 
-const Box = py.class("Box", "Payload-backed class", .{
+const Box = py.Class("Box", "Payload-backed class", .{
     .__init__ = py.method(box_init, .{ .args = &.{"value"} }),
     .get = py.method(box_get, .{}),
 }).withPayload(BoxState);
@@ -124,7 +124,7 @@ Use `py.BytesView` for zero-copy access to bytes or buffer-backed inputs.
 ## IO Adapters
 
 Use `py.IoReader` and `py.IoWriter` to wrap Python binary streams (`readinto`/`write`)
-with the Zig 0.15 `std.Io.Reader`/`std.Io.Writer` interfaces. For direct reads into
+with the Zig 0.17 `std.Io.Reader`/`std.Io.Writer` interfaces. For direct reads into
 your buffers, initialize with `initUnbuffered`:
 
 ```zig

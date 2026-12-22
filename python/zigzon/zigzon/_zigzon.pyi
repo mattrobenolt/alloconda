@@ -1,7 +1,7 @@
 from typing import Any, Protocol
 
 class SupportsRead(Protocol):
-    def read(self, __size: int = ...) -> str | bytes: ...
+    def read(self, __size: int = ..., /) -> str | bytes: ...
 
 class SupportsWrite(Protocol):
     def write(self, data: str) -> int: ...
@@ -21,4 +21,14 @@ class ZonDocument:
     def set_value(self, value: Any) -> None: ...
     def dumps(self) -> str: ...
 
-__all__: list[str]
+__all__ = [
+    "SupportsRead",
+    "SupportsWrite",
+    "ZonDocument",
+    "dump",
+    "dumps",
+    "from_python",
+    "load",
+    "loads",
+    "to_python",
+]

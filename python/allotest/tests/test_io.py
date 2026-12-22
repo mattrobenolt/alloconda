@@ -42,8 +42,8 @@ class TestIo:
 
     def test_io_read_type_error(self) -> None:
         with pytest.raises(AttributeError):
-            allotest.io_read("not-io", 4)  # type: ignore[arg-type]
+            allotest.io_read("not-io", 4)  # ty: ignore[invalid-argument-type]
 
     def test_io_write_type_error(self) -> None:
         with pytest.raises(AttributeError):
-            allotest.write_all("not-io", b"hi")  # type: ignore[arg-type]
+            allotest.write_all("not-io", b"hi")  # ty: ignore[invalid-argument-type]

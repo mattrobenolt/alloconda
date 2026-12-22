@@ -6,17 +6,19 @@ const errors = @import("errors.zig");
 const PyError = errors.PyError;
 const raise = errors.raise;
 const ffi = @import("ffi.zig");
+const build_options = @import("alloconda_build_options");
 const c = ffi.c;
 const cstr = ffi.cstr;
 const PyObject = ffi.PyObject;
+const PyErr = ffi.PyErr;
 const PyMem = ffi.PyMem;
 const PyModule = ffi.PyModule;
 const PyType = ffi.PyType;
 const PyDict = ffi.PyDict;
 const PyUnicode = ffi.PyUnicode;
 const PyManagedDict = ffi.PyManagedDict;
-const PyGC = ffi.PyGC;
-const DefaultDictOffset: c.Py_ssize_t = ffi.DefaultDictOffset;
+const PyGc = ffi.PyGc;
+const default_dict_offset: c.Py_ssize_t = ffi.default_dict_offset;
 const managedDictGcEnabled = ffi.managedDictGcEnabled;
 const method_mod = @import("method.zig");
 const buildMethodDefs = method_mod.buildMethodDefs;
@@ -57,12 +59,12 @@ const PyMemberDef = extern struct {
 
 // PyMemberDef for __dict__ on Python <3.12 (where MANAGED_DICT isn't available).
 // T_OBJECT_EX = 16, READONLY would be 1 but we want read-write so flags = 0.
-const T_OBJECT_EX: c_int = 16;
-const dictMemberDef: [2]PyMemberDef = .{
+const t_object_ex: c_int = 16;
+const dict_member_def: [2]PyMemberDef = .{
     .{
         .name = "__dict__",
-        .type = T_OBJECT_EX,
-        .offset = DefaultDictOffset,
+        .type = t_object_ex,
+        .offset = default_dict_offset,
         .flags = 0,
         .doc = null,
     },
@@ -87,7 +89,7 @@ pub const Module = struct {
             .name = name,
             .doc = doc,
             .inner = .{
-                .m_base = ffi.PyModuleDef_HEAD_INIT,
+                .m_base = ffi.py_module_def_head_init,
                 .m_name = cstr(name),
                 .m_doc = cstr(doc),
                 .m_size = -1,
@@ -159,11 +161,10 @@ pub const Module = struct {
 };
 
 fn moduleName() []const u8 {
-    const options = @import("alloconda_build_options");
-    if (!@hasDecl(options, "module_name")) {
+    if (!@hasDecl(build_options, "module_name")) {
         @compileError("Module name not set. Set .name in addPythonLibrary.");
     }
-    const name = options.module_name;
+    const name = build_options.module_name;
     if (name.len == 0) {
         @compileError("Module name cannot be empty. Set .name in addPythonLibrary.");
     }
@@ -193,11 +194,11 @@ fn buildAttributeDefs(comptime attrs: anytype) [attrCount(attrs)]Attribute {
         @compileError("attrs must be a struct literal");
     }
 
-    const fields = info.@"struct".fields;
-    var defs: [fields.len]Attribute = undefined;
+    const field_names = info.@"struct".field_names;
+    var defs: [field_names.len]Attribute = undefined;
 
-    inline for (fields, 0..) |field, i| {
-        defs[i] = buildAttributeDef(field.name, @field(attrs, field.name));
+    inline for (field_names, 0..) |field_name, i| {
+        defs[i] = buildAttributeDef(field_name, @field(attrs, field_name));
     }
 
     return defs;
@@ -223,7 +224,7 @@ fn attrCount(comptime attrs: anytype) usize {
     if (info != .@"struct") {
         @compileError("attrs must be a struct literal");
     }
-    return info.@"struct".fields.len;
+    return info.@"struct".field_names.len;
 }
 
 // ============================================================================
@@ -241,7 +242,7 @@ const PyClass = struct {
     payload: ?PayloadInfo = null,
 
     fn create(self: *const PyClass) PyError!*c.PyObject {
-        var spec = c.PyType_Spec{
+        var spec: c.PyType_Spec = .{
             .name = @ptrCast(self.name.ptr),
             .basicsize = @intCast(classBasicSize(self.payload)),
             .itemsize = 0,
@@ -281,7 +282,7 @@ const PyClass = struct {
         // setting tp_dictoffset directly, so we modify the type object here.
         if (comptime !managedDictGcEnabled()) {
             const tp: *c.PyTypeObject = @ptrCast(type_obj);
-            tp.tp_dictoffset = DefaultDictOffset;
+            tp.tp_dictoffset = default_dict_offset;
             // Set __doc__ via the attribute API for heap types on Python <3.12.
             // For heap types, Python stores __doc__ in the type dict, not tp_doc.
             // Setting tp_doc directly doesn't update the dict entry.
@@ -289,7 +290,7 @@ const PyClass = struct {
                 const doc_obj = PyUnicode.fromSlice(doc_text[0..doc_text.len]) catch null;
                 if (doc_obj) |doc| {
                     defer PyObject.decRef(doc);
-                    _ = PyObject.setAttrString(type_obj, cstr("__doc__"), doc) catch {};
+                    PyObject.setAttrString(type_obj, cstr("__doc__"), doc) catch PyErr.clear();
                 }
                 // If creating the string fails, we silently leave __doc__ as None.
             }
@@ -313,11 +314,11 @@ const PyClass = struct {
     }
 };
 
-fn Class(comptime Payload: type, comptime base: PyClass) type {
+fn ClassImpl(comptime Payload: type, comptime base: PyClass) type {
     return struct {
         var type_ref: ?*c.PyTypeObject = null;
 
-        const class: PyClass = blk: {
+        pub const class: PyClass = blk: {
             var next = base.withTypeRef(&type_ref);
             if (Payload != void) next = next.withPayload(Payload);
             break :blk next;
@@ -328,7 +329,7 @@ fn Class(comptime Payload: type, comptime base: PyClass) type {
             obj: Object,
 
             /// Return the inline payload pointer for this instance.
-            pub fn payload(self: @This()) *Payload {
+            pub fn payload(self: Ref) *Payload {
                 if (Payload == void) @compileError("class has no payload");
                 return payloadPtr(self.obj.ptr);
             }
@@ -337,7 +338,7 @@ fn Class(comptime Payload: type, comptime base: PyClass) type {
         /// Return a new class wrapper with inline payload storage.
         pub fn withPayload(comptime Next: type) type {
             if (Payload != void) @compileError("withPayload already set for this class");
-            return Class(Next, base);
+            return ClassImpl(Next, base);
         }
 
         /// Create a new instance of this class via PyType_GenericNew.
@@ -765,32 +766,32 @@ fn buildSlotConfig(comptime methods: anytype) SlotConfig {
 
 /// Define a Python class with methods and an optional docstring.
 /// Returns a typed class wrapper with helpers like `fromPy` and `withPayload`.
-pub fn class(
+pub fn Class(
     comptime name: [:0]const u8,
     comptime doc: ?[:0]const u8,
     comptime methods: anytype,
 ) type {
-    return defineClassRef(false, name, doc, methods);
+    return DefineClassRef(false, name, doc, methods);
 }
 
 /// Define a Python base class that can be subclassed in Python.
 /// Returns a typed class wrapper with helpers like `fromPy` and `withPayload`.
-pub fn baseclass(
+pub fn BaseClass(
     comptime name: [:0]const u8,
     comptime doc: ?[:0]const u8,
     comptime methods: anytype,
 ) type {
-    return defineClassRef(true, name, doc, methods);
+    return DefineClassRef(true, name, doc, methods);
 }
 
-fn defineClassRef(
+fn DefineClassRef(
     comptime is_basetype: bool,
     comptime name: [:0]const u8,
     comptime doc: ?[:0]const u8,
     comptime methods: anytype,
 ) type {
     const base = defineClass(is_basetype, name, doc, methods);
-    return Class(void, base);
+    return ClassImpl(void, base);
 }
 
 fn defineClass(
@@ -835,15 +836,15 @@ fn classSlots(
     else
         null;
     const free_fn: ?*anyopaque = if (use_gc)
-        @ptrCast(@constCast(&PyGC.del))
+        @ptrCast(@constCast(&PyGc.del))
     else
         null;
 
     // For non-GC types (Python <3.12), we use Py_tp_members with a __dict__ member
     // to enable attribute storage on instances.
-    const members_ptr: ?*anyopaque = @ptrCast(@constCast(&dictMemberDef));
+    const members_ptr: ?*anyopaque = @ptrCast(@constCast(&dict_member_def));
 
-    const Slots = buildSlotArray(
+    const slot_array = buildSlotArray(
         methods_ptr,
         doc,
         slot_config,
@@ -855,10 +856,10 @@ fn classSlots(
         free_fn,
         members_ptr,
     );
-    const SlotsWrapper = struct {
-        const value = Slots;
+    const slots_wrapper = struct {
+        const value = slot_array;
     };
-    return @ptrCast(&SlotsWrapper.value);
+    return @ptrCast(&slots_wrapper.value);
 }
 
 fn slotCount(
@@ -1232,10 +1233,10 @@ fn findCallSlot(comptime methods: anytype) ?*anyopaque {
         @compileError("methods must be a struct literal");
     }
 
-    const fields = info.@"struct".fields;
-    inline for (fields) |field| {
-        if (mem.eql(u8, field.name, "__call__")) {
-            const spec = @field(methods, field.name);
+    const field_names = info.@"struct".field_names;
+    inline for (field_names) |field_name| {
+        if (mem.eql(u8, field_name, "__call__")) {
+            const spec = @field(methods, field_name);
             const Func = @TypeOf(spec.func);
             const kind = @TypeOf(spec).kind;
             return callSlotFromSpec(Func, kind, spec);
@@ -1272,7 +1273,7 @@ fn allocondaTypeNew(
     // On 3.12+, MANAGED_DICT handles this automatically.
     // We need a real dict (not NULL) because T_OBJECT_EX raises AttributeError for NULL.
     if (comptime !managedDictGcEnabled()) {
-        const offset: usize = @intCast(DefaultDictOffset);
+        const offset: usize = @intCast(default_dict_offset);
         const base: [*]u8 = @ptrCast(@constCast(obj));
         const slot: *?*c.PyObject = @ptrCast(@alignCast(base + offset));
         slot.* = PyDict.new() catch return null;
@@ -1318,13 +1319,13 @@ fn allocondaTypeDealloc(self: ?*c.PyObject) callconv(.c) void {
     // which manifests as segfaults during interpreter shutdown (especially on 3.11).
     if (@hasDecl(c, "PyObject_GC_UnTrack") and @hasDecl(c, "Py_TPFLAGS_HAVE_GC")) {
         if ((type_obj.tp_flags & c.Py_TPFLAGS_HAVE_GC) != 0) {
-            PyGC.untrack(obj);
+            PyGc.untrack(obj);
         }
     }
 
     // Clear the dict if present (for Py_tp_dictoffset path on Python <3.12)
     if (@hasDecl(c, "Py_tp_dictoffset")) {
-        const offset: usize = @intCast(DefaultDictOffset);
+        const offset: usize = @intCast(default_dict_offset);
         const base: [*]u8 = @ptrCast(obj);
         const slot: *?*c.PyObject = @ptrCast(@alignCast(base + offset));
         if (slot.*) |dict| {
@@ -1353,11 +1354,11 @@ fn buildClassDefs(
         @compileError("types must be a struct literal");
     }
 
-    const fields = info.@"struct".fields;
-    var defs: [fields.len]PyClass = undefined;
+    const field_names = info.@"struct".field_names;
+    var defs: [field_names.len]PyClass = undefined;
 
-    inline for (fields, 0..) |field, i| {
-        const class_def = resolveClass(@field(types, field.name));
+    inline for (field_names, 0..) |field_name, i| {
+        const class_def = resolveClass(@field(types, field_name));
         defs[i] = qualifyClass(module_name, class_def);
     }
 
@@ -1371,7 +1372,7 @@ fn resolveClass(comptime value: anytype) PyClass {
         const class_def = value.class;
         if (@TypeOf(class_def) == PyClass) return class_def;
     }
-    @compileError("withTypes expects class definitions from py.class/py.baseclass");
+    @compileError("withTypes expects class definitions from py.Class/py.BaseClass");
 }
 
 fn classCount(comptime types: anytype) usize {
@@ -1379,12 +1380,12 @@ fn classCount(comptime types: anytype) usize {
     if (info != .@"struct") {
         @compileError("types must be a struct literal");
     }
-    return info.@"struct".fields.len;
+    return info.@"struct".field_names.len;
 }
 
 fn qualifyClass(comptime module_name: []const u8, comptime class_def: PyClass) PyClass {
     const raw_name = class_def.name[0..class_def.name.len];
-    const full_name = if (mem.lastIndexOfScalar(u8, raw_name, '.')) |idx| blk: {
+    const full_name = if (mem.findScalarLast(u8, raw_name, '.')) |idx| blk: {
         const prefix = raw_name[0..idx];
         if (!mem.eql(u8, prefix, module_name)) {
             @compileError(fmt.comptimePrint(
@@ -1408,7 +1409,7 @@ fn qualifyClass(comptime module_name: []const u8, comptime class_def: PyClass) P
 
 fn shortTypeName(comptime name: [:0]const u8) [:0]const u8 {
     const plain = name[0..name.len];
-    if (mem.lastIndexOfScalar(u8, plain, '.')) |idx| {
+    if (mem.findScalarLast(u8, plain, '.')) |idx| {
         if (idx + 1 >= plain.len) {
             @compileError("class name cannot end with '.'");
         }

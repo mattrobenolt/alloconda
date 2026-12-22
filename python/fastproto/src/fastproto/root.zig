@@ -6,16 +6,18 @@
 //! Based on the protobuf encoding specification:
 //! https://protobuf.dev/programming-guides/encoding/
 
+const std = @import("std");
+
 pub const reader = @import("reader.zig");
-pub const Reader = reader.Reader;
 pub const Field = reader.Field;
+pub const Reader = reader.Reader;
 pub const wire = @import("wire.zig");
-pub const WireType = wire.WireType;
 pub const Error = wire.Error;
 pub const Tag = wire.Tag;
+pub const WireType = wire.WireType;
 pub const writer = @import("writer.zig");
 pub const Writer = writer.Writer;
 
 test {
-    @import("std").testing.refAllDecls(@This());
+    std.testing.refAllDecls(@This());
 }

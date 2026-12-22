@@ -40,11 +40,13 @@ class TestSubscript:
 
 class TestComparison:
     def test_compare_ops(self) -> None:
+        p0 = allotest.ComparePoint()
         p1 = allotest.ComparePoint()
         p2 = allotest.ComparePoint()
+        p0.value = 1
         p1.value = 1
         p2.value = 2
-        assert p1 == p1
+        assert p1 == p0
         assert p1 != p2
         assert p1 < p2
         assert p1 <= p2

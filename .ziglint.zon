@@ -1,0 +1,6 @@
+.{
+    .paths = .{ "src", "build.zig", "build/alloconda_entry.zig" },
+    .rules = .{
+        .Z024 = .{ .max_length = 120 },
+    },
+}

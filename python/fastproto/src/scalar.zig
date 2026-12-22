@@ -1,9 +1,9 @@
 //! Shared scalar encoding helpers for protobuf.
 
-const fastproto = @import("fastproto");
-const wire = fastproto.wire;
 const py = @import("alloconda");
 const math = py.math;
+const fastproto = @import("fastproto");
+const wire = fastproto.wire;
 
 const wrap = @import("errors.zig").wrap;
 

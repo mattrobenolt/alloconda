@@ -1,11 +1,11 @@
 //! Shared error handling for fastproto Python bindings.
 
+const py = @import("alloconda");
 const fastproto = @import("fastproto");
 const Error = fastproto.wire.Error;
-const py = @import("alloconda");
 
 /// Wrapper for wire errors - use with try.
-const WireErrors = py.makeErrorWrapper(&[_]py.ErrorMap{
+const WireErrors = py.MakeErrorWrapper(&[_]py.ErrorMap{
     .{ .err = Error.Truncated, .kind = .ValueError, .msg = "truncated field" },
     .{ .err = Error.VarintTooLong, .kind = .ValueError, .msg = "varint too long" },
     .{ .err = Error.InvalidWireType, .kind = .ValueError, .msg = "invalid wire type" },

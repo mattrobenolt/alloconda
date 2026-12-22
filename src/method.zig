@@ -8,21 +8,21 @@ const errors = @import("errors.zig");
 const PyError = errors.PyError;
 const ffi = @import("ffi.zig");
 const c = ffi.c;
-const cstr = ffi.cstr;
 const cPtr = ffi.cPtr;
+const cstr = ffi.cstr;
+const PyDict = ffi.PyDict;
+const PyErr = ffi.PyErr;
+const PyLong = ffi.PyLong;
 const pyNoneOwned = ffi.pyNoneOwned;
 const pyNotImplementedOwned = ffi.pyNotImplementedOwned;
-const PyErr = ffi.PyErr;
 const PyObject = ffi.PyObject;
-const PyLong = ffi.PyLong;
 const PyTuple = ffi.PyTuple;
-const PyDict = ffi.PyDict;
 const PyUnicode = ffi.PyUnicode;
 const types = @import("types.zig");
-const Object = types.Object;
 const fromPy = types.fromPy;
-const toPy = types.toPy;
 const isOptionalType = types.isOptionalType;
+const Object = types.Object;
+const toPy = types.toPy;
 
 /// Kinds of Python method bindings.
 pub const MethodKind = enum {
@@ -31,7 +31,7 @@ pub const MethodKind = enum {
     classmethod,
     staticmethod,
 
-    pub fn includesSelf(kind: @This()) bool {
+    pub fn includesSelf(kind: MethodKind) bool {
         return switch (kind) {
             .instance, .classmethod => true,
             .function, .staticmethod => false,
@@ -45,7 +45,7 @@ pub const MethodOptions = struct {
     doc: ?[:0]const u8 = null,
     args: ?[]const [:0]const u8 = null,
 
-    pub const init: @This() = .{};
+    pub const init: MethodOptions = .{};
 };
 
 /// Wrap a Zig function as a Python function.
@@ -109,17 +109,17 @@ pub fn buildMethodDefs(comptime methods: anytype) [methodCount(methods) + 1]c.Py
         @compileError("methods must be a struct literal");
     }
 
-    const fields = info.@"struct".fields;
-    var defs: [fields.len + 1]c.PyMethodDef = undefined;
+    const field_names = info.@"struct".field_names;
+    var defs: [field_names.len + 1]c.PyMethodDef = undefined;
 
-    inline for (fields, 0..) |field, i| {
-        const spec = @field(methods, field.name);
+    inline for (field_names, 0..) |field_name, i| {
+        const spec = @field(methods, field_name);
         const Func = @TypeOf(spec.func);
         const kind = @TypeOf(spec).kind;
-        defs[i] = buildMethodDef(field.name, Func, kind, spec);
+        defs[i] = buildMethodDef(Func, field_name, kind, spec);
     }
 
-    defs[fields.len] = .{ .ml_name = null, .ml_meth = null, .ml_flags = 0, .ml_doc = null };
+    defs[field_names.len] = .{ .ml_name = null, .ml_meth = null, .ml_flags = 0, .ml_doc = null };
     return defs;
 }
 
@@ -493,8 +493,8 @@ pub fn numberSlotsFromSpecs(comptime Specs: type) NumberSlots {
 }
 
 fn buildMethodDef(
-    comptime field_name: []const u8,
     comptime Func: type,
+    comptime field_name: []const u8,
     comptime kind: MethodKind,
     comptime spec: MethodSpec(Func, kind),
 ) c.PyMethodDef {
@@ -1264,7 +1264,7 @@ fn methodFlags(
 ) c_int {
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
     const include_self = kind.includesSelf();
-    const arg_count = if (include_self) fn_info.params.len - 1 else fn_info.params.len;
+    const arg_count = if (include_self) fn_info.param_types.len - 1 else fn_info.param_types.len;
     const base = if (arg_count == 0 and arg_names == null) c.METH_NOARGS else c.METH_VARARGS;
     var flags: c_int = if (arg_names == null) base else base | c.METH_KEYWORDS;
     switch (kind) {
@@ -1282,24 +1282,24 @@ fn callImpl(
     comptime include_self: bool,
 ) PyError!?*c.PyObject {
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
-    const params = fn_info.params;
+    const params = fn_info.param_types;
 
-    const ParamTypes = comptime paramTypes(params);
+    const param_type_list = comptime paramTypes(params);
     const arg_offset: usize = if (include_self) 1 else 0;
     const arg_count = params.len - arg_offset;
 
     if (arg_count == 0) {
-        var tuple: meta.Tuple(ParamTypes) = undefined;
+        var tuple: meta.ArgsTuple(@TypeOf(func)) = undefined;
         if (include_self) {
-            const self_val = try fromPy(ParamTypes[0], self_obj);
+            const self_val = try fromPy(param_type_list[0], self_obj);
             tuple[0] = self_val;
         }
         return callAndConvert(func, tuple);
     }
 
-    const ArgTypes = comptime argTypes(ParamTypes, arg_offset);
-    const min_args = comptime requiredParamCount(ArgTypes);
-    const max_args = ArgTypes.len;
+    const arg_type_list = comptime argTypes(param_type_list, arg_offset);
+    const min_args = comptime requiredParamCount(arg_type_list);
+    const max_args = arg_type_list.len;
 
     const args_obj = args;
     const got: usize = if (args_obj) |obj| try PyTuple.size(obj) else 0;
@@ -1308,13 +1308,13 @@ fn callImpl(
         return setArgCountError(min_args, max_args, got);
     }
 
-    var tuple: meta.Tuple(ParamTypes) = undefined;
+    var tuple: meta.ArgsTuple(@TypeOf(func)) = undefined;
     if (include_self) {
-        const self_val = try fromPy(ParamTypes[0], self_obj);
+        const self_val = try fromPy(param_type_list[0], self_obj);
         tuple[0] = self_val;
     }
 
-    inline for (ArgTypes, 0..) |T, i| {
+    inline for (arg_type_list, 0..) |T, i| {
         const param_index = i + arg_offset;
         if (i < got) {
             const item = try PyTuple.getItem(args_obj.?, i);
@@ -1341,31 +1341,31 @@ fn callImplKw(
     comptime include_self: bool,
 ) PyError!?*c.PyObject {
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
-    const params = fn_info.params;
+    const params = fn_info.param_types;
 
-    const ParamTypes = comptime paramTypes(params);
+    const param_type_list = comptime paramTypes(params);
     const arg_offset: usize = if (include_self) 1 else 0;
-    const ArgTypes = comptime argTypes(ParamTypes, arg_offset);
-    const min_args = comptime requiredParamCount(ArgTypes);
+    const arg_type_list = comptime argTypes(param_type_list, arg_offset);
+    const min_args = comptime requiredParamCount(arg_type_list);
 
-    if (ArgTypes.len != arg_names.len) {
+    if (arg_type_list.len != arg_names.len) {
         @compileError("arg_names must match parameter count");
     }
 
-    var tuple: meta.Tuple(ParamTypes) = undefined;
+    var tuple: meta.ArgsTuple(@TypeOf(func)) = undefined;
     if (include_self) {
-        const self_val = try fromPy(ParamTypes[0], self_obj);
+        const self_val = try fromPy(param_type_list[0], self_obj);
         tuple[0] = self_val;
     }
 
-    var values: [ArgTypes.len]?*c.PyObject = .{null} ** ArgTypes.len;
-    var filled: [ArgTypes.len]bool = .{false} ** ArgTypes.len;
+    var values: [arg_type_list.len]?*c.PyObject = @splat(null);
+    var filled: [arg_type_list.len]bool = @splat(false);
 
     const args_obj = args;
     const got: usize = if (args_obj) |obj| try PyTuple.size(obj) else 0;
 
-    if (got > ArgTypes.len) {
-        return setArgCountError(min_args, ArgTypes.len, got);
+    if (got > arg_type_list.len) {
+        return setArgCountError(min_args, arg_type_list.len, got);
     }
 
     for (values[0..got], 0..) |*slot, i| {
@@ -1398,7 +1398,7 @@ fn callImplKw(
         }
     }
 
-    inline for (ArgTypes, 0..) |T, i| {
+    inline for (arg_type_list, 0..) |T, i| {
         const param_index = i + arg_offset;
         if (values[i]) |item| {
             const value = try fromPy(T, item);
@@ -1501,7 +1501,7 @@ fn requireClassMethod(comptime kind: MethodKind, comptime name: []const u8) void
 }
 
 fn requireParamCount(comptime Func: type, comptime expected: usize, comptime name: []const u8) void {
-    const params = @typeInfo(Func).@"fn".params;
+    const params = @typeInfo(Func).@"fn".param_types;
     if (params.len != expected) {
         @compileError(fmt.comptimePrint(
             "{s} expects {d} parameters (got {d})",
@@ -1511,7 +1511,7 @@ fn requireParamCount(comptime Func: type, comptime expected: usize, comptime nam
 }
 
 fn requireMinParamCount(comptime Func: type, comptime expected: usize, comptime name: []const u8) void {
-    const params = @typeInfo(Func).@"fn".params;
+    const params = @typeInfo(Func).@"fn".param_types;
     if (params.len < expected) {
         @compileError(fmt.comptimePrint(
             "{s} expects at least {d} parameters (got {d})",
@@ -1847,10 +1847,10 @@ fn validateNumberSpecs(comptime Specs: type) void {
     }
 }
 
-fn paramTypes(comptime params: []const builtin.Type.Fn.Param) []const type {
+fn paramTypes(comptime params: []const ?type) []const type {
     var result: [params.len]type = undefined;
     inline for (params, 0..) |param, i| {
-        result[i] = param.type orelse @compileError("method parameters must have a type");
+        result[i] = param orelse @compileError("method parameters must have a type");
     }
     return result[0..];
 }
@@ -1867,13 +1867,13 @@ fn validateArgNames(
     comptime arg_names: ?[]const [:0]const u8,
     comptime include_self: bool,
 ) void {
-    const params = @typeInfo(@TypeOf(func)).@"fn".params;
+    const params = @typeInfo(@TypeOf(func)).@"fn".param_types;
 
     if (include_self) {
         if (params.len == 0) {
             @compileError("include_self requires a self parameter");
         }
-        const self_type = params[0].type orelse @compileError("self parameter must have a type");
+        const self_type = params[0] orelse @compileError("self parameter must have a type");
         if (!isSelfParam(self_type)) {
             @compileError("self parameter must be alloconda.Object or ?alloconda.Object");
         }
@@ -1923,7 +1923,7 @@ pub fn methodCount(comptime methods: anytype) usize {
     if (info != .@"struct") {
         @compileError("methods must be a struct literal");
     }
-    return info.@"struct".fields.len;
+    return info.@"struct".field_names.len;
 }
 
 // ============================================================================
@@ -1934,16 +1934,18 @@ fn setArgCountError(min_expected: usize, max_expected: usize, got: usize) PyErro
     var buf: [128]u8 = undefined;
     const fallback: [:0]const u8 = "argument count mismatch";
     const msg = if (min_expected == max_expected)
-        fmt.bufPrintZ(
+        mem.printSentinel(
             &buf,
             "expected {d} arguments, got {d}",
             .{ min_expected, got },
+            0,
         ) catch fallback
     else
-        fmt.bufPrintZ(
+        mem.printSentinel(
             &buf,
             "expected {d} to {d} arguments, got {d}",
             .{ min_expected, max_expected, got },
+            0,
         ) catch fallback;
     return errors.raise(.TypeError, msg);
 }
@@ -1951,10 +1953,11 @@ fn setArgCountError(min_expected: usize, max_expected: usize, got: usize) PyErro
 fn setDuplicateArgError(name: []const u8) PyError {
     var buf: [128]u8 = undefined;
     const fallback: [:0]const u8 = "duplicate argument";
-    const msg = fmt.bufPrintZ(
+    const msg = mem.printSentinel(
         &buf,
         "got multiple values for argument '{s}'",
         .{name},
+        0,
     ) catch fallback;
     return errors.raise(.TypeError, msg);
 }
@@ -1962,10 +1965,11 @@ fn setDuplicateArgError(name: []const u8) PyError {
 fn setMissingArgError(name: []const u8) PyError {
     var buf: [128]u8 = undefined;
     const fallback: [:0]const u8 = "missing required argument";
-    const msg = fmt.bufPrintZ(
+    const msg = mem.printSentinel(
         &buf,
         "missing required argument '{s}'",
         .{name},
+        0,
     ) catch fallback;
     return errors.raise(.TypeError, msg);
 }
@@ -1973,10 +1977,11 @@ fn setMissingArgError(name: []const u8) PyError {
 fn setUnexpectedKeywordError(name: []const u8) PyError {
     var buf: [128]u8 = undefined;
     const fallback: [:0]const u8 = "unexpected keyword argument";
-    const msg = fmt.bufPrintZ(
+    const msg = mem.printSentinel(
         &buf,
         "got unexpected keyword argument '{s}'",
         .{name},
+        0,
     ) catch fallback;
     return errors.raise(.TypeError, msg);
 }

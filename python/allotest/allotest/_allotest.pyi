@@ -1,8 +1,7 @@
-from __future__ import annotations
+import types
+from typing import Any, BinaryIO, Self, TypeVar
 
-from typing import Any, BinaryIO, TypeVar
-
-T = TypeVar("T")
+_T = TypeVar("_T")
 
 # Basic function binding
 def add(a: int, b: int) -> int: ...
@@ -16,7 +15,7 @@ def identity_bool(x: bool) -> bool: ...
 def identity_str(x: str) -> str: ...
 def identity_bytes(x: bytes) -> bytes: ...
 def identity_optional(x: str | None) -> str | None: ...
-def identity_object(x: T) -> T: ...
+def identity_object(x: _T) -> _T: ...
 def int64_or_uint64(value: int) -> tuple[bool, int]: ...
 def mask_u32(value: int) -> int: ...
 def mask_u64(value: int) -> int: ...
@@ -145,8 +144,6 @@ class CallableAdder:
 class DunderBasics:
     value: int
     def __init__(self) -> None: ...
-    def __repr__(self) -> str: ...
-    def __str__(self) -> str: ...
     def __len__(self) -> int: ...
     def __hash__(self) -> int: ...
     def __bool__(self) -> bool: ...
@@ -191,30 +188,30 @@ class NumberBox:
     def __int__(self) -> int: ...
     def __float__(self) -> float: ...
     def __index__(self) -> int: ...
-    def __iadd__(self, other: int) -> NumberBox: ...
-    def __isub__(self, other: int) -> NumberBox: ...
-    def __imul__(self, other: int) -> NumberBox: ...
-    def __itruediv__(self, other: int) -> NumberBox: ...
-    def __ifloordiv__(self, other: int) -> NumberBox: ...
-    def __imod__(self, other: int) -> NumberBox: ...
-    def __ipow__(self, exponent: int, mod: int | None = ...) -> NumberBox: ...
-    def __iand__(self, other: int) -> NumberBox: ...
-    def __ior__(self, other: int) -> NumberBox: ...
-    def __ixor__(self, other: int) -> NumberBox: ...
-    def __ilshift__(self, other: int) -> NumberBox: ...
-    def __irshift__(self, other: int) -> NumberBox: ...
-    def __imatmul__(self, other: NumberBox) -> NumberBox: ...
+    def __iadd__(self, other: int) -> Self: ...
+    def __isub__(self, other: int) -> Self: ...
+    def __imul__(self, other: int) -> Self: ...
+    def __itruediv__(self, other: int) -> Self: ...
+    def __ifloordiv__(self, other: int) -> Self: ...
+    def __imod__(self, other: int) -> Self: ...
+    def __ipow__(self, exponent: int, mod: int | None = ...) -> Self: ...
+    def __iand__(self, other: int) -> Self: ...
+    def __ior__(self, other: int) -> Self: ...
+    def __ixor__(self, other: int) -> Self: ...
+    def __ilshift__(self, other: int) -> Self: ...
+    def __irshift__(self, other: int) -> Self: ...
+    def __imatmul__(self, other: NumberBox) -> Self: ...
 
 class ContextLock:
     entered: bool
     exited: bool
     def __init__(self) -> None: ...
-    def __enter__(self) -> ContextLock: ...
+    def __enter__(self) -> Self: ...
     def __exit__(
         self,
-        exc_type: object | None,
-        exc_val: object | None,
-        exc_tb: object | None,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: types.TracebackType | None,
     ) -> bool: ...
 
 class IterCounter:
@@ -255,11 +252,111 @@ class DescriptorBox:
 
 class NewBox:
     value: int
-    def __new__(cls, value: int) -> NewBox: ...
+    def __new__(cls, value: int) -> Self: ...
 
 class DelBox:
     value: int
     def __init__(self) -> None: ...
     def __del__(self) -> None: ...
 
-__all__: list[str]
+__all__ = [
+    "DEFAULT_SIZE",
+    "ENABLED",
+    "OPTIONAL",
+    "PI",
+    "VERSION",
+    "Adder",
+    "AttrAccessBox",
+    "AttrSetBox",
+    "BaseAdder",
+    "CallableAdder",
+    "ComparePoint",
+    "ContainsBox",
+    "ContextLock",
+    "Counter",
+    "DelBox",
+    "DescriptorBox",
+    "DunderBasics",
+    "InitBox",
+    "IterCounter",
+    "MethodKinds",
+    "NewBox",
+    "NumberBox",
+    "PayloadBox",
+    "SubscriptBox",
+    "add",
+    "add3",
+    "add_named",
+    "baseadder_expect",
+    "baseadder_expect_exact",
+    "buffer_len",
+    "buffer_sum",
+    "bytes_create",
+    "bytes_len",
+    "bytes_slice",
+    "bytes_view_is_buffer",
+    "bytes_view_len",
+    "bytes_view_sum",
+    "call_upper",
+    "dict_create",
+    "dict_get",
+    "dict_keys",
+    "dict_len",
+    "dict_set",
+    "divide",
+    "get_del_count",
+    "identity_bool",
+    "identity_bytes",
+    "identity_float",
+    "identity_int",
+    "identity_object",
+    "identity_optional",
+    "identity_str",
+    "import_math_pi",
+    "int64_or_uint64",
+    "io_read",
+    "is_bool",
+    "is_bytes",
+    "is_dataclass",
+    "is_dict",
+    "is_float",
+    "is_int",
+    "is_list",
+    "is_tuple",
+    "is_unicode",
+    "list_append",
+    "list_create",
+    "list_get",
+    "list_len",
+    "list_set",
+    "list_sum",
+    "mask_u32",
+    "mask_u64",
+    "obj_call0",
+    "obj_call1",
+    "obj_call2",
+    "obj_callmethod0",
+    "obj_callmethod1",
+    "obj_getattr",
+    "obj_is_callable",
+    "obj_is_none",
+    "obj_setattr",
+    "payloadbox_expect",
+    "payloadbox_payload_from",
+    "raise_attribute_error",
+    "raise_index_error",
+    "raise_key_error",
+    "raise_mapped",
+    "raise_memory_error",
+    "raise_overflow_error",
+    "raise_runtime_error",
+    "raise_type_error",
+    "raise_value_error",
+    "raise_zero_division",
+    "reset_del_count",
+    "tuple_create",
+    "tuple_create_manual",
+    "tuple_get",
+    "tuple_len",
+    "write_all",
+]

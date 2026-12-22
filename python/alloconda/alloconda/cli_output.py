@@ -5,9 +5,9 @@ from __future__ import annotations
 import contextlib
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Generator
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import click
 
@@ -170,7 +170,7 @@ def key_value(key: str, value: Any, **kwargs: Any) -> None:
 
 
 @contextlib.contextmanager
-def verbose_section(title: str) -> Iterator[None]:
+def verbose_section(title: str) -> Generator[None]:
     """Context manager for a verbose section with timing."""
     if not _verbose:
         yield
@@ -239,7 +239,7 @@ class LiveStatus:
         self._use_live = self._is_tty and not _verbose
         self._progress_bar = ProgressBar(total, desc)
 
-    def __enter__(self) -> "LiveStatus":
+    def __enter__(self) -> Self:
         if self._use_live:
             self._progress_bar._render()
             # Enable quiet mode to suppress intermediate output

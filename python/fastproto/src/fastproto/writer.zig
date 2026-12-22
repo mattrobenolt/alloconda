@@ -18,34 +18,34 @@ const mem = std.mem;
 const testing = std.testing;
 
 const wire = @import("wire.zig");
-const Tag = wire.Tag;
-const Scalar = wire.Scalar;
-const max_varint_len = wire.max_varint_len;
 const encodeVarint = wire.encodeVarint;
+const max_varint_len = wire.max_varint_len;
+const Scalar = wire.Scalar;
+const Tag = wire.Tag;
 const zigzagEncode = wire.zigzagEncode;
 
 /// Builds a protobuf-encoded message by writing to an Io.Writer.
 pub const Writer = struct {
     io: *Io.Writer,
 
-    pub fn init(writer: *Io.Writer) @This() {
+    pub fn init(writer: *Io.Writer) Writer {
         return .{ .io = writer };
     }
 
     /// Write a raw varint. Useful when length is known upfront.
-    pub fn writeVarint(self: *@This(), comptime T: type, value: T) !void {
+    pub fn writeVarint(self: *Writer, comptime T: type, value: T) !void {
         var buf: [max_varint_len]u8 = undefined;
         const data = encodeVarint(T, value, &buf) catch unreachable;
         try self.io.writeAll(data);
     }
 
     /// Write a tag (field number + wire type).
-    pub fn writeTag(self: *@This(), tag: Tag) !void {
+    pub fn writeTag(self: *Writer, tag: Tag) !void {
         try self.writeVarint(u32, tag.encode());
     }
 
     /// Write a scalar value (no tag).
-    pub fn writeScalar(self: *@This(), comptime scalar: Scalar, value: Scalar.Type(scalar)) !void {
+    pub fn writeScalar(self: *Writer, comptime scalar: Scalar, value: Scalar.Type(scalar)) !void {
         try switch (scalar) {
             // Varint types
             .i32 => self.writeVarint(i64, @as(i64, value)),
@@ -67,7 +67,7 @@ pub const Writer = struct {
     }
 
     /// Write length-delimited bytes (no tag).
-    pub fn writeLen(self: *@This(), value: []const u8) !void {
+    pub fn writeLen(self: *Writer, value: []const u8) !void {
         try self.writeVarint(usize, value.len);
         try self.io.writeAll(value);
     }

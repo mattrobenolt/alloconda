@@ -8,6 +8,7 @@ Alloconda is a Zig-first Python extension builder that facilitates creating and 
 - `python/alloconda/`: Python CLI + build backend (`alloconda.build_backend`).
 - `python/allotest/`: Comprehensive test suite exercising all alloconda APIs.
 - `python/zigzon/`: ZON codec example module + tests + type stubs.
+- `python/fastproto/`: Protobuf wire format example module + tests + benchmarks.
 
 ## Source file structure
 
@@ -16,11 +17,11 @@ The `src/` directory is organized as follows:
 | File | Purpose |
 |------|---------|
 | `root.zig` | Public API re-exports only |
-| `ffi.zig` | C bindings (`@cImport`), allocator, `pyNone()`, `cstr()`, `cPtr()` |
+| `ffi.zig` | C bindings (translate-c generated `python_c` module), allocator, `pyNone()`, `cstr()`, `cPtr()` |
 | `errors.zig` | `Exception` enum, `raise()`, `raiseError()`, `ErrorMap` |
-| `types.zig` | `Object`, `Bytes`, `List`, `Dict`, `Tuple`, `GIL`, `fromPy`/`toPy` |
+| `types.zig` | `Object`, `Bytes`, `List`, `Dict`, `Tuple`, `Gil`, `fromPy`/`toPy` |
 | `method.zig` | `method()`, `MethodOptions`, argument parsing, call dispatch |
-| `module.zig` | `Module`, `Class`, `class()`, `module()`, type lifecycle (GC, dealloc) |
+| `module.zig` | `Module`, `Class`, `BaseClass`, `module()`, type lifecycle (GC, dealloc) |
 
 Import order: `ffi` ← `errors` ← `types` ← `method` ← `module` (no circular deps).
 
@@ -31,20 +32,23 @@ Import order: `ffi` ← `errors` ← `types` ← `method` ← `module` (no circu
 - **Linting:** `just lint` (Zig only) or `just lint-all` (Zig + Python).
 - **Testing:**
   - `just allotest`: build + pytest for the canonical test suite.
-  - `just zigadd` / `just zigzon`: build + pytest for examples.
+  - `just zigzon`: build + pytest for the ZON example.
+  - `cd python/fastproto && just build test`: build + pytest for the protobuf example.
 
 ## Zig conventions
 
 See [ZIG_STYLE.md](ZIG_STYLE.md) for general Zig patterns and style. Below are alloconda-specific conventions.
 
 ### Linting
-- Enforced by `zlint`. Key rules: `line-length` 120, `avoid-as` (casting).
+- Enforced by `ziglint`. The house rules live in `.ziglint.zon`.
+- Run `ziglint` and `ziglint fmt --check`; both run from `just lint`.
 
 ### Module usage
 - Expose a single Python module via `pub const MODULE = ...`.
 - Prefer alloconda wrappers (`py.Object`, `py.List`, `py.Dict`, `py.Tuple`, helpers).
 - Avoid raw `py.ffi.c` unless the wrapper surface is missing.
 - Use `py.function`/`py.method`/`py.classmethod`/`py.staticmethod`.
+- Use `py.Class`/`py.BaseClass` to define Python types.
 
 ### Type conversion pattern
 For comptime type dispatch, match specific types first, then fall back to `@typeInfo` for categories:
@@ -64,9 +68,9 @@ switch (T) {
 
 ## Python/CLI conventions
 
-- **Target:** Python 3.10 – 3.14.
+- **Target:** Python 3.11 – 3.15.
 - **Style:** strict `ruff` for linting/formatting.
-- **Typing:** `ty` is used for type checking. Run `cd python/alloconda && ty check`.
+- **Typing:** `ty` is used for type checking. Run `uv run --all-packages --all-groups --all-extras ty check`.
 - Click commands must have clear help strings (docstrings for entrypoints).
 - When adding new CLI flags, update `python/alloconda/README.md`.
 

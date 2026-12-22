@@ -396,8 +396,8 @@ def resolve_python_include(include_root: Path) -> Path | None:
     versioned = [(version_key(path), path) for path in candidates]
     versioned = [item for item in versioned if item[0] is not None]
     if versioned:
-        return sorted(versioned, key=lambda item: item[0])[-1][1]
-    return sorted(candidates, key=lambda path: path.name)[-1]
+        return max(versioned, key=lambda item: item[0])[1]
+    return max(candidates, key=lambda path: path.name)
 
 
 def fix_entry_include_dir(entry: PbsEntry, meta_path: Path) -> PbsEntry:

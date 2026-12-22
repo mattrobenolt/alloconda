@@ -1,22 +1,21 @@
 //! Zig ergonomics for the low-level Python C API bindings.
+
 const std = @import("std");
-const mem = std.mem;
-const heap = std.heap;
 const fmt = std.fmt;
+const heap = std.heap;
 const ArenaAllocator = heap.ArenaAllocator;
-/// Default allocator backed by libc malloc/free.
-pub const allocator = heap.c_allocator;
+const mem = std.mem;
 
 const errors = @import("errors.zig");
 
-/// Python C API bindings via cImport.
-pub const c = @cImport({
-    @cDefine("PY_SSIZE_T_CLEAN", {});
-    @cInclude("Python.h");
-});
+/// Default allocator backed by libc malloc/free.
+pub const allocator = heap.c_allocator;
+
+/// Python C API bindings translated from Python.h at build time.
+pub const c = @import("python_c");
 
 /// PyModuleDef_HEAD_INIT - initializer for PyModuleDef.m_base.
-pub const PyModuleDef_HEAD_INIT = mem.zeroes(c.PyModuleDef_Base);
+pub const py_module_def_head_init = mem.zeroes(c.PyModuleDef_Base);
 
 /// Base object storage layout for types with __dict__ on Python <3.12.
 pub const DefaultTypeStorage = extern struct {
@@ -24,7 +23,7 @@ pub const DefaultTypeStorage = extern struct {
     dict: ?*c.PyObject,
 };
 
-pub const DefaultDictOffset: c.Py_ssize_t = @offsetOf(DefaultTypeStorage, "dict");
+pub const default_dict_offset: c.Py_ssize_t = @offsetOf(DefaultTypeStorage, "dict");
 
 /// Convenience arena allocator backed by the CPython allocator.
 pub inline fn arenaAllocator() ArenaAllocator {
@@ -237,7 +236,7 @@ else
     };
 
 /// C API analog: PyObject_GC_* helpers.
-pub const PyGC = struct {
+pub const PyGc = struct {
     pub const del = c.PyObject_GC_Del;
 
     pub inline fn untrack(obj: *c.PyObject) void {

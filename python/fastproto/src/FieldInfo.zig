@@ -3,18 +3,19 @@
 //! Ownership: `name_obj` and `type_obj` are owned by the `List` returned from
 //! `List.init()` and must be released via `List.deinit()`.
 //! Copies of FieldInfo borrow these references and must not call deinit on them.
-const std = @import("std");
-const Allocator = std.mem.Allocator;
-const assert = std.debug.assert;
 
-const fastproto = @import("fastproto");
-const wire = fastproto.wire;
+const std = @import("std");
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+
 const py = @import("alloconda");
 const Object = py.Object;
+const fastproto = @import("fastproto");
+const wire = fastproto.wire;
 
 const FieldInfo = @This();
 
-const DecodeError = error{ OutOfMemory, PythonError };
+pub const DecodeError = error{ OutOfMemory, PythonError };
 
 name: []const u8,
 name_obj: Object,
@@ -26,7 +27,7 @@ pub const List = struct {
     items: []FieldInfo,
 
     /// Initialize by introspecting a Python dataclass.
-    pub fn init(allocator: Allocator, cls: Object) !@This() {
+    pub fn init(allocator: Allocator, cls: Object) !List {
         const dataclasses_mod = py.dataclasses();
 
         const fields_func = try dataclasses_mod.getAttr("fields");
@@ -77,7 +78,7 @@ pub const List = struct {
     }
 
     /// Release all Python references and free memory.
-    pub fn deinit(self: *@This(), allocator: Allocator) void {
+    pub fn deinit(self: *List, allocator: Allocator) void {
         for (self.items) |f| {
             f.name_obj.deinit();
             f.type_obj.deinit();
@@ -86,38 +87,38 @@ pub const List = struct {
         self.* = undefined;
     }
 
-    pub fn len(self: @This()) usize {
+    pub fn len(self: List) usize {
         return self.items.len;
     }
 };
 
 /// Check if the field type is int.
-pub fn isInt(self: @This()) bool {
+pub fn isInt(self: FieldInfo) bool {
     return self.checkBuiltinType("int");
 }
 
 /// Check if the field type is float.
-pub fn isFloat(self: @This()) bool {
+pub fn isFloat(self: FieldInfo) bool {
     return self.checkBuiltinType("float");
 }
 
 /// Check if the field type is bool.
-pub fn isBool(self: @This()) bool {
+pub fn isBool(self: FieldInfo) bool {
     return self.checkBuiltinType("bool");
 }
 
 /// Check if the field type is str.
-pub fn isStr(self: @This()) bool {
+pub fn isStr(self: FieldInfo) bool {
     return self.checkBuiltinType("str");
 }
 
 /// Check if the field type is bytes.
-pub fn isBytes(self: @This()) bool {
+pub fn isBytes(self: FieldInfo) bool {
     return self.checkBuiltinType("bytes");
 }
 
 /// Check if the field type is a list (typing.List or list).
-pub fn isList(self: @This()) !bool {
+pub fn isList(self: FieldInfo) !bool {
     const list_type = getListType();
     defer list_type.deinit();
     const origin = self.type_obj.getAttrOrNull("__origin__") catch return false;
@@ -129,7 +130,7 @@ pub fn isList(self: @This()) !bool {
 }
 
 /// Get the element type for a List[T] type annotation.
-pub fn getListElementType(self: @This()) !?Object {
+pub fn getListElementType(self: FieldInfo) !?Object {
     const args = self.type_obj.getAttrOrNull("__args__") catch return null;
     if (args) |args_tuple| {
         defer args_tuple.deinit();
@@ -143,18 +144,18 @@ pub fn getListElementType(self: @This()) !?Object {
 
 /// Check if this is an Optional[T] type (Union with None).
 /// Returns the inner type T if so, otherwise null.
-pub fn getOptionalInnerType(self: @This()) !?Object {
+pub fn getOptionalInnerType(self: FieldInfo) !?Object {
     return py.unwrapOptional(self.type_obj);
 }
 
 /// Check if this field type is a packed scalar (int, float, or bool).
-pub fn isPackedScalar(self: @This()) bool {
+pub fn isPackedScalar(self: FieldInfo) bool {
     return self.isInt() or self.isFloat() or self.isBool();
 }
 
 /// Create a copy of this FieldInfo with a different type_obj.
 /// Useful for unwrapping Optional[T] or getting list element type.
-pub fn withType(self: @This(), new_type: Object) @This() {
+pub fn withType(self: FieldInfo, new_type: Object) FieldInfo {
     return .{
         .name = self.name,
         .name_obj = self.name_obj,
@@ -165,12 +166,12 @@ pub fn withType(self: @This(), new_type: Object) @This() {
 }
 
 /// Get the wire.Scalar for this field, with a default for unspecified proto_type.
-pub fn scalarType(self: @This(), default: wire.Scalar) wire.Scalar {
+pub fn scalarType(self: FieldInfo, default: wire.Scalar) wire.Scalar {
     return wire.Scalar.fromProtoType(self.proto_type) orelse default;
 }
 
 /// Decode a varint wire value to a Python object.
-pub fn decodeVarint(self: @This(), value: u64) DecodeError!Object {
+pub fn decodeVarint(self: FieldInfo, value: u64) DecodeError!Object {
     if (self.isBool()) return .from(value != 0);
 
     const scalar = self.scalarType(.i64);
@@ -183,7 +184,7 @@ pub fn decodeVarint(self: @This(), value: u64) DecodeError!Object {
 }
 
 /// Decode a fixed-width wire value (32 or 64 bit) to a Python object.
-pub fn decodeFixed(self: @This(), comptime T: type, value: T) DecodeError!Object {
+pub fn decodeFixed(self: FieldInfo, comptime T: type, value: T) DecodeError!Object {
     assert(T == u32 or T == u64);
 
     if (self.isFloat()) {
@@ -203,7 +204,7 @@ pub fn decodeFixed(self: @This(), comptime T: type, value: T) DecodeError!Object
     return .from(value);
 }
 
-fn checkBuiltinType(self: @This(), comptime type_name: [:0]const u8) bool {
+fn checkBuiltinType(self: FieldInfo, comptime type_name: [:0]const u8) bool {
     const builtins_mod = py.builtins();
     const builtin_type = builtins_mod.getAttrOrNull(type_name) catch {
         return false;

@@ -6,7 +6,7 @@
 
 Alloconda is Zig-first Python extensions with cross-compiled wheels.
 
-**Supported versions:** Python 3.10 – 3.14, Zig 0.15 (or via `ziglang` PyPI package)
+**Supported versions:** Python 3.11 – 3.15, Zig 0.17 (or via `ziglang` PyPI package)
 
 Project links:
 - Docs: <https://alloconda.withmatt.com>
@@ -18,7 +18,7 @@ Project links:
 ```bash
 mkdir hello_alloconda
 cd hello_alloconda
-uv init
+uv init --bare
 uvx alloconda init
 uvx alloconda develop
 uv run python -c "import hello_alloconda; print(hello_alloconda.hello('alloconda'))"

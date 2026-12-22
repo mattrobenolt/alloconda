@@ -25,7 +25,7 @@ multiple build hosts, start with the cross-compilation chapter.
 
 ## Versions
 
-- Zig 0.15
-- Python 3.10 – 3.14
+- Zig 0.17
+- Python 3.11 – 3.15
 
 Start with the tutorial to scaffold a minimal project and build your first module.

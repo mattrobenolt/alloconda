@@ -1,20 +1,20 @@
 const std = @import("std");
-const Io = std.Io;
 const print = std.debug.print;
 const heap = std.heap;
-const Allocator = std.mem.Allocator;
 const ArenaAllocator = heap.ArenaAllocator;
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
 const builtin = @import("builtin");
 
 const fastproto = @import("fastproto");
 
-var debug_allocator: heap.DebugAllocator(.{}) = .init;
+var debug_allocator: heap.SafeAllocator = .init(heap.smp_allocator, .{});
 
 pub fn main() !void {
     const gpa, const is_debug = gpa: {
         break :gpa switch (builtin.mode) {
-            .Debug, .ReleaseSafe => .{ debug_allocator.allocator(), true },
-            .ReleaseFast, .ReleaseSmall => .{ heap.smp_allocator, false },
+            .debug, .safe => .{ debug_allocator.allocator(), true },
+            .fast, .small => .{ heap.smp_allocator, false },
         };
     };
     defer if (is_debug) {

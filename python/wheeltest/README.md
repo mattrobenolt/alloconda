@@ -21,7 +21,7 @@ The `wheeltest` command will be available.
 ### Test all configured versions
 
 ```bash
-wheeltest zigadd
+wheeltest allotest
 ```
 
 This reads `python-version` from `[tool.alloconda]` in the package's
@@ -30,14 +30,14 @@ This reads `python-version` from `[tool.alloconda]` in the package's
 ### Test specific version(s)
 
 ```bash
-wheeltest zigadd -p 3.13
-wheeltest zigadd -p 3.12 -p 3.13 -p 3.14
+wheeltest allotest -p 3.13
+wheeltest allotest -p 3.12 -p 3.13 -p 3.14
 ```
 
 ### Use existing wheels (skip build)
 
 ```bash
-wheeltest zigadd --no-build
+wheeltest allotest --no-build
 ```
 
 Useful when you've already built wheels and just want to re-run tests.
@@ -45,13 +45,13 @@ Useful when you've already built wheels and just want to re-run tests.
 ### Build only (skip tests)
 
 ```bash
-wheeltest zigadd --build-only
+wheeltest allotest --build-only
 ```
 
 ### Dry run
 
 ```bash
-wheeltest zigadd --dry-run
+wheeltest allotest --dry-run
 ```
 
 Shows what would be done without actually doing it.
@@ -59,7 +59,7 @@ Shows what would be done without actually doing it.
 ### Pass arguments to pytest
 
 ```bash
-wheeltest zigadd -- -v -k test_add
+wheeltest allotest -- -v -k test_add
 ```
 
 Everything after `--` is passed to pytest.
@@ -75,7 +75,7 @@ python-version = ["3.12", "3.13", "3.14"]
 
 ## How It Works
 
-1. **Find package**: Locates the package directory (e.g., `python/zigadd/`)
+1. **Find package**: Locates the package directory (e.g., `python/allotest/`)
 2. **Read config**: Gets Python versions from `[tool.alloconda]`
 3. **Clean dist/**: Removes existing wheels before building (skipped with `--no-build`)
 4. **Build wheels**: Runs `alloconda wheel --python-version X.Y` for each version

@@ -1,12 +1,12 @@
 import builtins
-from typing import TypeVar
+from typing import TypeAlias, TypeVar
 
 try:
-    from collections.abc import Buffer  # type: ignore[unresolved-import]
+    from collections.abc import Buffer  # ty: ignore[missing-module-member]
 except ImportError:
-    Buffer = builtins.bytes | builtins.bytearray | memoryview  # type: ignore[misc]
+    Buffer: TypeAlias = builtins.bytes | builtins.bytearray | memoryview  # type: ignore[misc]
 
-T = TypeVar("T")
+_T = TypeVar("_T")
 
 class Field:
     number: int
@@ -40,8 +40,16 @@ class Writer:
     def flush(self) -> None: ...
 
 def encode(obj: object) -> builtins.bytes: ...
-def decode(cls: type[T], data: builtins.bytes | Buffer) -> T: ...
+def decode(cls: type[_T], data: builtins.bytes | Buffer) -> _T: ...
 def encode_into(writer: object, obj: object) -> None: ...
-def decode_from(cls: type[T], reader: object) -> T: ...
+def decode_from(cls: type[_T], reader: object) -> _T: ...
 
-__all__: list[str]
+__all__ = [
+    "Field",
+    "Reader",
+    "Writer",
+    "decode",
+    "decode_from",
+    "encode",
+    "encode_into",
+]

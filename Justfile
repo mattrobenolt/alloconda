@@ -5,11 +5,11 @@ sync:
     uv sync --all-packages --all-groups --all-extras
 
 lint:
-    zig fmt --check .
-    fd -e zig | zlint --stdin
+    ziglint
+    ziglint fmt --check
 
 fmt:
-    zig fmt .
+    ziglint fmt
 
 test: allotest-test
 
@@ -23,7 +23,7 @@ allotest-wheel:
     cd python/allotest && just wheel
 
 allotest-test:
-    wheeltest allotest
+    uv run --all-packages --all-groups --all-extras wheeltest allotest
 
 zigzon:
     cd python/zigzon && just clean build test
@@ -32,7 +32,7 @@ zigzon-wheel:
     cd python/zigzon && just wheel
 
 zigzon-test:
-    wheeltest zigzon
+    uv run --all-packages --all-groups --all-extras wheeltest zigzon
 
 e2e:
     cd python/zigzon && just e2e
@@ -84,9 +84,9 @@ clean:
 hello:
     rm -rf python/hello_alloconda
     mkdir python/hello_alloconda
-    uv init --no-pin-python python/hello_alloconda
-    cd python/hello_alloconda && alloconda init
-    cd python/hello_alloconda && alloconda develop
-    python -c 'import hello_alloconda; print(hello_alloconda.hello("hello"))'
+    uv init --bare --no-pin-python python/hello_alloconda
+    uv run --all-packages --all-groups --all-extras alloconda init --dir python/hello_alloconda --alloconda-path .
+    uv run --all-packages --all-groups --all-extras alloconda develop --project-dir python/hello_alloconda
+    uv run --no-sync python -c 'import hello_alloconda; print(hello_alloconda.hello("hello"))'
 
 ci: clean sync lint-all alloconda-test test zigzon zigzon-wheel hello

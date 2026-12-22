@@ -2,10 +2,10 @@
 Multi-Python version wheel testing harness for alloconda projects.
 
 Usage:
-    wheeltest zigadd                    # Test all configured versions
-    wheeltest zigadd -p 3.13            # Test specific version
-    wheeltest zigadd --no-build         # Use existing wheels
-    wheeltest zigadd -- -v -k test_add  # Pass args to pytest
+    wheeltest allotest                    # Test all configured versions
+    wheeltest allotest -p 3.13            # Test specific version
+    wheeltest allotest --no-build         # Use existing wheels
+    wheeltest allotest -- -v -k test_add  # Pass args to pytest
 """
 
 from __future__ import annotations
@@ -111,8 +111,7 @@ def is_compatible_platform(wheel_platform: str, native_platform: str) -> bool:
     elif system == "linux":
         # Linux: match manylinux/musllinux with correct arch
         return (
-            wheel_platform.startswith("manylinux")
-            or wheel_platform.startswith("musllinux")
+            wheel_platform.startswith(("manylinux", "musllinux"))
         ) and wheel_platform.endswith(f"_{native_arch}")
     elif system == "windows":
         # Windows: direct match for now
@@ -294,7 +293,7 @@ def main(
     """
     Test wheels across multiple Python versions.
 
-    PACKAGE is the name of the package to test (e.g., zigadd).
+    PACKAGE is the name of the package to test (e.g., allotest).
 
     Extra arguments after -- are passed to pytest.
     """

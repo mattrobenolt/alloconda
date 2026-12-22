@@ -24,7 +24,7 @@ If you prefer to avoid direnv:
 nix develop
 ```
 
-The dev shell provides Zig 0.15, Python 3.14, uv, mdBook, wrangler, and other
+The dev shell provides Zig 0.17, Python 3.15, uv, mdBook, wrangler, and other
 tools used in this repo.
 
 ## Workspace setup
@@ -42,8 +42,9 @@ This runs `uv sync --all-packages --all-groups --all-extras` under the hood.
 Run the example module tests:
 
 ```bash
-just zigadd
+just allotest
 just zigzon
+cd python/fastproto && just build test
 ```
 
 Run everything CI checks:
@@ -61,15 +62,16 @@ just lint
 Type-check the CLI:
 
 ```bash
-cd python/alloconda && ty check
+uv run --all-packages --all-groups --all-extras ty check
 ```
 
 ## Example modules
 
 The repo includes example extension modules:
 
-- `python/zigadd`: a minimal extension with tests and type stubs.
+- `python/allotest`: the canonical API test suite.
 - `python/zigzon`: a ZON codec example with tests and type stubs.
+- `python/fastproto`: a protobuf wire format example with tests and benchmarks.
 
 ## Docs site
 

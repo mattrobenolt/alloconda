@@ -17,7 +17,6 @@ from .pbs import (
 @click.group()
 def python() -> None:
     """Manage cached python-build-standalone headers."""
-    pass
 
 
 @python.command("fetch")

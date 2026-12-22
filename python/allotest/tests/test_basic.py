@@ -49,11 +49,11 @@ class TestKeywordArgs:
 
     def test_add_named_unknown_kwarg(self) -> None:
         with pytest.raises(TypeError, match="unexpected keyword argument"):
-            allotest.add_named(a=1, b=2, d=4)  # type: ignore[call-arg]
+            allotest.add_named(a=1, b=2, d=4)  # ty: ignore[unknown-argument]
 
     def test_add_named_missing_required(self) -> None:
         with pytest.raises(TypeError, match="missing required argument"):
-            allotest.add_named(a=1)  # type: ignore[call-arg]
+            allotest.add_named(a=1)  # ty: ignore[missing-argument]
 
 
 class TestTypeConversions:
@@ -107,12 +107,12 @@ class TestArgumentCounts:
 
     def test_too_few_args(self) -> None:
         with pytest.raises(TypeError, match="expected 2 arguments"):
-            allotest.add(1)  # type: ignore[call-arg]
+            allotest.add(1)  # ty: ignore[missing-argument]
 
     def test_too_many_args(self) -> None:
         with pytest.raises(TypeError, match="expected 2 arguments"):
-            allotest.add(1, 2, 3)  # type: ignore[call-arg]
+            allotest.add(1, 2, 3)  # ty: ignore[too-many-positional-arguments]
 
     def test_optional_range(self) -> None:
         with pytest.raises(TypeError, match="expected 2 to 3 arguments"):
-            allotest.add3(1)  # type: ignore[call-arg]
+            allotest.add3(1)  # ty: ignore[missing-argument]

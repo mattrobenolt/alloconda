@@ -2,30 +2,30 @@ default:
     @just --list
 
 fmt:
-    ruff check --select I --fix
-    ruff format
-    zig fmt .
+    uv run --all-packages --all-groups --all-extras ruff check --select I --fix
+    uv run --all-packages --all-groups --all-extras ruff format
+    ziglint fmt
 
 lint:
-    zig fmt --check .
-    zlint
-    ruff check
-    ty check
+    ziglint
+    ziglint fmt --check
+    uv run --all-packages --all-groups --all-extras ruff check
+    uv run --all-packages --all-groups --all-extras ty check
 
 build:
-    alloconda build
+    uv run --all-packages --all-groups --all-extras alloconda build
 
 wheel:
     rm -rf dist
-    alloconda wheel-all
-    alloconda inspect-lib zig-out/lib/*
-    alloconda inspect --verify dist/*.whl
+    uv run --all-packages --all-groups --all-extras alloconda wheel-all
+    uv run --all-packages --all-groups --all-extras alloconda inspect-lib zig-out/lib/*
+    uv run --all-packages --all-groups --all-extras alloconda inspect --verify dist/*.whl
 
 e2e: wheel
     ./scripts/smoke-wheel.sh dist/*.whl
 
 test:
-    pytest -v tests
+    uv run --all-packages --all-groups --all-extras pytest -v tests
 
 clean:
     rm -rf zig-out

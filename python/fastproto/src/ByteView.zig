@@ -1,18 +1,20 @@
 const py = @import("alloconda");
 
+const Self = @This();
+
 view: ?py.BytesView = null,
 start: usize = 0,
 len: usize = 0,
 
-pub const empty: @This() = .{};
+pub const empty: Self = .{};
 
-pub fn fromObject(data: py.Object) !@This() {
+pub fn fromObject(data: py.Object) !Self {
     const view: py.BytesView = try .fromObject(data);
     const len = view.len();
     return .{ .view = view, .start = 0, .len = len };
 }
 
-pub fn fromObjectSlice(data: py.Object, start: usize, len: usize) !@This() {
+pub fn fromObjectSlice(data: py.Object, start: usize, len: usize) !Self {
     return .{
         .view = try .fromObject(data),
         .start = start,
@@ -20,7 +22,7 @@ pub fn fromObjectSlice(data: py.Object, start: usize, len: usize) !@This() {
     };
 }
 
-pub fn clone(self: *const @This()) !@This() {
+pub fn clone(self: *const Self) !Self {
     const view = self.view orelse @panic("data missing");
     return .{
         .view = try view.clone(),
@@ -29,7 +31,7 @@ pub fn clone(self: *const @This()) !@This() {
     };
 }
 
-pub fn cloneSlice(self: *const @This(), start: usize, len: usize) !@This() {
+pub fn cloneSlice(self: *const Self, start: usize, len: usize) !Self {
     const view = self.view orelse @panic("data missing");
     return .{
         .view = try view.clone(),
@@ -38,7 +40,7 @@ pub fn cloneSlice(self: *const @This(), start: usize, len: usize) !@This() {
     };
 }
 
-pub fn slice(self: *const @This()) ![]const u8 {
+pub fn slice(self: *const Self) ![]const u8 {
     const view = self.view orelse @panic("data missing");
     const full = try view.slice();
     const end = self.start + self.len;
@@ -46,7 +48,7 @@ pub fn slice(self: *const @This()) ![]const u8 {
     return full[self.start..end];
 }
 
-pub fn deinit(self: *@This()) void {
+pub fn deinit(self: *Self) void {
     if (self.view) |*view| {
         view.deinit();
         self.view = null;

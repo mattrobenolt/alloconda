@@ -12,122 +12,123 @@ const py = @import("alloconda");
 // Module Definition
 // ============================================================================
 
+// ziglint-ignore: Z006
 pub const MODULE = py.module("Alloconda test suite module.", .{
     // Basic function binding
     .add = py.function(add, .{ .doc = "Add two integers" }),
     .add3 = py.function(add3, .{ .doc = "Add two or three integers" }),
-    .add_named = py.function(add_named, .{ .doc = "Add named integers", .args = &.{ "a", "b", "c" } }),
+    .add_named = py.function(addNamed, .{ .doc = "Add named integers", .args = &.{ "a", "b", "c" } }),
 
     // Type conversions
-    .identity_int = py.function(identity_int, .{ .doc = "Return an integer unchanged" }),
-    .identity_float = py.function(identity_float, .{ .doc = "Return a float unchanged" }),
-    .identity_bool = py.function(identity_bool, .{ .doc = "Return a bool unchanged" }),
-    .identity_str = py.function(identity_str, .{ .doc = "Return a string unchanged" }),
-    .identity_bytes = py.function(identity_bytes, .{ .doc = "Return bytes unchanged" }),
-    .identity_optional = py.function(identity_optional, .{ .doc = "Return optional string or None" }),
-    .identity_object = py.function(identity_object, .{ .doc = "Return any object unchanged" }),
-    .int64_or_uint64 = py.function(int64_or_uint64, .{ .doc = "Parse int as signed/unsigned 64-bit" }),
-    .mask_u32 = py.function(mask_u32, .{ .doc = "Mask int to u32" }),
-    .mask_u64 = py.function(mask_u64, .{ .doc = "Mask int to u64" }),
+    .identity_int = py.function(identityInt, .{ .doc = "Return an integer unchanged" }),
+    .identity_float = py.function(identityFloat, .{ .doc = "Return a float unchanged" }),
+    .identity_bool = py.function(identityBool, .{ .doc = "Return a bool unchanged" }),
+    .identity_str = py.function(identityStr, .{ .doc = "Return a string unchanged" }),
+    .identity_bytes = py.function(identityBytes, .{ .doc = "Return bytes unchanged" }),
+    .identity_optional = py.function(identityOptional, .{ .doc = "Return optional string or None" }),
+    .identity_object = py.function(identityObject, .{ .doc = "Return any object unchanged" }),
+    .int64_or_uint64 = py.function(int64OrUint64, .{ .doc = "Parse int as signed/unsigned 64-bit" }),
+    .mask_u32 = py.function(maskU32, .{ .doc = "Mask int to u32" }),
+    .mask_u64 = py.function(maskU64, .{ .doc = "Mask int to u64" }),
     // TODO: BigInt/Int disabled for now; revisit once allocator boundary is explicit.
 
     // Bytes operations
-    .bytes_len = py.function(bytes_len, .{ .doc = "Return length of bytes" }),
-    .bytes_slice = py.function(bytes_slice, .{ .doc = "Return slice of bytes as new bytes" }),
-    .bytes_create = py.function(bytes_create, .{ .doc = "Create bytes from string" }),
-    .buffer_len = py.function(buffer_len, .{ .doc = "Return length of buffer" }),
-    .buffer_sum = py.function(buffer_sum, .{ .doc = "Return sum of buffer bytes" }),
-    .bytes_view_len = py.function(bytes_view_len, .{ .doc = "Return length of bytes-like view" }),
-    .bytes_view_sum = py.function(bytes_view_sum, .{ .doc = "Return sum of bytes-like view" }),
-    .bytes_view_is_buffer = py.function(bytes_view_is_buffer, .{ .doc = "Return true if view wraps a buffer" }),
-    .io_read = py.function(io_read, .{ .doc = "Read from a binary IO object" }),
-    .write_all = py.function(write_all, .{ .doc = "Write all bytes to a binary IO object" }),
+    .bytes_len = py.function(bytesLen, .{ .doc = "Return length of bytes" }),
+    .bytes_slice = py.function(bytesSlice, .{ .doc = "Return slice of bytes as new bytes" }),
+    .bytes_create = py.function(bytesCreate, .{ .doc = "Create bytes from string" }),
+    .buffer_len = py.function(bufferLen, .{ .doc = "Return length of buffer" }),
+    .buffer_sum = py.function(bufferSum, .{ .doc = "Return sum of buffer bytes" }),
+    .bytes_view_len = py.function(bytesViewLen, .{ .doc = "Return length of bytes-like view" }),
+    .bytes_view_sum = py.function(bytesViewSum, .{ .doc = "Return sum of bytes-like view" }),
+    .bytes_view_is_buffer = py.function(bytesViewIsBuffer, .{ .doc = "Return true if view wraps a buffer" }),
+    .io_read = py.function(ioRead, .{ .doc = "Read from a binary IO object" }),
+    .write_all = py.function(writeAll, .{ .doc = "Write all bytes to a binary IO object" }),
 
     // List operations
-    .list_len = py.function(list_len, .{ .doc = "Return length of list" }),
-    .list_get = py.function(list_get, .{ .doc = "Get item from list by index" }),
-    .list_sum = py.function(list_sum, .{ .doc = "Sum a list of integers" }),
-    .list_create = py.function(list_create, .{ .doc = "Create a new list with given values" }),
-    .list_append = py.function(list_append, .{ .doc = "Append value to list and return it" }),
-    .list_set = py.function(list_set, .{ .doc = "Set item in list by index" }),
+    .list_len = py.function(listLen, .{ .doc = "Return length of list" }),
+    .list_get = py.function(listGet, .{ .doc = "Get item from list by index" }),
+    .list_sum = py.function(listSum, .{ .doc = "Sum a list of integers" }),
+    .list_create = py.function(listCreate, .{ .doc = "Create a new list with given values" }),
+    .list_append = py.function(listAppend, .{ .doc = "Append value to list and return it" }),
+    .list_set = py.function(listSet, .{ .doc = "Set item in list by index" }),
 
     // Dict operations
-    .dict_len = py.function(dict_len, .{ .doc = "Return length of dict" }),
-    .dict_get = py.function(dict_get, .{ .doc = "Get item from dict by key" }),
-    .dict_create = py.function(dict_create, .{ .doc = "Create a new dict with one key-value pair" }),
-    .dict_set = py.function(dict_set, .{ .doc = "Set item in dict by key" }),
-    .dict_keys = py.function(dict_keys, .{ .doc = "Return list of dict keys via iteration" }),
+    .dict_len = py.function(dictLen, .{ .doc = "Return length of dict" }),
+    .dict_get = py.function(dictGet, .{ .doc = "Get item from dict by key" }),
+    .dict_create = py.function(dictCreate, .{ .doc = "Create a new dict with one key-value pair" }),
+    .dict_set = py.function(dictSet, .{ .doc = "Set item in dict by key" }),
+    .dict_keys = py.function(dictKeys, .{ .doc = "Return list of dict keys via iteration" }),
 
     // Tuple operations
-    .tuple_len = py.function(tuple_len, .{ .doc = "Return length of tuple" }),
-    .tuple_get = py.function(tuple_get, .{ .doc = "Get item from tuple by index" }),
-    .tuple_create = py.function(tuple_create, .{ .doc = "Create a tuple from values" }),
-    .tuple_create_manual = py.function(tuple_create_manual, .{ .doc = "Create a tuple via Tuple.init/set" }),
+    .tuple_len = py.function(tupleLen, .{ .doc = "Return length of tuple" }),
+    .tuple_get = py.function(tupleGet, .{ .doc = "Get item from tuple by index" }),
+    .tuple_create = py.function(tupleCreate, .{ .doc = "Create a tuple from values" }),
+    .tuple_create_manual = py.function(tupleCreateManual, .{ .doc = "Create a tuple via Tuple.init/set" }),
 
     // Object operations
-    .obj_call0 = py.function(obj_call0, .{ .doc = "Call object with no args" }),
-    .obj_call1 = py.function(obj_call1, .{ .doc = "Call object with one arg" }),
-    .obj_call2 = py.function(obj_call2, .{ .doc = "Call object with two args" }),
-    .obj_getattr = py.function(obj_getattr, .{ .doc = "Get attribute from object" }),
-    .obj_setattr = py.function(obj_setattr, .{ .doc = "Set attribute on object" }),
-    .obj_callmethod0 = py.function(obj_callmethod0, .{ .doc = "Call method with no args" }),
-    .obj_callmethod1 = py.function(obj_callmethod1, .{ .doc = "Call method with one arg" }),
-    .obj_is_callable = py.function(obj_is_callable, .{ .doc = "Check if object is callable" }),
-    .obj_is_none = py.function(obj_is_none, .{ .doc = "Check if object is None" }),
+    .obj_call0 = py.function(objCall0, .{ .doc = "Call object with no args" }),
+    .obj_call1 = py.function(objCall1, .{ .doc = "Call object with one arg" }),
+    .obj_call2 = py.function(objCall2, .{ .doc = "Call object with two args" }),
+    .obj_getattr = py.function(objGetattr, .{ .doc = "Get attribute from object" }),
+    .obj_setattr = py.function(objSetattr, .{ .doc = "Set attribute on object" }),
+    .obj_callmethod0 = py.function(objCallmethod0, .{ .doc = "Call method with no args" }),
+    .obj_callmethod1 = py.function(objCallmethod1, .{ .doc = "Call method with one arg" }),
+    .obj_is_callable = py.function(objIsCallable, .{ .doc = "Check if object is callable" }),
+    .obj_is_none = py.function(objIsNone, .{ .doc = "Check if object is None" }),
 
     // Type checking
-    .is_unicode = py.function(is_unicode, .{ .doc = "Check if object is unicode string" }),
-    .is_bytes = py.function(is_bytes, .{ .doc = "Check if object is bytes" }),
-    .is_bool = py.function(is_bool, .{ .doc = "Check if object is bool" }),
-    .is_int = py.function(is_int, .{ .doc = "Check if object is int" }),
-    .is_float = py.function(is_float, .{ .doc = "Check if object is float" }),
-    .is_list = py.function(is_list, .{ .doc = "Check if object is list" }),
-    .is_tuple = py.function(is_tuple, .{ .doc = "Check if object is tuple" }),
-    .is_dict = py.function(is_dict, .{ .doc = "Check if object is dict" }),
-    .is_dataclass = py.function(is_dataclass, .{ .doc = "Check if object is a dataclass" }),
+    .is_unicode = py.function(isUnicode, .{ .doc = "Check if object is unicode string" }),
+    .is_bytes = py.function(isBytes, .{ .doc = "Check if object is bytes" }),
+    .is_bool = py.function(isBool, .{ .doc = "Check if object is bool" }),
+    .is_int = py.function(isInt, .{ .doc = "Check if object is int" }),
+    .is_float = py.function(isFloat, .{ .doc = "Check if object is float" }),
+    .is_list = py.function(isList, .{ .doc = "Check if object is list" }),
+    .is_tuple = py.function(isTuple, .{ .doc = "Check if object is tuple" }),
+    .is_dict = py.function(isDict, .{ .doc = "Check if object is dict" }),
+    .is_dataclass = py.function(isDataclass, .{ .doc = "Check if object is a dataclass" }),
 
     // Error handling - each exception type
-    .raise_type_error = py.function(raise_type_error, .{ .doc = "Raise TypeError" }),
-    .raise_value_error = py.function(raise_value_error, .{ .doc = "Raise ValueError" }),
-    .raise_runtime_error = py.function(raise_runtime_error, .{ .doc = "Raise RuntimeError" }),
-    .raise_zero_division = py.function(raise_zero_division, .{ .doc = "Raise ZeroDivisionError" }),
-    .raise_overflow_error = py.function(raise_overflow_error, .{ .doc = "Raise OverflowError" }),
-    .raise_attribute_error = py.function(raise_attribute_error, .{ .doc = "Raise AttributeError" }),
-    .raise_index_error = py.function(raise_index_error, .{ .doc = "Raise IndexError" }),
-    .raise_key_error = py.function(raise_key_error, .{ .doc = "Raise KeyError" }),
-    .raise_memory_error = py.function(raise_memory_error, .{ .doc = "Raise MemoryError" }),
+    .raise_type_error = py.function(raiseTypeError, .{ .doc = "Raise TypeError" }),
+    .raise_value_error = py.function(raiseValueError, .{ .doc = "Raise ValueError" }),
+    .raise_runtime_error = py.function(raiseRuntimeError, .{ .doc = "Raise RuntimeError" }),
+    .raise_zero_division = py.function(raiseZeroDivision, .{ .doc = "Raise ZeroDivisionError" }),
+    .raise_overflow_error = py.function(raiseOverflowError, .{ .doc = "Raise OverflowError" }),
+    .raise_attribute_error = py.function(raiseAttributeError, .{ .doc = "Raise AttributeError" }),
+    .raise_index_error = py.function(raiseIndexError, .{ .doc = "Raise IndexError" }),
+    .raise_key_error = py.function(raiseKeyError, .{ .doc = "Raise KeyError" }),
+    .raise_memory_error = py.function(raiseMemoryError, .{ .doc = "Raise MemoryError" }),
     .divide = py.function(divide, .{ .doc = "Divide two floats, raises ZeroDivisionError if b=0" }),
-    .raise_mapped = py.function(raise_mapped, .{ .doc = "Test error mapping" }),
-    .get_del_count = py.function(get_del_count, .{ .doc = "Return __del__ call count" }),
-    .reset_del_count = py.function(reset_del_count, .{ .doc = "Reset __del__ call count" }),
+    .raise_mapped = py.function(raiseMapped, .{ .doc = "Test error mapping" }),
+    .get_del_count = py.function(getDelCount, .{ .doc = "Return __del__ call count" }),
+    .reset_del_count = py.function(resetDelCount, .{ .doc = "Reset __del__ call count" }),
 
     // Class wrapper checks
     .baseadder_expect = py.function(
-        baseadder_expect,
+        baseadderExpect,
         .{ .doc = "Check BaseAdder.fromPy on object", .args = &.{"obj"} },
     ),
     .baseadder_expect_exact = py.function(
-        baseadder_expect_exact,
+        baseadderExpectExact,
         .{ .doc = "Check BaseAdder.fromPyExact on object", .args = &.{"obj"} },
     ),
     .payloadbox_expect = py.function(
-        payloadbox_expect,
+        payloadboxExpect,
         .{ .doc = "Check PayloadBox.fromPy on object", .args = &.{"obj"} },
     ),
     .payloadbox_payload_from = py.function(
-        payloadbox_payload_from,
+        payloadboxPayloadFrom,
         .{ .doc = "Return payload value via PayloadBox.payloadFrom", .args = &.{"obj"} },
     ),
 
     // Python interop
-    .import_math_pi = py.function(import_math_pi, .{ .doc = "Import math.pi" }),
-    .call_upper = py.function(call_upper, .{ .doc = "Call .upper() on a string" }),
+    .import_math_pi = py.function(importMathPi, .{ .doc = "Import math.pi" }),
+    .call_upper = py.function(callUpper, .{ .doc = "Call .upper() on a string" }),
 }).withAttrs(.{
-    .VERSION = MODULE_VERSION,
-    .DEFAULT_SIZE = DEFAULT_SIZE,
-    .ENABLED = ENABLED,
-    .OPTIONAL = OPTIONAL_NAME,
-    .PI = PI,
+    .VERSION = module_version,
+    .DEFAULT_SIZE = default_size,
+    .ENABLED = enabled,
+    .OPTIONAL = optional_name,
+    .PI = pi,
 }).withTypes(.{
     .BaseAdder = BaseAdder,
     .Adder = Adder,
@@ -150,11 +151,11 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .DelBox = DelBox,
 });
 
-const MODULE_VERSION: []const u8 = "0.1.0";
-const DEFAULT_SIZE: i64 = 256;
-const ENABLED: bool = true;
-const OPTIONAL_NAME: ?[]const u8 = null;
-const PI: f64 = 3.14159;
+const module_version: []const u8 = "0.1.0";
+const default_size: i64 = 256;
+const enabled: bool = true;
+const optional_name: ?[]const u8 = null;
+const pi: f64 = 3.14159;
 var del_count: usize = 0;
 
 // ============================================================================
@@ -169,7 +170,7 @@ fn add3(a: i64, b: i64, c: ?i64) i64 {
     return a + b + (c orelse 0);
 }
 
-fn add_named(a: i64, b: i64, c: ?i64) i64 {
+fn addNamed(a: i64, b: i64, c: ?i64) i64 {
     return a + b + (c orelse 0);
 }
 
@@ -177,36 +178,36 @@ fn add_named(a: i64, b: i64, c: ?i64) i64 {
 // Type Conversions
 // ============================================================================
 
-fn identity_int(x: i64) i64 {
+fn identityInt(x: i64) i64 {
     return x;
 }
 
-fn identity_float(x: f64) f64 {
+fn identityFloat(x: f64) f64 {
     return x;
 }
 
-fn identity_bool(x: bool) bool {
+fn identityBool(x: bool) bool {
     return x;
 }
 
-fn identity_str(x: []const u8) []const u8 {
+fn identityStr(x: []const u8) []const u8 {
     return x;
 }
 
-fn identity_bytes(x: py.Bytes) py.Bytes {
+fn identityBytes(x: py.Bytes) py.Bytes {
     return x;
 }
 
-fn identity_optional(x: ?[]const u8) ?[]const u8 {
+fn identityOptional(x: ?[]const u8) ?[]const u8 {
     return x;
 }
 
-fn identity_object(x: py.Object) py.Object {
+fn identityObject(x: py.Object) py.Object {
     return x.incref();
 }
 
-fn int64_or_uint64(value: py.Object) !py.Tuple {
-    const parsed = try py.Long.fromObject(value);
+fn int64OrUint64(value: py.Object) !py.Tuple {
+    const parsed: py.Long = try .fromObject(value);
     var result: py.Tuple = try .init(2);
     errdefer result.deinit();
     const is_signed = switch (parsed) {
@@ -221,12 +222,12 @@ fn int64_or_uint64(value: py.Object) !py.Tuple {
     return result;
 }
 
-fn mask_u32(value: py.Object) ?u32 {
+fn maskU32(value: py.Object) ?u32 {
     const masked = py.Long.unsignedMask(value) catch return null;
     return @truncate(masked);
 }
 
-fn mask_u64(value: py.Object) ?u64 {
+fn maskU64(value: py.Object) ?u64 {
     return py.Long.unsignedMask(value) catch return null;
 }
 
@@ -257,11 +258,11 @@ fn mask_u64(value: py.Object) ?u64 {
 // Bytes Operations
 // ============================================================================
 
-fn bytes_len(data: py.Bytes) !usize {
+fn bytesLen(data: py.Bytes) !usize {
     return data.len();
 }
 
-fn bytes_slice(data: py.Bytes, start: i64, end: i64) !py.Bytes {
+fn bytesSlice(data: py.Bytes, start: i64, end: i64) !py.Bytes {
     const slice = try data.slice();
     const s: usize = @intCast(start);
     const e: usize = @intCast(end);
@@ -271,17 +272,17 @@ fn bytes_slice(data: py.Bytes, start: i64, end: i64) !py.Bytes {
     return .fromSlice(slice[s..e]);
 }
 
-fn bytes_create(value: []const u8) !py.Bytes {
+fn bytesCreate(value: []const u8) !py.Bytes {
     return .fromSlice(value);
 }
 
-fn buffer_len(data: py.Buffer) !usize {
+fn bufferLen(data: py.Buffer) !usize {
     var buffer = data;
     defer buffer.release();
     return buffer.len();
 }
 
-fn buffer_sum(data: py.Buffer) !u64 {
+fn bufferSum(data: py.Buffer) !u64 {
     var buffer = data;
     defer buffer.release();
     const slice = buffer.slice();
@@ -290,13 +291,13 @@ fn buffer_sum(data: py.Buffer) !u64 {
     return total;
 }
 
-fn bytes_view_len(data: py.BytesView) !usize {
+fn bytesViewLen(data: py.BytesView) !usize {
     var view = data;
     defer view.deinit();
     return view.len();
 }
 
-fn bytes_view_sum(data: py.BytesView) !u64 {
+fn bytesViewSum(data: py.BytesView) !u64 {
     var view = data;
     defer view.deinit();
     const slice = try view.slice();
@@ -305,13 +306,13 @@ fn bytes_view_sum(data: py.BytesView) !u64 {
     return total;
 }
 
-fn bytes_view_is_buffer(data: py.BytesView) bool {
+fn bytesViewIsBuffer(data: py.BytesView) bool {
     var view = data;
     defer view.deinit();
     return view.isBuffer();
 }
 
-fn io_read(stream: py.Object, max_len: i64) !py.Bytes {
+fn ioRead(stream: py.Object, max_len: i64) !py.Bytes {
     const gpa = py.allocator;
     var reader: py.IoReader = try .initUnbuffered(stream);
     defer reader.deinit();
@@ -338,7 +339,7 @@ fn io_read(stream: py.Object, max_len: i64) !py.Bytes {
     return .fromSlice(result.slice());
 }
 
-fn write_all(stream: py.Object, data: py.BytesView) !usize {
+fn writeAll(stream: py.Object, data: py.BytesView) !usize {
     var view = data;
     defer view.deinit();
     const slice = try view.slice();
@@ -353,17 +354,17 @@ fn write_all(stream: py.Object, data: py.BytesView) !usize {
 // List Operations
 // ============================================================================
 
-fn list_len(list: py.List) !usize {
+fn listLen(list: py.List) !usize {
     return list.len();
 }
 
-fn list_get(list: py.List, index: i64) !py.Object {
+fn listGet(list: py.List, index: i64) !py.Object {
     const i: usize = @intCast(index);
     const item = try list.get(i);
     return item.incref();
 }
 
-fn list_sum(values: py.List) !i64 {
+fn listSum(values: py.List) !i64 {
     const count = try values.len();
     var total: i64 = 0;
     var i: usize = 0;
@@ -375,7 +376,7 @@ fn list_sum(values: py.List) !i64 {
     return total;
 }
 
-fn list_create(a: i64, b: i64, c: i64) !py.List {
+fn listCreate(a: i64, b: i64, c: i64) !py.List {
     var list: py.List = try .init(3);
     errdefer list.deinit();
     try list.set(0, a);
@@ -384,12 +385,12 @@ fn list_create(a: i64, b: i64, c: i64) !py.List {
     return list;
 }
 
-fn list_append(list: py.List, value: i64) !py.List {
+fn listAppend(list: py.List, value: i64) !py.List {
     try list.append(value);
     return list;
 }
 
-fn list_set(list: py.List, index: i64, value: i64) !py.List {
+fn listSet(list: py.List, index: i64, value: i64) !py.List {
     const i: usize = @intCast(index);
     try list.set(i, value);
     return list;
@@ -399,30 +400,30 @@ fn list_set(list: py.List, index: i64, value: i64) !py.List {
 // Dict Operations
 // ============================================================================
 
-fn dict_len(dict: py.Dict) !usize {
+fn dictLen(dict: py.Dict) !usize {
     return dict.len();
 }
 
-fn dict_get(dict: py.Dict, key: []const u8) !?i64 {
+fn dictGet(dict: py.Dict, key: []const u8) !?i64 {
     const item = try dict.getItem(key);
     if (item == null) return null;
     const value = try item.?.as(i64);
     return @as(?i64, value);
 }
 
-fn dict_create(key: []const u8, value: i64) !py.Dict {
+fn dictCreate(key: []const u8, value: i64) !py.Dict {
     var dict: py.Dict = try .init();
     errdefer dict.deinit();
     try dict.setItem(key, value);
     return dict;
 }
 
-fn dict_set(dict: py.Dict, key: []const u8, value: i64) !py.Dict {
+fn dictSet(dict: py.Dict, key: []const u8, value: i64) !py.Dict {
     try dict.setItem(key, value);
     return dict;
 }
 
-fn dict_keys(dict: py.Dict) !py.List {
+fn dictKeys(dict: py.Dict) !py.List {
     const size = try dict.len();
     var list: py.List = try .init(size);
     errdefer list.deinit();
@@ -439,23 +440,23 @@ fn dict_keys(dict: py.Dict) !py.List {
 // Tuple Operations
 // ============================================================================
 
-fn tuple_len(tuple: py.Tuple) !usize {
+fn tupleLen(tuple: py.Tuple) !usize {
     return tuple.len();
 }
 
-fn tuple_get(tuple: py.Tuple, index: i64) !py.Object {
+fn tupleGet(tuple: py.Tuple, index: i64) !py.Object {
     const i: usize = @intCast(index);
     const item = try tuple.get(i);
     return item.incref();
 }
 
-fn tuple_create(a: i64, b: i64) !py.Object {
+fn tupleCreate(a: i64, b: i64) !py.Object {
     const values: [2]i64 = .{ a, b };
     const tuple: py.Tuple = try .fromSlice(i64, &values);
     return tuple.obj;
 }
 
-fn tuple_create_manual(a: i64, b: i64) !py.Object {
+fn tupleCreateManual(a: i64, b: i64) !py.Object {
     var tuple: py.Tuple = try .init(2);
     errdefer tuple.deinit();
     try tuple.set(0, a);
@@ -467,40 +468,40 @@ fn tuple_create_manual(a: i64, b: i64) !py.Object {
 // Object Operations
 // ============================================================================
 
-fn obj_call0(obj: py.Object) !py.Object {
+fn objCall0(obj: py.Object) !py.Object {
     return obj.call(.{});
 }
 
-fn obj_call1(obj: py.Object, arg: py.Object) !py.Object {
+fn objCall1(obj: py.Object, arg: py.Object) !py.Object {
     return obj.call(.{arg});
 }
 
-fn obj_call2(obj: py.Object, arg1: py.Object, arg2: py.Object) !py.Object {
+fn objCall2(obj: py.Object, arg1: py.Object, arg2: py.Object) !py.Object {
     return obj.call(.{ arg1, arg2 });
 }
 
-fn obj_getattr(obj: py.Object, name: [:0]const u8) !py.Object {
+fn objGetattr(obj: py.Object, name: [:0]const u8) !py.Object {
     return obj.getAttr(name);
 }
 
-fn obj_setattr(obj: py.Object, name: [:0]const u8, value: py.Object) !bool {
+fn objSetattr(obj: py.Object, name: [:0]const u8, value: py.Object) !bool {
     try obj.setAttr(name, value);
     return true;
 }
 
-fn obj_callmethod0(obj: py.Object, name: [:0]const u8) !py.Object {
+fn objCallmethod0(obj: py.Object, name: [:0]const u8) !py.Object {
     return obj.callMethod(name, .{});
 }
 
-fn obj_callmethod1(obj: py.Object, name: [:0]const u8, arg: py.Object) !py.Object {
+fn objCallmethod1(obj: py.Object, name: [:0]const u8, arg: py.Object) !py.Object {
     return obj.callMethod(name, .{arg});
 }
 
-fn obj_is_callable(obj: py.Object) bool {
+fn objIsCallable(obj: py.Object) bool {
     return obj.isCallable();
 }
 
-fn obj_is_none(obj: py.Object) bool {
+fn objIsNone(obj: py.Object) bool {
     return obj.isNone();
 }
 
@@ -508,39 +509,39 @@ fn obj_is_none(obj: py.Object) bool {
 // Type Checking
 // ============================================================================
 
-fn is_unicode(obj: py.Object) bool {
+fn isUnicode(obj: py.Object) bool {
     return obj.isUnicode();
 }
 
-fn is_bytes(obj: py.Object) bool {
+fn isBytes(obj: py.Object) bool {
     return obj.isBytes();
 }
 
-fn is_bool(obj: py.Object) bool {
+fn isBool(obj: py.Object) bool {
     return obj.isBool();
 }
 
-fn is_int(obj: py.Object) bool {
+fn isInt(obj: py.Object) bool {
     return obj.isLong();
 }
 
-fn is_float(obj: py.Object) bool {
+fn isFloat(obj: py.Object) bool {
     return obj.isFloat();
 }
 
-fn is_list(obj: py.Object) bool {
+fn isList(obj: py.Object) bool {
     return obj.isList();
 }
 
-fn is_tuple(obj: py.Object) bool {
+fn isTuple(obj: py.Object) bool {
     return obj.isTuple();
 }
 
-fn is_dict(obj: py.Object) bool {
+fn isDict(obj: py.Object) bool {
     return obj.isDict();
 }
 
-fn is_dataclass(obj: py.Object) !bool {
+fn isDataclass(obj: py.Object) !bool {
     return obj.isDataclass();
 }
 
@@ -548,39 +549,39 @@ fn is_dataclass(obj: py.Object) !bool {
 // Error Handling
 // ============================================================================
 
-fn raise_type_error() py.PyError {
+fn raiseTypeError() py.PyError {
     return py.raise(.TypeError, "test type error");
 }
 
-fn raise_value_error() py.PyError {
+fn raiseValueError() py.PyError {
     return py.raise(.ValueError, "test value error");
 }
 
-fn raise_runtime_error() py.PyError {
+fn raiseRuntimeError() py.PyError {
     return py.raise(.RuntimeError, "test runtime error");
 }
 
-fn raise_zero_division() py.PyError {
+fn raiseZeroDivision() py.PyError {
     return py.raise(.ZeroDivisionError, "test zero division");
 }
 
-fn raise_overflow_error() py.PyError {
+fn raiseOverflowError() py.PyError {
     return py.raise(.OverflowError, "test overflow error");
 }
 
-fn raise_attribute_error() py.PyError {
+fn raiseAttributeError() py.PyError {
     return py.raise(.AttributeError, "test attribute error");
 }
 
-fn raise_index_error() py.PyError {
+fn raiseIndexError() py.PyError {
     return py.raise(.IndexError, "test index error");
 }
 
-fn raise_key_error() py.PyError {
+fn raiseKeyError() py.PyError {
     return py.raise(.KeyError, "test key error");
 }
 
-fn raise_memory_error() py.PyError {
+fn raiseMemoryError() py.PyError {
     return py.raise(.MemoryError, "test memory error");
 }
 
@@ -601,7 +602,7 @@ fn divideInner(a: f64, b: f64) DivideError!f64 {
 
 const MappedError = error{ NotFound, InvalidInput };
 
-fn raise_mapped(kind: []const u8) py.PyError {
+fn raiseMapped(kind: []const u8) py.PyError {
     const err: MappedError = if (std.mem.eql(u8, kind, "not_found"))
         error.NotFound
     else if (std.mem.eql(u8, kind, "invalid"))
@@ -615,11 +616,11 @@ fn raise_mapped(kind: []const u8) py.PyError {
     });
 }
 
-fn get_del_count() usize {
+fn getDelCount() usize {
     return del_count;
 }
 
-fn reset_del_count() void {
+fn resetDelCount() void {
     del_count = 0;
 }
 
@@ -627,7 +628,7 @@ fn reset_del_count() void {
 // Python Interop
 // ============================================================================
 
-fn import_math_pi() !f64 {
+fn importMathPi() !f64 {
     const math = try py.importModule("math");
     defer math.deinit();
     const pi_obj = try math.getAttr("pi");
@@ -635,7 +636,7 @@ fn import_math_pi() !f64 {
     return pi_obj.as(f64);
 }
 
-fn call_upper(value: []const u8) ![]const u8 {
+fn callUpper(value: []const u8) ![]const u8 {
     const obj: py.Object = try .from(value);
     defer obj.deinit();
     const out = try obj.callMethod("upper", .{});
@@ -648,43 +649,43 @@ fn call_upper(value: []const u8) ![]const u8 {
 // ============================================================================
 
 // Simple class for basic method testing
-const BaseAdder = py.baseclass("BaseAdder", "Base adder class for subclassing tests.", .{
-    .add = py.method(adder_add, .{ .doc = "Add two integers" }),
-    .identity = py.method(adder_identity, .{ .doc = "Return self" }),
+const BaseAdder = py.BaseClass("BaseAdder", "Base adder class for subclassing tests.", .{
+    .add = py.method(adderAdd, .{ .doc = "Add two integers" }),
+    .identity = py.method(adderIdentity, .{ .doc = "Return self" }),
 });
 
-const Adder = py.class("Adder", "Simple adder class for testing.", .{
-    .add = py.method(adder_add, .{ .doc = "Add two integers" }),
-    .identity = py.method(adder_identity, .{ .doc = "Return self" }),
+const Adder = py.Class("Adder", "Simple adder class for testing.", .{
+    .add = py.method(adderAdd, .{ .doc = "Add two integers" }),
+    .identity = py.method(adderIdentity, .{ .doc = "Return self" }),
 });
 
-fn adder_add(_: py.Object, a: i64, b: i64) i64 {
+fn adderAdd(_: py.Object, a: i64, b: i64) i64 {
     return a + b;
 }
 
-fn adder_identity(self: py.Object) py.Object {
+fn adderIdentity(self: py.Object) py.Object {
     return self.incref();
 }
 
-fn baseadder_expect(obj: py.Object) !bool {
+fn baseadderExpect(obj: py.Object) !bool {
     _ = try BaseAdder.fromPy(obj);
     return true;
 }
 
-fn baseadder_expect_exact(obj: py.Object) !bool {
+fn baseadderExpectExact(obj: py.Object) !bool {
     _ = try BaseAdder.fromPyExact(obj);
     return true;
 }
 
 // Class with mutable state via attributes
-const Counter = py.class("Counter", "Counter class with mutable state.", .{
-    .get = py.method(counter_get, .{ .doc = "Get current count" }),
-    .increment = py.method(counter_increment, .{ .doc = "Increment counter" }),
-    .add = py.method(counter_add, .{ .doc = "Add value to counter" }),
-    .reset = py.method(counter_reset, .{ .doc = "Reset counter to zero" }),
+const Counter = py.Class("Counter", "Counter class with mutable state.", .{
+    .get = py.method(counterGet, .{ .doc = "Get current count" }),
+    .increment = py.method(counterIncrement, .{ .doc = "Increment counter" }),
+    .add = py.method(counterAdd, .{ .doc = "Add value to counter" }),
+    .reset = py.method(counterReset, .{ .doc = "Reset counter to zero" }),
 });
 
-fn counter_get(self: py.Object) !i64 {
+fn counterGet(self: py.Object) !i64 {
     const count_obj = try self.getAttrOrNull("_count") orelse {
         const zero: py.Object = try .from(@as(i64, 0));
         try self.setAttr("_count", zero);
@@ -694,23 +695,23 @@ fn counter_get(self: py.Object) !i64 {
     return count_obj.as(i64);
 }
 
-fn counter_increment(self: py.Object) !i64 {
-    const current = counter_get(self) catch return error.PythonError;
+fn counterIncrement(self: py.Object) !i64 {
+    const current = counterGet(self) catch return error.PythonError;
     const new_val = current + 1;
     const new_obj: py.Object = try .from(new_val);
     try self.setAttr("_count", new_obj);
     return new_val;
 }
 
-fn counter_add(self: py.Object, value: i64) !i64 {
-    const current = counter_get(self) catch return error.PythonError;
+fn counterAdd(self: py.Object, value: i64) !i64 {
+    const current = counterGet(self) catch return error.PythonError;
     const new_val = current + value;
     const new_obj: py.Object = try .from(new_val);
     try self.setAttr("_count", new_obj);
     return new_val;
 }
 
-fn counter_reset(self: py.Object) !void {
+fn counterReset(self: py.Object) !void {
     const zero: py.Object = try .from(@as(i64, 0));
     try self.setAttr("_count", zero);
 }
@@ -719,121 +720,122 @@ const PayloadState = struct {
     value: i64,
 };
 
-const PayloadBox = py.class("PayloadBox", "Class with native payload storage.", .{
-    .__init__ = py.method(payloadbox_init, .{ .doc = "Initialize payload value", .args = &.{"value"} }),
-    .get = py.method(payloadbox_get, .{ .doc = "Return payload value" }),
-    .set = py.method(payloadbox_set, .{ .doc = "Set payload value", .args = &.{"value"} }),
+// ziglint-ignore: Z006
+const PayloadBox: type = py.Class("PayloadBox", "Class with native payload storage.", .{
+    .__init__ = py.method(payloadboxInit, .{ .doc = "Initialize payload value", .args = &.{"value"} }),
+    .get = py.method(payloadboxGet, .{ .doc = "Return payload value" }),
+    .set = py.method(payloadboxSet, .{ .doc = "Set payload value", .args = &.{"value"} }),
 }).withPayload(PayloadState);
 
-fn payloadbox_init(self: py.Object, value: i64) !void {
+fn payloadboxInit(self: py.Object, value: i64) !void {
     const box = try PayloadBox.fromPy(self);
     box.payload().* = .{ .value = value };
 }
 
-fn payloadbox_get(self: py.Object) !i64 {
+fn payloadboxGet(self: py.Object) !i64 {
     const box = try PayloadBox.fromPy(self);
     return box.payload().value;
 }
 
-fn payloadbox_set(self: py.Object, value: i64) !void {
+fn payloadboxSet(self: py.Object, value: i64) !void {
     const box = try PayloadBox.fromPy(self);
     box.payload().value = value;
 }
 
-fn payloadbox_expect(obj: py.Object) !bool {
+fn payloadboxExpect(obj: py.Object) !bool {
     _ = try PayloadBox.fromPy(obj);
     return true;
 }
 
-fn payloadbox_payload_from(obj: py.Object) !i64 {
+fn payloadboxPayloadFrom(obj: py.Object) !i64 {
     const state = try PayloadBox.payloadFrom(obj);
     return state.value;
 }
 
 // Class for classmethod/staticmethod testing
-const MethodKinds = py.class("MethodKinds", "Class for classmethod/staticmethod testing.", .{
-    .class_name = py.classmethod(methodkinds_class_name, .{ .doc = "Return class name" }),
-    .sum = py.staticmethod(methodkinds_sum, .{ .doc = "Add two integers" }),
+const MethodKinds = py.Class("MethodKinds", "Class for classmethod/staticmethod testing.", .{
+    .class_name = py.classmethod(methodkindsClassName, .{ .doc = "Return class name" }),
+    .sum = py.staticmethod(methodkindsSum, .{ .doc = "Add two integers" }),
 });
 
-fn methodkinds_class_name(cls: py.Object) ![]const u8 {
+fn methodkindsClassName(cls: py.Object) ![]const u8 {
     const name_obj = try cls.getAttr("__name__");
     defer name_obj.deinit();
     return name_obj.as([]const u8);
 }
 
-fn methodkinds_sum(a: i64, b: i64) i64 {
+fn methodkindsSum(a: i64, b: i64) i64 {
     return a + b;
 }
 
 // Callable class for __call__ testing
-const CallableAdder = py.class("CallableAdder", "Callable class for __call__ testing.", .{
-    .__call__ = py.method(callable_add, .{ .doc = "Add value with optional extra", .args = &.{ "value", "extra" } }),
+const CallableAdder = py.Class("CallableAdder", "Callable class for __call__ testing.", .{
+    .__call__ = py.method(callableAdd, .{ .doc = "Add value with optional extra", .args = &.{ "value", "extra" } }),
 });
 
-fn callable_add(_: py.Object, value: i64, extra: ?i64) i64 {
+fn callableAdd(_: py.Object, value: i64, extra: ?i64) i64 {
     return value + (extra orelse 0);
 }
 
 // Dunder basics for __repr__/__str__/__len__/__hash__/__bool__
-const DunderBasics = py.class("DunderBasics", "Class for dunder basics testing.", .{
-    .__repr__ = py.method(dunder_repr, .{ .doc = "Return repr string" }),
-    .__str__ = py.method(dunder_str, .{ .doc = "Return display string" }),
-    .__len__ = py.method(dunder_len, .{ .doc = "Return length value" }),
-    .__hash__ = py.method(dunder_hash, .{ .doc = "Return hash value" }),
-    .__bool__ = py.method(dunder_bool, .{ .doc = "Return truthiness" }),
+const DunderBasics = py.Class("DunderBasics", "Class for dunder basics testing.", .{
+    .__repr__ = py.method(dunderRepr, .{ .doc = "Return repr string" }),
+    .__str__ = py.method(dunderStr, .{ .doc = "Return display string" }),
+    .__len__ = py.method(dunderLen, .{ .doc = "Return length value" }),
+    .__hash__ = py.method(dunderHash, .{ .doc = "Return hash value" }),
+    .__bool__ = py.method(dunderBool, .{ .doc = "Return truthiness" }),
 });
 
-fn dunder_value(self: py.Object) !i64 {
+fn dunderValue(self: py.Object) !i64 {
     const value_obj = try self.getAttrOrNull("value") orelse return 0;
 
     defer value_obj.deinit();
     return value_obj.as(i64);
 }
 
-fn dunder_repr(self: py.Object) !py.Object {
-    const value: i64 = try dunder_value(self);
+fn dunderRepr(self: py.Object) !py.Object {
+    const value: i64 = try dunderValue(self);
     var buffer: [64]u8 = undefined;
-    const text = std.fmt.bufPrint(&buffer, "DunderBasics({d})", .{value}) catch {
+    const text = std.mem.print(&buffer, "DunderBasics({d})", .{value}) catch {
         return py.raise(.RuntimeError, "formatting failed");
     };
     return .from(text);
 }
 
-fn dunder_str(self: py.Object) !py.Object {
-    const value: i64 = try dunder_value(self);
+fn dunderStr(self: py.Object) !py.Object {
+    const value: i64 = try dunderValue(self);
     var buffer: [80]u8 = undefined;
-    const text = std.fmt.bufPrint(&buffer, "DunderBasics value={d}", .{value}) catch {
+    const text = std.mem.print(&buffer, "DunderBasics value={d}", .{value}) catch {
         return py.raise(.RuntimeError, "formatting failed");
     };
     return .from(text);
 }
 
-fn dunder_len(self: py.Object) !i64 {
-    const value: i64 = try dunder_value(self);
+fn dunderLen(self: py.Object) !i64 {
+    const value: i64 = try dunderValue(self);
     if (value < 0) {
         return py.raise(.ValueError, "length must be non-negative");
     }
     return value;
 }
 
-fn dunder_hash(self: py.Object) !i64 {
-    return dunder_value(self);
+fn dunderHash(self: py.Object) !i64 {
+    return dunderValue(self);
 }
 
-fn dunder_bool(self: py.Object) !bool {
-    const value: i64 = try dunder_value(self);
+fn dunderBool(self: py.Object) !bool {
+    const value: i64 = try dunderValue(self);
     return value != 0;
 }
 
 // Subscript operations
-const SubscriptBox = py.class("SubscriptBox", "Class for subscript testing.", .{
-    .__getitem__ = py.method(subscript_get, .{ .doc = "Get item by key" }),
-    .__setitem__ = py.method(subscript_set, .{ .doc = "Set item by key" }),
-    .__delitem__ = py.method(subscript_del, .{ .doc = "Delete item by key" }),
+const SubscriptBox = py.Class("SubscriptBox", "Class for subscript testing.", .{
+    .__getitem__ = py.method(subscriptGet, .{ .doc = "Get item by key" }),
+    .__setitem__ = py.method(subscriptSet, .{ .doc = "Set item by key" }),
+    .__delitem__ = py.method(subscriptDel, .{ .doc = "Delete item by key" }),
 });
 
-fn subscript_get(self: py.Object, key: []const u8) !i64 {
+fn subscriptGet(self: py.Object, key: []const u8) !i64 {
     const store_obj = try self.getAttrOrNull("_store") orelse {
         return py.raise(.KeyError, "missing key");
     };
@@ -844,7 +846,7 @@ fn subscript_get(self: py.Object, key: []const u8) !i64 {
     return item.?.as(i64);
 }
 
-fn subscript_set(self: py.Object, key: []const u8, value: i64) !void {
+fn subscriptSet(self: py.Object, key: []const u8, value: i64) !void {
     const store_obj = try self.getAttrOrNull("_store") orelse {
         var dict: py.Dict = try .init();
         defer dict.deinit();
@@ -857,7 +859,7 @@ fn subscript_set(self: py.Object, key: []const u8, value: i64) !void {
     try store.setItem(key, value);
 }
 
-fn subscript_del(self: py.Object, key: []const u8) !void {
+fn subscriptDel(self: py.Object, key: []const u8) !void {
     const store_obj = try self.getAttrOrNull("_store") orelse {
         return py.raise(.KeyError, "missing key");
     };
@@ -867,120 +869,120 @@ fn subscript_del(self: py.Object, key: []const u8) !void {
 }
 
 // Comparison operators
-const ComparePoint = py.class("ComparePoint", "Class for comparison operator testing.", .{
-    .__eq__ = py.method(point_eq, .{ .doc = "Compare equality" }),
-    .__lt__ = py.method(point_lt, .{ .doc = "Compare less-than" }),
-    .__le__ = py.method(point_le, .{ .doc = "Compare less-or-equal" }),
-    .__gt__ = py.method(point_gt, .{ .doc = "Compare greater-than" }),
-    .__ge__ = py.method(point_ge, .{ .doc = "Compare greater-or-equal" }),
-    .__ne__ = py.method(point_ne, .{ .doc = "Compare not-equal" }),
+const ComparePoint = py.Class("ComparePoint", "Class for comparison operator testing.", .{
+    .__eq__ = py.method(pointEq, .{ .doc = "Compare equality" }),
+    .__lt__ = py.method(pointLt, .{ .doc = "Compare less-than" }),
+    .__le__ = py.method(pointLe, .{ .doc = "Compare less-or-equal" }),
+    .__gt__ = py.method(pointGt, .{ .doc = "Compare greater-than" }),
+    .__ge__ = py.method(pointGe, .{ .doc = "Compare greater-or-equal" }),
+    .__ne__ = py.method(pointNe, .{ .doc = "Compare not-equal" }),
 });
 
-fn point_value(obj: py.Object) !i64 {
+fn pointValue(obj: py.Object) !i64 {
     const value_obj = try obj.getAttr("value");
     defer value_obj.deinit();
     return value_obj.as(i64);
 }
 
-fn point_eq(self: py.Object, other: py.Object) !bool {
-    return (try point_value(self)) == (try point_value(other));
+fn pointEq(self: py.Object, other: py.Object) !bool {
+    return (try pointValue(self)) == (try pointValue(other));
 }
 
-fn point_lt(self: py.Object, other: py.Object) !bool {
-    return (try point_value(self)) < (try point_value(other));
+fn pointLt(self: py.Object, other: py.Object) !bool {
+    return (try pointValue(self)) < (try pointValue(other));
 }
 
-fn point_le(self: py.Object, other: py.Object) !bool {
-    return (try point_value(self)) <= (try point_value(other));
+fn pointLe(self: py.Object, other: py.Object) !bool {
+    return (try pointValue(self)) <= (try pointValue(other));
 }
 
-fn point_gt(self: py.Object, other: py.Object) !bool {
-    return (try point_value(self)) > (try point_value(other));
+fn pointGt(self: py.Object, other: py.Object) !bool {
+    return (try pointValue(self)) > (try pointValue(other));
 }
 
-fn point_ge(self: py.Object, other: py.Object) !bool {
-    return (try point_value(self)) >= (try point_value(other));
+fn pointGe(self: py.Object, other: py.Object) !bool {
+    return (try pointValue(self)) >= (try pointValue(other));
 }
 
-fn point_ne(self: py.Object, other: py.Object) !bool {
-    return (try point_value(self)) != (try point_value(other));
+fn pointNe(self: py.Object, other: py.Object) !bool {
+    return (try pointValue(self)) != (try pointValue(other));
 }
 
 // Numeric operators
-const NumberBox = py.class("NumberBox", "Class for numeric operator testing.", .{
-    .__add__ = py.method(number_add, .{ .doc = "Add two boxes" }),
-    .__sub__ = py.method(number_sub, .{ .doc = "Subtract two boxes" }),
-    .__mul__ = py.method(number_mul, .{ .doc = "Multiply by a factor" }),
-    .__truediv__ = py.method(number_truediv, .{ .doc = "Divide by a factor" }),
-    .__floordiv__ = py.method(number_floordiv, .{ .doc = "Floor divide by a factor" }),
-    .__mod__ = py.method(number_mod, .{ .doc = "Modulo by a factor" }),
-    .__pow__ = py.method(number_pow, .{ .doc = "Raise to a power" }),
-    .__divmod__ = py.method(number_divmod, .{ .doc = "Divmod with a divisor" }),
-    .__matmul__ = py.method(number_matmul, .{ .doc = "Matrix multiply" }),
-    .__neg__ = py.method(number_neg, .{ .doc = "Negate value" }),
-    .__pos__ = py.method(number_pos, .{ .doc = "Positive value" }),
-    .__abs__ = py.method(number_abs, .{ .doc = "Absolute value" }),
-    .__invert__ = py.method(number_invert, .{ .doc = "Bitwise invert" }),
-    .__and__ = py.method(number_and, .{ .doc = "Bitwise and" }),
-    .__or__ = py.method(number_or, .{ .doc = "Bitwise or" }),
-    .__xor__ = py.method(number_xor, .{ .doc = "Bitwise xor" }),
-    .__lshift__ = py.method(number_lshift, .{ .doc = "Left shift" }),
-    .__rshift__ = py.method(number_rshift, .{ .doc = "Right shift" }),
-    .__int__ = py.method(number_int, .{ .doc = "Convert to int" }),
-    .__float__ = py.method(number_float, .{ .doc = "Convert to float" }),
-    .__index__ = py.method(number_index, .{ .doc = "Convert to index" }),
-    .__iadd__ = py.method(number_iadd, .{ .doc = "In-place add" }),
-    .__isub__ = py.method(number_isub, .{ .doc = "In-place subtract" }),
-    .__imul__ = py.method(number_imul, .{ .doc = "In-place multiply" }),
-    .__itruediv__ = py.method(number_itruediv, .{ .doc = "In-place true divide" }),
-    .__ifloordiv__ = py.method(number_ifloordiv, .{ .doc = "In-place floor divide" }),
-    .__imod__ = py.method(number_imod, .{ .doc = "In-place modulo" }),
-    .__ipow__ = py.method(number_ipow, .{ .doc = "In-place power" }),
-    .__iand__ = py.method(number_iand, .{ .doc = "In-place and" }),
-    .__ior__ = py.method(number_ior, .{ .doc = "In-place or" }),
-    .__ixor__ = py.method(number_ixor, .{ .doc = "In-place xor" }),
-    .__ilshift__ = py.method(number_ilshift, .{ .doc = "In-place left shift" }),
-    .__irshift__ = py.method(number_irshift, .{ .doc = "In-place right shift" }),
-    .__imatmul__ = py.method(number_imatmul, .{ .doc = "In-place matrix multiply" }),
+const NumberBox = py.Class("NumberBox", "Class for numeric operator testing.", .{
+    .__add__ = py.method(numberAdd, .{ .doc = "Add two boxes" }),
+    .__sub__ = py.method(numberSub, .{ .doc = "Subtract two boxes" }),
+    .__mul__ = py.method(numberMul, .{ .doc = "Multiply by a factor" }),
+    .__truediv__ = py.method(numberTruediv, .{ .doc = "Divide by a factor" }),
+    .__floordiv__ = py.method(numberFloordiv, .{ .doc = "Floor divide by a factor" }),
+    .__mod__ = py.method(numberMod, .{ .doc = "Modulo by a factor" }),
+    .__pow__ = py.method(numberPow, .{ .doc = "Raise to a power" }),
+    .__divmod__ = py.method(numberDivmod, .{ .doc = "Divmod with a divisor" }),
+    .__matmul__ = py.method(numberMatmul, .{ .doc = "Matrix multiply" }),
+    .__neg__ = py.method(numberNeg, .{ .doc = "Negate value" }),
+    .__pos__ = py.method(numberPos, .{ .doc = "Positive value" }),
+    .__abs__ = py.method(numberAbs, .{ .doc = "Absolute value" }),
+    .__invert__ = py.method(numberInvert, .{ .doc = "Bitwise invert" }),
+    .__and__ = py.method(numberAnd, .{ .doc = "Bitwise and" }),
+    .__or__ = py.method(numberOr, .{ .doc = "Bitwise or" }),
+    .__xor__ = py.method(numberXor, .{ .doc = "Bitwise xor" }),
+    .__lshift__ = py.method(numberLshift, .{ .doc = "Left shift" }),
+    .__rshift__ = py.method(numberRshift, .{ .doc = "Right shift" }),
+    .__int__ = py.method(numberInt, .{ .doc = "Convert to int" }),
+    .__float__ = py.method(numberFloat, .{ .doc = "Convert to float" }),
+    .__index__ = py.method(numberIndex, .{ .doc = "Convert to index" }),
+    .__iadd__ = py.method(numberIadd, .{ .doc = "In-place add" }),
+    .__isub__ = py.method(numberIsub, .{ .doc = "In-place subtract" }),
+    .__imul__ = py.method(numberImul, .{ .doc = "In-place multiply" }),
+    .__itruediv__ = py.method(numberItruediv, .{ .doc = "In-place true divide" }),
+    .__ifloordiv__ = py.method(numberIfloordiv, .{ .doc = "In-place floor divide" }),
+    .__imod__ = py.method(numberImod, .{ .doc = "In-place modulo" }),
+    .__ipow__ = py.method(numberIpow, .{ .doc = "In-place power" }),
+    .__iand__ = py.method(numberIand, .{ .doc = "In-place and" }),
+    .__ior__ = py.method(numberIor, .{ .doc = "In-place or" }),
+    .__ixor__ = py.method(numberIxor, .{ .doc = "In-place xor" }),
+    .__ilshift__ = py.method(numberIlshift, .{ .doc = "In-place left shift" }),
+    .__irshift__ = py.method(numberIrshift, .{ .doc = "In-place right shift" }),
+    .__imatmul__ = py.method(numberImatmul, .{ .doc = "In-place matrix multiply" }),
 });
 
-fn number_value(obj: py.Object) !i64 {
+fn numberValue(obj: py.Object) !i64 {
     const value_obj = try obj.getAttr("value");
     defer value_obj.deinit();
     return value_obj.as(i64);
 }
 
-fn number_add(self: py.Object, other: py.Object) !i64 {
-    return (try number_value(self)) + (try number_value(other));
+fn numberAdd(self: py.Object, other: py.Object) !i64 {
+    return (try numberValue(self)) + (try numberValue(other));
 }
 
-fn number_sub(self: py.Object, other: py.Object) !i64 {
-    return (try number_value(self)) - (try number_value(other));
+fn numberSub(self: py.Object, other: py.Object) !i64 {
+    return (try numberValue(self)) - (try numberValue(other));
 }
 
-fn number_mul(self: py.Object, factor: i64) !i64 {
-    return (try number_value(self)) * factor;
+fn numberMul(self: py.Object, factor: i64) !i64 {
+    return (try numberValue(self)) * factor;
 }
 
-fn number_truediv(self: py.Object, divisor: f64) !f64 {
+fn numberTruediv(self: py.Object, divisor: f64) !f64 {
     if (divisor == 0) return py.raise(.ZeroDivisionError, "division by zero");
-    return @as(f64, @floatFromInt(try number_value(self))) / divisor;
+    return @as(f64, @floatFromInt(try numberValue(self))) / divisor;
 }
 
-fn number_floordiv(self: py.Object, divisor: i64) !i64 {
+fn numberFloordiv(self: py.Object, divisor: i64) !i64 {
     if (divisor == 0) return py.raise(.ZeroDivisionError, "division by zero");
-    return @divFloor(try number_value(self), divisor);
+    return @divFloor(try numberValue(self), divisor);
 }
 
-fn number_mod(self: py.Object, divisor: i64) !i64 {
+fn numberMod(self: py.Object, divisor: i64) !i64 {
     if (divisor == 0) return py.raise(.ZeroDivisionError, "division by zero");
-    return @mod(try number_value(self), divisor);
+    return @mod(try numberValue(self), divisor);
 }
 
-fn number_pow(self: py.Object, exponent: i64, mod: ?i64) !i64 {
+fn numberPow(self: py.Object, exponent: i64, mod: ?i64) !i64 {
     if (exponent < 0) return py.raise(.ValueError, "negative exponent");
     var result: i64 = 1;
-    var base: i64 = try number_value(self);
+    var base: i64 = try numberValue(self);
     var exp: i64 = exponent;
 
     if (mod) |modulus| {
@@ -1001,9 +1003,9 @@ fn number_pow(self: py.Object, exponent: i64, mod: ?i64) !i64 {
     return result;
 }
 
-fn number_divmod(self: py.Object, divisor: i64) !py.Tuple {
+fn numberDivmod(self: py.Object, divisor: i64) !py.Tuple {
     if (divisor == 0) return py.raise(.ZeroDivisionError, "division by zero");
-    const value: i64 = try number_value(self);
+    const value: i64 = try numberValue(self);
     const quotient: i64 = @divFloor(value, divisor);
     const remainder: i64 = @mod(value, divisor);
     var out: py.Tuple = try .init(2);
@@ -1013,165 +1015,165 @@ fn number_divmod(self: py.Object, divisor: i64) !py.Tuple {
     return out;
 }
 
-fn number_matmul(self: py.Object, other: py.Object) !i64 {
-    return (try number_value(self)) * (try number_value(other));
+fn numberMatmul(self: py.Object, other: py.Object) !i64 {
+    return (try numberValue(self)) * (try numberValue(other));
 }
 
-fn number_neg(self: py.Object) !i64 {
-    return -(try number_value(self));
+fn numberNeg(self: py.Object) !i64 {
+    return -(try numberValue(self));
 }
 
-fn number_pos(self: py.Object) !i64 {
-    return number_value(self);
+fn numberPos(self: py.Object) !i64 {
+    return numberValue(self);
 }
 
-fn number_abs(self: py.Object) !i64 {
-    const value: i64 = try number_value(self);
+fn numberAbs(self: py.Object) !i64 {
+    const value: i64 = try numberValue(self);
     if (value == std.math.minInt(i64)) {
         return py.raise(.OverflowError, "absolute value overflow");
     }
     return if (value < 0) -value else value;
 }
 
-fn number_invert(self: py.Object) !i64 {
-    return ~(try number_value(self));
+fn numberInvert(self: py.Object) !i64 {
+    return ~(try numberValue(self));
 }
 
-fn number_and(self: py.Object, other: i64) !i64 {
-    return (try number_value(self)) & other;
+fn numberAnd(self: py.Object, other: i64) !i64 {
+    return (try numberValue(self)) & other;
 }
 
-fn number_or(self: py.Object, other: i64) !i64 {
-    return (try number_value(self)) | other;
+fn numberOr(self: py.Object, other: i64) !i64 {
+    return (try numberValue(self)) | other;
 }
 
-fn number_xor(self: py.Object, other: i64) !i64 {
-    return (try number_value(self)) ^ other;
+fn numberXor(self: py.Object, other: i64) !i64 {
+    return (try numberValue(self)) ^ other;
 }
 
-fn number_lshift(self: py.Object, amount: i64) !i64 {
+fn numberLshift(self: py.Object, amount: i64) !i64 {
     if (amount < 0) return py.raise(.ValueError, "negative shift count");
     if (amount > 63) return py.raise(.OverflowError, "shift count out of range");
     const shift: u6 = @intCast(amount);
-    return (try number_value(self)) << shift;
+    return (try numberValue(self)) << shift;
 }
 
-fn number_rshift(self: py.Object, amount: i64) !i64 {
+fn numberRshift(self: py.Object, amount: i64) !i64 {
     if (amount < 0) return py.raise(.ValueError, "negative shift count");
     if (amount > 63) return py.raise(.OverflowError, "shift count out of range");
     const shift: u6 = @intCast(amount);
-    return (try number_value(self)) >> shift;
+    return (try numberValue(self)) >> shift;
 }
 
-fn number_int(self: py.Object) !i64 {
-    return number_value(self);
+fn numberInt(self: py.Object) !i64 {
+    return numberValue(self);
 }
 
-fn number_float(self: py.Object) !f64 {
-    return @as(f64, @floatFromInt(try number_value(self)));
+fn numberFloat(self: py.Object) !f64 {
+    return @floatFromInt(try numberValue(self));
 }
 
-fn number_index(self: py.Object) !i64 {
-    return number_value(self);
+fn numberIndex(self: py.Object) !i64 {
+    return numberValue(self);
 }
 
-fn set_number_value(self: py.Object, value: i64) !void {
+fn setNumberValue(self: py.Object, value: i64) !void {
     try self.setAttr("value", value);
 }
 
-fn number_iadd(self: py.Object, other: i64) !py.Object {
-    const next: i64 = (try number_value(self)) + other;
-    try set_number_value(self, next);
+fn numberIadd(self: py.Object, other: i64) !py.Object {
+    const next: i64 = (try numberValue(self)) + other;
+    try setNumberValue(self, next);
     return self.incref();
 }
 
-fn number_isub(self: py.Object, other: i64) !py.Object {
-    const next: i64 = (try number_value(self)) - other;
-    try set_number_value(self, next);
+fn numberIsub(self: py.Object, other: i64) !py.Object {
+    const next: i64 = (try numberValue(self)) - other;
+    try setNumberValue(self, next);
     return self.incref();
 }
 
-fn number_imul(self: py.Object, other: i64) !py.Object {
-    const next: i64 = (try number_value(self)) * other;
-    try set_number_value(self, next);
+fn numberImul(self: py.Object, other: i64) !py.Object {
+    const next: i64 = (try numberValue(self)) * other;
+    try setNumberValue(self, next);
     return self.incref();
 }
 
-fn number_itruediv(self: py.Object, other: i64) !py.Object {
+fn numberItruediv(self: py.Object, other: i64) !py.Object {
     if (other == 0) return py.raise(.ZeroDivisionError, "division by zero");
-    const next: i64 = @divTrunc(try number_value(self), other);
-    try set_number_value(self, next);
+    const next: i64 = @divTrunc(try numberValue(self), other);
+    try setNumberValue(self, next);
     return self.incref();
 }
 
-fn number_ifloordiv(self: py.Object, other: i64) !py.Object {
+fn numberIfloordiv(self: py.Object, other: i64) !py.Object {
     if (other == 0) return py.raise(.ZeroDivisionError, "division by zero");
-    const next: i64 = @divFloor(try number_value(self), other);
-    try set_number_value(self, next);
+    const next: i64 = @divFloor(try numberValue(self), other);
+    try setNumberValue(self, next);
     return self.incref();
 }
 
-fn number_imod(self: py.Object, other: i64) !py.Object {
+fn numberImod(self: py.Object, other: i64) !py.Object {
     if (other == 0) return py.raise(.ZeroDivisionError, "division by zero");
-    const next: i64 = @mod(try number_value(self), other);
-    try set_number_value(self, next);
+    const next: i64 = @mod(try numberValue(self), other);
+    try setNumberValue(self, next);
     return self.incref();
 }
 
-fn number_ipow(self: py.Object, exponent: i64, mod: ?i64) !py.Object {
-    const next: i64 = try number_pow(self, exponent, mod);
-    try set_number_value(self, next);
+fn numberIpow(self: py.Object, exponent: i64, mod: ?i64) !py.Object {
+    const next: i64 = try numberPow(self, exponent, mod);
+    try setNumberValue(self, next);
     return self.incref();
 }
 
-fn number_iand(self: py.Object, other: i64) !py.Object {
-    const next: i64 = (try number_value(self)) & other;
-    try set_number_value(self, next);
+fn numberIand(self: py.Object, other: i64) !py.Object {
+    const next: i64 = (try numberValue(self)) & other;
+    try setNumberValue(self, next);
     return self.incref();
 }
 
-fn number_ior(self: py.Object, other: i64) !py.Object {
-    const next: i64 = (try number_value(self)) | other;
-    try set_number_value(self, next);
+fn numberIor(self: py.Object, other: i64) !py.Object {
+    const next: i64 = (try numberValue(self)) | other;
+    try setNumberValue(self, next);
     return self.incref();
 }
 
-fn number_ixor(self: py.Object, other: i64) !py.Object {
-    const next: i64 = (try number_value(self)) ^ other;
-    try set_number_value(self, next);
+fn numberIxor(self: py.Object, other: i64) !py.Object {
+    const next: i64 = (try numberValue(self)) ^ other;
+    try setNumberValue(self, next);
     return self.incref();
 }
 
-fn number_ilshift(self: py.Object, amount: i64) !py.Object {
-    const next: i64 = try number_lshift(self, amount);
-    try set_number_value(self, next);
+fn numberIlshift(self: py.Object, amount: i64) !py.Object {
+    const next: i64 = try numberLshift(self, amount);
+    try setNumberValue(self, next);
     return self.incref();
 }
 
-fn number_irshift(self: py.Object, amount: i64) !py.Object {
-    const next: i64 = try number_rshift(self, amount);
-    try set_number_value(self, next);
+fn numberIrshift(self: py.Object, amount: i64) !py.Object {
+    const next: i64 = try numberRshift(self, amount);
+    try setNumberValue(self, next);
     return self.incref();
 }
 
-fn number_imatmul(self: py.Object, other: py.Object) !py.Object {
-    const next: i64 = try number_matmul(self, other);
-    try set_number_value(self, next);
+fn numberImatmul(self: py.Object, other: py.Object) !py.Object {
+    const next: i64 = try numberMatmul(self, other);
+    try setNumberValue(self, next);
     return self.incref();
 }
 
 // Context manager methods
-const ContextLock = py.class("ContextLock", "Class for context manager testing.", .{
-    .__enter__ = py.method(context_enter, .{ .doc = "Enter context" }),
-    .__exit__ = py.method(context_exit, .{ .doc = "Exit context" }),
+const ContextLock = py.Class("ContextLock", "Class for context manager testing.", .{
+    .__enter__ = py.method(contextEnter, .{ .doc = "Enter context" }),
+    .__exit__ = py.method(contextExit, .{ .doc = "Exit context" }),
 });
 
-fn context_enter(self: py.Object) !py.Object {
+fn contextEnter(self: py.Object) !py.Object {
     try self.setAttr("entered", true);
     return self.incref();
 }
 
-fn context_exit(
+fn contextExit(
     self: py.Object,
     _: ?py.Object,
     _: ?py.Object,
@@ -1182,16 +1184,16 @@ fn context_exit(
 }
 
 // Iterator methods
-const IterCounter = py.class("IterCounter", "Class for iterator slot testing.", .{
-    .__iter__ = py.method(itercounter_iter, .{ .doc = "Return iterator" }),
-    .__next__ = py.method(itercounter_next, .{ .doc = "Return next value" }),
+const IterCounter = py.Class("IterCounter", "Class for iterator slot testing.", .{
+    .__iter__ = py.method(itercounterIter, .{ .doc = "Return iterator" }),
+    .__next__ = py.method(itercounterNext, .{ .doc = "Return next value" }),
 });
 
-fn itercounter_iter(self: py.Object) !py.Object {
+fn itercounterIter(self: py.Object) !py.Object {
     return self.incref();
 }
 
-fn itercounter_next(self: py.Object) !i64 {
+fn itercounterNext(self: py.Object) !i64 {
     const limit_obj = try self.getAttrOrNull("limit") orelse {
         return py.raise(.StopIteration, "iteration complete");
     };
@@ -1211,11 +1213,11 @@ fn itercounter_next(self: py.Object) !i64 {
 }
 
 // Contains methods
-const ContainsBox = py.class("ContainsBox", "Class for __contains__ testing.", .{
-    .__contains__ = py.method(contains_check, .{ .doc = "Check membership" }),
+const ContainsBox = py.Class("ContainsBox", "Class for __contains__ testing.", .{
+    .__contains__ = py.method(containsCheck, .{ .doc = "Check membership" }),
 });
 
-fn contains_check(self: py.Object, value: i64) !bool {
+fn containsCheck(self: py.Object, value: i64) !bool {
     const items_obj = try self.getAttrOrNull("items") orelse return false;
     defer items_obj.deinit();
 
@@ -1230,21 +1232,21 @@ fn contains_check(self: py.Object, value: i64) !bool {
 }
 
 // __init__ methods
-const InitBox = py.class("InitBox", "Class for __init__ slot testing.", .{
-    .__init__ = py.method(initbox_init, .{ .doc = "Initialize with a value" }),
+const InitBox = py.Class("InitBox", "Class for __init__ slot testing.", .{
+    .__init__ = py.method(initboxInit, .{ .doc = "Initialize with a value" }),
 });
 
-fn initbox_init(self: py.Object, value: i64) !void {
+fn initboxInit(self: py.Object, value: i64) !void {
     try self.setAttr("value", value);
 }
 
 // Attribute access methods
-const AttrAccessBox = py.class("AttrAccessBox", "Class for __getattribute__/__getattr__ testing.", .{
-    .__getattribute__ = py.method(attr_getattribute, .{ .doc = "Custom attribute access" }),
-    .__getattr__ = py.method(attr_getattr, .{ .doc = "Fallback attribute access" }),
+const AttrAccessBox = py.Class("AttrAccessBox", "Class for __getattribute__/__getattr__ testing.", .{
+    .__getattribute__ = py.method(attrGetattribute, .{ .doc = "Custom attribute access" }),
+    .__getattr__ = py.method(attrGetattr, .{ .doc = "Fallback attribute access" }),
 });
 
-fn attr_getattribute(self: py.Object, name: py.Object) !py.Object {
+fn attrGetattribute(self: py.Object, name: py.Object) !py.Object {
     const name_slice = try name.unicodeSlice();
     if (std.mem.eql(u8, name_slice, "shadowed")) {
         return .from("shadowed");
@@ -1253,55 +1255,55 @@ fn attr_getattribute(self: py.Object, name: py.Object) !py.Object {
     return self.genericGetAttr(name);
 }
 
-fn attr_getattr(_: py.Object, name: []const u8) !py.Object {
+fn attrGetattr(_: py.Object, name: []const u8) !py.Object {
     var buffer: [64]u8 = undefined;
-    const text = std.fmt.bufPrint(&buffer, "missing:{s}", .{name}) catch "missing";
+    const text = std.mem.print(&buffer, "missing:{s}", .{name}) catch "missing";
     return .from(text);
 }
 
-const AttrSetBox = py.class("AttrSetBox", "Class for __setattr__/__delattr__ testing.", .{
-    .__setattr__ = py.method(attr_setattr, .{ .doc = "Set attribute" }),
-    .__delattr__ = py.method(attr_delattr, .{ .doc = "Delete attribute" }),
+const AttrSetBox = py.Class("AttrSetBox", "Class for __setattr__/__delattr__ testing.", .{
+    .__setattr__ = py.method(attrSetattr, .{ .doc = "Set attribute" }),
+    .__delattr__ = py.method(attrDelattr, .{ .doc = "Delete attribute" }),
 });
 
-fn attr_setattr(self: py.Object, name: py.Object, value: py.Object) !void {
+fn attrSetattr(self: py.Object, name: py.Object, value: py.Object) !void {
     try self.genericSetAttr(name, value);
 }
 
-fn attr_delattr(self: py.Object, name: py.Object) !void {
+fn attrDelattr(self: py.Object, name: py.Object) !void {
     try self.genericDelAttr(name);
 }
 
 // Descriptor methods
-const DescriptorBox = py.class("DescriptorBox", "Class for __get__/__set__/__delete__ testing.", .{
-    .__get__ = py.method(descriptor_get, .{ .doc = "Descriptor get" }),
-    .__set__ = py.method(descriptor_set, .{ .doc = "Descriptor set" }),
-    .__delete__ = py.method(descriptor_delete, .{ .doc = "Descriptor delete" }),
+const DescriptorBox = py.Class("DescriptorBox", "Class for __get__/__set__/__delete__ testing.", .{
+    .__get__ = py.method(descriptorGet, .{ .doc = "Descriptor get" }),
+    .__set__ = py.method(descriptorSet, .{ .doc = "Descriptor set" }),
+    .__delete__ = py.method(descriptorDelete, .{ .doc = "Descriptor delete" }),
 });
 
-fn descriptor_get(self: py.Object, obj: ?py.Object, owner: ?py.Object) !py.Object {
+fn descriptorGet(self: py.Object, obj: ?py.Object, owner: ?py.Object) !py.Object {
     _ = owner;
     if (obj == null) return self.incref();
     if (try self.getAttrOrNull("_value")) |value_obj| return value_obj;
     return .from("unset");
 }
 
-fn descriptor_set(self: py.Object, _: py.Object, value: py.Object) !void {
+fn descriptorSet(self: py.Object, _: py.Object, value: py.Object) !void {
     try self.setAttr("_value", value);
 }
 
-fn descriptor_delete(self: py.Object, _: py.Object) !void {
+fn descriptorDelete(self: py.Object, _: py.Object) !void {
     const name_obj: py.Object = try .from("_value");
     defer name_obj.deinit();
     try self.genericDelAttr(name_obj);
 }
 
 // __new__ methods
-const NewBox = py.class("NewBox", "Class for __new__ slot testing.", .{
-    .__new__ = py.classmethod(newbox_new, .{ .doc = "Allocate and initialize instance", .args = &.{"value"} }),
+const NewBox = py.Class("NewBox", "Class for __new__ slot testing.", .{
+    .__new__ = py.classmethod(newboxNew, .{ .doc = "Allocate and initialize instance", .args = &.{"value"} }),
 });
 
-fn newbox_new(cls: py.Object, value: i64) !py.Object {
+fn newboxNew(cls: py.Object, value: i64) !py.Object {
     var instance = try cls.newInstance(null, null);
     errdefer instance.deinit();
     try instance.setAttr("value", value);
@@ -1309,10 +1311,10 @@ fn newbox_new(cls: py.Object, value: i64) !py.Object {
 }
 
 // __del__ methods
-const DelBox = py.class("DelBox", "Class for __del__ slot testing.", .{
-    .__del__ = py.method(delbox_del, .{ .doc = "Track finalizer calls" }),
+const DelBox = py.Class("DelBox", "Class for __del__ slot testing.", .{
+    .__del__ = py.method(delboxDel, .{ .doc = "Track finalizer calls" }),
 });
 
-fn delbox_del(_: py.Object) void {
+fn delboxDel(_: py.Object) void {
     del_count += 1;
 }

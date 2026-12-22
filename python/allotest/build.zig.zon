@@ -6,7 +6,7 @@
             .path = "../../",
         },
     },
-    .minimum_zig_version = "0.15.2",
+    .minimum_zig_version = "0.17.0",
     .fingerprint = 0xa81ad7708f6c205a,
     .paths = .{ "build.zig", "build.zig.zon", "src" },
 }

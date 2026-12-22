@@ -6,18 +6,18 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
+const py = @import("alloconda");
+const Object = py.Object;
 const fastproto = @import("fastproto");
 const wire = fastproto.wire;
 const Writer = fastproto.Writer;
-const py = @import("alloconda");
-const Object = py.Object;
 
-const FieldInfo = @import("FieldInfo.zig");
-const PyWriter = @import("Writer.zig").Writer;
 const wrap = @import("errors.zig").wrap;
+const FieldInfo = @import("FieldInfo.zig");
 const writeScalarValue = @import("scalar.zig").writeScalarValue;
+const PyWriter = @import("Writer.zig").Writer;
 
-const EncodeError = py.PyError || wire.Error;
+pub const EncodeError = py.PyError || wire.Error;
 
 pub fn encode(obj: Object) EncodeError!py.Bytes {
     var arena = py.arenaAllocator();

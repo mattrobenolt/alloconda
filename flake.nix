@@ -3,59 +3,51 @@
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
-    flake-utils.url = "github:numtide/flake-utils";
-    zig = {
-      url = "github:mitchellh/zig-overlay";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-    mattware = {
-      url = "github:mattrobenolt/nixpkgs";
+    flake-parts.follows = "baskingspot/flake-parts";
+    baskingspot = {
+      url = "github:baskingspot/nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
 
   outputs =
-    {
-      nixpkgs,
-      flake-utils,
-      zig,
-      mattware,
-      ...
-    }:
-    flake-utils.lib.eachDefaultSystem (
-      system:
-      let
-        pkgs = import nixpkgs {
-          inherit system;
-          overlays = [
-            zig.overlays.default
-            mattware.overlays.default
-          ];
+    inputs@{ flake-parts, ... }:
+    flake-parts.lib.mkFlake { inherit inputs; } {
+      # imports and inputsFrom below mirror each other. The Zig toolchain is
+      # read from build.zig.zon: minimum_zig_version selects the release line.
+      imports = with inputs.baskingspot.flakeModules; [
+        base
+        (zig.fromBuildZon ./build.zig.zon)
+      ];
+
+      perSystem =
+        { pkgs, config, ... }:
+        let
+          wrangler = pkgs.writeShellScriptBin "wrangler" ''
+            exec ${pkgs.bun}/bin/bunx --bun wrangler@4.58.0 "$@"
+          '';
+        in
+        {
+          devShells.default = pkgs.mkShell {
+            LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc ];
+            inputsFrom = [
+              config.devShells.base
+              config.devShells.zig
+            ];
+
+            packages = with pkgs; [
+              bun
+              mdbook
+              pkg-config
+              python315
+              uv
+              wrangler
+            ];
+
+            env = {
+              UV_PYTHON = "${pkgs.python315}/bin/python3";
+            };
+          };
         };
-        wrangler = pkgs.writeShellScriptBin "wrangler" ''
-          exec ${pkgs.bun}/bin/bunx --bun wrangler@4.58.0 "$@"
-        '';
-      in
-      {
-        devShells.default = pkgs.mkShell {
-          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc ];
-          packages = with pkgs; [
-            just
-            zigpkgs."0.15.2"
-            zls_0_15
-            zlint
-            fd
-            pkg-config
-            python314
-            uv
-            uvShellHook
-            mdbook
-            gh
-            bun
-            wrangler
-            zigdoc
-          ];
-        };
-      }
-    );
+    };
 }

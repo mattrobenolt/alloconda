@@ -1,4 +1,5 @@
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
@@ -81,7 +82,7 @@ def develop(
     use_pypi_zig: bool,
 ) -> None:
     """Build and install the project in editable mode."""
-    project_root = project_dir or find_project_dir(Path.cwd()) or Path.cwd()
+    project_root = (project_dir or find_project_dir(Path.cwd()) or Path.cwd()).resolve()
     config = read_tool_alloconda(project_root, package_dir)
 
     module_name = module_name or config_value(config, "module-name")
@@ -119,7 +120,8 @@ def develop(
 
     if use_uv or (not has_pip and has_uv):
         installer = "uv pip"
-        cmd = ["uv", "pip", "install", "-e", str(project_root)]
+        python = _resolve_uv_python(project_root)
+        cmd = ["uv", "pip", "install", "--python", python, "-e", str(project_root)]
     elif has_pip:
         installer = "pip"
         cmd = [sys.executable, "-m", "pip", "install", "-e", str(project_root)]
@@ -153,6 +155,28 @@ def develop(
     out.verbose_cmd(cmd)
     subprocess.run(cmd, check=True, cwd=project_root)
     out.success("Editable install complete")
+
+
+def _venv_python(venv_dir: Path) -> Path:
+    if sys.platform == "win32":
+        return venv_dir / "Scripts" / "python.exe"
+    return venv_dir / "bin" / "python"
+
+
+def _resolve_uv_python(project_root: Path) -> str:
+    active = os.environ.get("VIRTUAL_ENV")
+    if active:
+        candidate = _venv_python(Path(active))
+        if candidate.is_file():
+            return str(candidate)
+
+    project_venv = project_root / ".venv"
+    candidate = _venv_python(project_venv)
+    if candidate.is_file():
+        return str(candidate)
+
+    subprocess.run(["uv", "venv", str(project_venv)], check=True, cwd=project_root)
+    return str(candidate)
 
 
 def _add_config_setting(cmd: list[str], key: str, value: object) -> None:

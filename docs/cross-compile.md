@@ -16,7 +16,7 @@ build hosts.
 For cross builds, fetch headers for the target Python version and platform:
 
 ```bash
-uvx alloconda python fetch --version 3.14 --manylinux 2_28 --arch x86_64
+uvx alloconda python fetch --version 3.15 --manylinux 2_28 --arch x86_64
 ```
 
 The headers are cached locally and reused across builds. The cache root follows
@@ -47,10 +47,10 @@ Examples for other targets:
 
 ```bash
 # macOS arm64
-uvx alloconda wheel --python-version 3.14 --platform-tag macosx_14_0_arm64 --arch arm64
+uvx alloconda wheel --python-version 3.15 --platform-tag macosx_14_0_arm64 --arch arm64
 
 # Windows x86_64
-uvx alloconda wheel --python-version 3.14 --platform-tag win_amd64 --arch x86_64
+uvx alloconda wheel --python-version 3.15 --platform-tag win_amd64 --arch x86_64
 ```
 
 When `--python-version` is set, alloconda fetches headers automatically and uses
@@ -63,7 +63,7 @@ By default, `wheel-all` targets macOS (arm64 + x86_64) and manylinux 2_28
 (x86_64 + aarch64). You can extend this matrix or override it entirely.
 
 ```bash
-uvx alloconda wheel-all --python-version 3.14 --include-musllinux --include-windows
+uvx alloconda wheel-all --python-version 3.15 --include-musllinux --include-windows
 ```
 
 Use `--dry-run` to inspect the matrix before building. Use `--no-fetch` when you

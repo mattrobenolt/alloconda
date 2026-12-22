@@ -86,7 +86,7 @@ class TestObjAttributes:
         obj = Obj()
         result = allotest.obj_setattr(obj, "value", 42)
         assert result is True
-        assert obj.value == 42  # type: ignore[attr-defined]
+        assert obj.value == 42  # ty: ignore[missing-attribute]
 
     def test_setattr_overwrite(self) -> None:
         class Obj:
@@ -104,9 +104,9 @@ class TestObjAttributes:
         allotest.obj_setattr(obj, "a", 1)
         allotest.obj_setattr(obj, "b", "two")
         allotest.obj_setattr(obj, "c", [3])
-        assert obj.a == 1  # type: ignore[attr-defined]
-        assert obj.b == "two"  # type: ignore[attr-defined]
-        assert obj.c == [3]  # type: ignore[attr-defined]
+        assert obj.a == 1  # ty: ignore[missing-attribute]
+        assert obj.b == "two"  # ty: ignore[missing-attribute]
+        assert obj.c == [3]  # ty: ignore[missing-attribute]
 
 
 class TestObjMethods:

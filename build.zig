@@ -1,4 +1,12 @@
 const std = @import("std");
+const Optimize = std.lang.Optimize;
+
+const Translator = @import("translate_c").Translator;
+
+/// The alloconda package's own builder. Saved during `build` so helpers called
+/// from a consumer's build script can resolve alloconda's transitive
+/// dependencies.
+var package_builder: ?*std.Build = null;
 
 var module_name_options: ?*std.Build.Step.Options = null;
 var module_name_value: ?[]const u8 = null;
@@ -32,7 +40,41 @@ fn setModuleNameOption(options: *std.Build.Step.Options, name: []const u8) void 
     options.addOption([]const u8, "module_name", name);
 }
 
+const python_header = "#define PY_SSIZE_T_CLEAN\n#include <Python.h>\n";
+
+/// Translate the Python headers for `target` into a Zig module named
+/// `python_c`. The translate-c tool itself always builds for the host.
+fn createPythonModule(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: Optimize,
+    include_path: std.Build.LazyPath,
+) *std.Build.Module {
+    const builder = package_builder orelse @panic(
+        "alloconda: addPythonLibrary requires the alloconda dependency to be resolved first",
+    );
+    const translate_c = builder.dependency("translate_c", .{});
+    const header = b.addWriteFiles().add("python.h", python_header);
+    const translator: Translator = .init(translate_c, .{
+        .name = "python_c",
+        .c_source_file = header,
+        .target = target,
+        .optimize = optimize,
+    });
+    translator.addSystemIncludePath(include_path);
+    return translator.mod;
+}
+
+fn pythonModule(b: *std.Build, mod: *std.Build.Module, python: Options) void {
+    const target = mod.resolved_target orelse b.graph.host;
+    const optimize = mod.optimize orelse .debug;
+    if (mod.import_table.get("python_c") == null) {
+        mod.addImport("python_c", createPythonModule(b, target, optimize, python.include_path));
+    }
+}
+
 pub fn build(b: *std.Build) void {
+    package_builder = b;
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
@@ -40,9 +82,17 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
-        .strip = optimize != .Debug,
+        .strip = optimize != .debug,
         .link_libc = true,
     });
+    _ = ensureAllocondaOptions(b, mod);
+
+    // A consumer build wires the Python headers in `addPythonLibrary`. The
+    // root build needs them for the module tests and docs.
+    if (b.dep_prefix.len == 0) {
+        const python = pythonOptions(b, .{});
+        pythonModule(b, mod, python);
+    }
 
     const mod_tests = b.addTest(.{ .root_module = mod });
     const run_mod_tests = b.addRunArtifact(mod_tests);
@@ -80,9 +130,9 @@ pub fn addPythonLibrary(b: *std.Build, options: LibraryOptions) *std.Build.Step.
     user_module.link_libc = true;
     user_module.addSystemIncludePath(python.include_path);
 
-    // Also add include path to the alloconda module if it's imported
     if (user_module.import_table.get("alloconda")) |alloc_mod| {
         alloc_mod.addSystemIncludePath(python.include_path);
+        pythonModule(b, alloc_mod, python);
         const alloc_options = ensureAllocondaOptions(b, alloc_mod);
         setModuleNameOption(alloc_options, options.name);
     }
@@ -114,14 +164,12 @@ pub fn addPythonLibrary(b: *std.Build, options: LibraryOptions) *std.Build.Step.
 pub fn pythonOptions(b: *std.Build, options: struct {
     include_path: ?[]const u8 = null,
 }) Options {
-    // If include_path is provided directly, use it
     if (options.include_path) |path| {
         return .{
             .include_path = .{ .cwd_relative = path },
         };
     }
 
-    // Check for build option (only declare once per build graph)
     const include = b.option(
         []const u8,
         "python-include",
@@ -134,31 +182,31 @@ pub fn pythonOptions(b: *std.Build, options: struct {
         };
     }
 
-    if (std.process.getEnvVarOwned(b.allocator, "ALLOCONDA_PYTHON_INCLUDE")) |path| {
+    if (b.graph.environ_map.get("ALLOCONDA_PYTHON_INCLUDE")) |path| {
         if (path.len != 0) {
+            // The resolve depends on the configure-time environment.
+            b.graph.poisonCache();
             return .{
                 .include_path = .{ .cwd_relative = path },
             };
         }
-    } else |err| switch (err) {
-        error.EnvironmentVariableNotFound => {},
-        else => @panic("Failed to read ALLOCONDA_PYTHON_INCLUDE"),
     }
 
-    const result = std.process.Child.run(.{
-        .allocator = b.allocator,
+    const result = std.process.run(b.allocator, b.graph.io, .{
         .argv = &.{ "python3-config", "--includes" },
     }) catch @panic("Failed to run python3-config. Install Python dev headers or use -Dpython-include=<path>");
 
-    if (result.term != .Exited or result.term.Exited != 0) {
+    if (!result.term.success()) {
         @panic("python3-config failed. Use -Dpython-include=<path>");
     }
 
     const output = std.mem.trimEnd(u8, result.stdout, " \n");
     if (std.mem.startsWith(u8, output, "-I")) {
         const rest = output[2..];
-        const end = std.mem.indexOf(u8, rest, " ") orelse rest.len;
+        const end = std.mem.findScalar(u8, rest, ' ') orelse rest.len;
         const path = rest[0..end];
+        // The resolve depends on the configure-time host environment.
+        b.graph.poisonCache();
         return .{
             .include_path = .{ .cwd_relative = path },
         };

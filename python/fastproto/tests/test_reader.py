@@ -380,7 +380,7 @@ class TestReaderLengthDelimited:
 
     def test_string_unicode(self):
         writer, stream = make_writer()
-        write_len_field(writer, 1, "hello 世界 🌍".encode("utf-8"))
+        write_len_field(writer, 1, "hello 世界 🌍".encode())
         data = finish(writer, stream)
 
         field = next(make_reader(data))
@@ -740,7 +740,9 @@ class TestReaderMultipleFields:
 
         assert results["int"] == 42
         assert results["str"] == "hello"
-        assert abs(results["double"] - 3.14) < 1e-10
+        double = results["double"]
+        assert isinstance(double, float)
+        assert abs(double - 3.14) < 1e-10
         assert results["bytes"] == b"\x00\x01"
         assert results["bool"] is True
         assert results["fixed32"] == 0xDEADBEEF

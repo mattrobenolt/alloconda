@@ -35,9 +35,10 @@ to see which implementation is active.
 import dataclasses
 import os
 import sys
+from collections.abc import Callable
 from enum import IntEnum
 from importlib.metadata import PackageNotFoundError, version
-from typing import Any, Callable, TypeVar
+from typing import Any, TypeVar
 
 if sys.version_info >= (3, 12):
     from collections.abc import Buffer
@@ -47,7 +48,7 @@ else:
 T = TypeVar("T")
 
 
-def _not_available(*args: object, **kwargs: object) -> None:  # noqa: ARG001
+def _not_available(*args: object, **kwargs: object) -> None:
     raise RuntimeError("encode/decode requires the native extension")
 
 
@@ -88,10 +89,10 @@ if _force_pure and _force_pure not in {"0", "false", "False"}:
     from fastproto._pure import Reader, Writer
 
     __speedups__ = False
-    encode = _not_available  # type: ignore[assignment]
-    decode = _not_available  # type: ignore[assignment]
-    encode_into = _not_available  # type: ignore[assignment]
-    decode_from = _not_available  # type: ignore[assignment]
+    encode = _not_available  # ty: ignore[invalid-assignment]
+    decode = _not_available  # ty: ignore[invalid-assignment]
+    encode_into = _not_available
+    decode_from = _not_available  # ty: ignore[invalid-assignment]
 else:
     try:
         from fastproto._native import (
@@ -108,10 +109,10 @@ else:
         from fastproto._pure import Reader, Writer
 
         __speedups__ = False
-        encode = _not_available  # type: ignore[assignment]
-        decode = _not_available  # type: ignore[assignment]
-        encode_into = _not_available  # type: ignore[assignment]
-        decode_from = _not_available  # type: ignore[assignment]
+        encode = _not_available  # ty: ignore[invalid-assignment]
+        decode = _not_available  # ty: ignore[invalid-assignment]
+        encode_into = _not_available
+        decode_from = _not_available  # ty: ignore[invalid-assignment]
 
 try:
     __version__ = version("fastproto")
@@ -123,8 +124,8 @@ def field(
     number: int,
     *,
     proto_type: str | None = None,
-    default: T = ...,  # type: ignore[assignment]
-    default_factory: Callable[[], T] = ...,  # type: ignore[assignment]
+    default: T = ...,  # ty: ignore[invalid-parameter-default]
+    default_factory: Callable[[], T] = ...,  # ty: ignore[invalid-parameter-default]
     **kwargs: Any,
 ) -> T:
     """Create a dataclass field with protobuf metadata.
@@ -151,12 +152,12 @@ def field(
 
 __all__ = (
     "Reader",
-    "Writer",
-    "WireType",
     "Scalar",
-    "field",
-    "encode",
+    "WireType",
+    "Writer",
     "decode",
-    "encode_into",
     "decode_from",
+    "encode",
+    "encode_into",
+    "field",
 )

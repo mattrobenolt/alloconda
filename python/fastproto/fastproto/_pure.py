@@ -13,13 +13,13 @@ from collections.abc import Iterator
 from typing import BinaryIO, SupportsFloat, SupportsIndex, SupportsInt, cast
 
 try:
-    from collections.abc import Buffer  # type: ignore[unresolved-import]
+    from collections.abc import Buffer  # ty: ignore[missing-module-member]
 except ImportError:
     Buffer = builtins.bytes | builtins.bytearray | memoryview
 
 from fastproto import Scalar, WireType
 
-__all__ = ["Reader", "Writer", "Field"]
+__all__ = ["Field", "Reader", "Writer"]
 
 _IntLike = SupportsInt | SupportsIndex | int | bool
 _FloatLike = SupportsFloat | SupportsIndex | float
@@ -199,7 +199,7 @@ def _to_float(value: object) -> float:
 class Reader:
     """Streaming protobuf reader."""
 
-    __slots__ = ("_stream", "_remaining")
+    __slots__ = ("_remaining", "_stream")
 
     def __init__(self, stream: BinaryIO) -> None:
         self._stream = stream
@@ -303,7 +303,7 @@ class Reader:
 class Field:
     """Represents a single field from a protobuf message."""
 
-    __slots__ = ("number", "wire_type", "_value", "_length", "_reader")
+    __slots__ = ("_length", "_reader", "_value", "number", "wire_type")
 
     def __init__(
         self,

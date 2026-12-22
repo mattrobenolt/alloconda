@@ -1,21 +1,21 @@
 //! Protobuf decoding: deserialize wire format bytes into Python dataclass instances.
 
 const std = @import("std");
-const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const Allocator = std.mem.Allocator;
 
-const fastproto = @import("fastproto");
-const wire = fastproto.wire;
-const Reader = fastproto.Reader;
-const Field = fastproto.Field;
 const py = @import("alloconda");
 const Object = py.Object;
+const fastproto = @import("fastproto");
+const Field = fastproto.Field;
+const Reader = fastproto.Reader;
+const wire = fastproto.wire;
 
+const wrap = @import("errors.zig").wrap;
 const FieldInfo = @import("FieldInfo.zig");
 const PyReader = @import("Reader.zig").Reader;
-const wrap = @import("errors.zig").wrap;
 
-const DecodeError = error{ OutOfMemory, PythonError };
+pub const DecodeError = error{ OutOfMemory, PythonError };
 
 const FieldMap = struct {
     inner: std.AutoHashMapUnmanaged(u32, FieldInfo) = .empty,
