@@ -89,6 +89,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Fixed class and custom exception `__module__` metadata to use the runtime
+  importable module name instead of the compile-time extension name, and
+  accepted already-qualified `py.exception` names, so instances can be pickled
+  and unpickled
+  ([#50](https://github.com/mattrobenolt/alloconda/issues/50)).
 - Fixed the Cloudflare Pages docs deployment configuration so `/` and
   `/zig-docs/` serve `index.html` instead of returning 404.
 - Updated end-to-end workflows for verbose flag placement, Python include

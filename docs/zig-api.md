@@ -358,11 +358,12 @@ fn parse() py.PyError!void {
 ```
 
 Registration creates the exception type under the fully qualified name
-`<module>.<Name>` with the docstring and exposes it on the module. Use
-`ParseError.new(.{msg})` to construct an instance, `ParseError.raiseObject(obj)`
-to raise an instance with attributes, and `ParseError.typeObject()` for an
-owned reference to the registered type. Calling these before registration
-raises a safe `RuntimeError`.
+`<module>.<Name>` using the runtime importable module name, with the docstring,
+and exposes it on the module. A `name` that already contains a dot is used as
+the fully qualified name. Use `ParseError.new(.{msg})` to construct an instance,
+`ParseError.raiseObject(obj)` to raise an instance with attributes, and
+`ParseError.typeObject()` for an owned reference to the registered type. Calling
+these before registration raises a safe `RuntimeError`.
 
 ## Releasing the GIL and checking signals
 

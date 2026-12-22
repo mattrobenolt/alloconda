@@ -148,6 +148,13 @@ pub const PyModule = struct {
         return objectOrError(c.PyModule_Create(def));
     }
 
+    /// Borrowed module name from the `__name__` attribute.
+    pub inline fn getName(obj: *c.PyObject) ![]const u8 {
+        const name = c.PyModule_GetName(obj);
+        if (name == null) return error.PythonError;
+        return mem.span(name);
+    }
+
     /// Steals a reference to `value` on success.
     pub inline fn addObject(obj: *c.PyObject, name: [:0]const u8, value: *c.PyObject) !void {
         return voidOrError(c.PyModule_AddObject(obj, @ptrCast(name.ptr), value));

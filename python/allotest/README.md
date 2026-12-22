@@ -64,7 +64,7 @@ across Python versions and platforms.
   `StopAsyncIteration`, `StopIteration`
 - Error mapping via `raiseError`
 - Custom exception definitions with `py.exception`, `Module.withExceptions`,
-  `raise`, `new`, `raiseObject`, and `typeObject`
+  `raise`, `new`, `raiseObject`, `typeObject`, and qualified exception names
 
 ### GIL and Signals
 - `Gil.release()` guard with safe `restore()` / `deinit()`
@@ -81,6 +81,7 @@ across Python versions and platforms.
   `async for`, `aiter()`, and `anext()`
 - Payload lifecycle (`init`/`deinit`) and GC (`traverse`/`clear`) hooks
 - GC and reference counting
+- Runtime `__module__` metadata and pickle round-trips for classes and exceptions
 
 ### Python Interop
 - `importModule`

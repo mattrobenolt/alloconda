@@ -9,6 +9,11 @@ const std = @import("std");
 const py = @import("alloconda");
 
 const my_error = py.exception("MyError", "Custom test exception.", .Exception);
+const qualified_error = py.exception(
+    "allotest._allotest.QualifiedError",
+    "Custom test exception declared with a fully qualified name.",
+    .Exception,
+);
 const unregistered_error = py.exception("UnregisteredError", "Exception that is never registered.", .Exception);
 
 // ============================================================================
@@ -223,6 +228,7 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .NewPayloadBox = NewPayloadBox,
 }).withExceptions(.{
     .MyError = my_error,
+    .QualifiedError = qualified_error,
 });
 
 const module_version: []const u8 = "0.1.0";

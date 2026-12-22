@@ -1,6 +1,7 @@
 """Tests for class definitions, self parameter, and multiple classes."""
 
 import gc
+import pickle
 import weakref
 
 import pytest
@@ -241,6 +242,29 @@ class TestClassDocstrings:
     def test_counter_has_docstring(self) -> None:
         assert allotest.Counter.__doc__ is not None
         assert "counter" in allotest.Counter.__doc__.lower()
+
+
+class TestClassModuleAndPickle:
+    """Test runtime __module__ metadata and pickle round-trips."""
+
+    def test_classes_use_importable_module(self) -> None:
+        assert allotest.Adder.__module__ == "allotest._allotest"
+        assert allotest.BaseAdder.__module__ == "allotest._allotest"
+        assert allotest.Counter.__module__ == "allotest._allotest"
+        assert allotest.Adder.__name__ == "Adder"
+        assert allotest.Adder.__qualname__ == "Adder"
+
+    def test_class_instance_pickle_roundtrip(self) -> None:
+        adder = allotest.Adder()
+        restored = pickle.loads(pickle.dumps(adder))
+        assert type(restored) is allotest.Adder
+        assert restored.add(2, 3) == 5
+
+    def test_baseclass_instance_pickle_roundtrip(self) -> None:
+        inst = allotest.BaseAdder()
+        restored = pickle.loads(pickle.dumps(inst))
+        assert type(restored) is allotest.BaseAdder
+        assert restored.add(2, 3) == 5
 
 
 class TestSelfParameter:

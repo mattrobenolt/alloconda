@@ -150,6 +150,8 @@ class MyError(Exception):
     code: int
     detail: str
 
+class QualifiedError(Exception): ...
+
 class BaseAdder:
     def __init__(self) -> None: ...
     def add(self, a: int, b: int) -> int: ...
@@ -372,6 +374,7 @@ __all__ = [
     "NumberBox",
     "PayloadBox",
     "PropertyBox",
+    "QualifiedError",
     "SubscriptBox",
     "add",
     "add3",

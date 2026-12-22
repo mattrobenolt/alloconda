@@ -152,7 +152,7 @@ pub const Module = struct {
 
     /// Attach custom exceptions to be registered when the module is created.
     pub fn withExceptions(comptime self: Module, comptime exceptions: anytype) Module {
-        const defs = comptime buildExceptionDefs(self.name, exceptions);
+        const defs = comptime buildExceptionDefs(exceptions);
         var next = self;
         next.exceptions = &defs;
         return next;
@@ -168,6 +168,7 @@ pub const Module = struct {
 
         const module_obj = try PyModule.create(def);
         errdefer PyObject.decRef(module_obj);
+        const runtime_name = moduleRuntimeName(module_obj, self.name);
 
         if (self.attrs) |attr_list| {
             for (attr_list) |attr| {
@@ -179,18 +180,26 @@ pub const Module = struct {
 
         if (self.exceptions) |exception_list| {
             for (exception_list) |exception_def| {
-                try exception_def.addToModule(module_obj);
+                try exception_def.addToModule(module_obj, runtime_name);
             }
         }
 
         if (self.types) |type_list| {
             for (type_list) |class_def| {
-                try class_def.addToModule(module_obj, self.name);
+                try class_def.addToModule(module_obj, runtime_name);
             }
         }
         return module_obj;
     }
 };
+
+/// Runtime module name as imported, with the build-time name as fallback.
+fn moduleRuntimeName(module_obj: *c.PyObject, fallback: []const u8) []const u8 {
+    return PyModule.getName(module_obj) catch {
+        PyErr.clear();
+        return fallback;
+    };
+}
 
 fn moduleName() []const u8 {
     if (!@hasDecl(build_options, "module_name")) {
@@ -265,16 +274,24 @@ fn attrCount(comptime attrs: anytype) usize {
 
 const PyException = struct {
     def: ExceptionDef,
-    full_name: [:0]const u8,
+    qualified_name: ?[:0]const u8,
     attr_name: [:0]const u8,
 
-    fn addToModule(self: PyException, module_obj: *c.PyObject) PyError!void {
-        try self.def.addToModule(module_obj, self.full_name, self.attr_name);
+    fn addToModule(self: PyException, module_obj: *c.PyObject, module_name: []const u8) PyError!void {
+        if (self.qualified_name) |full_name| {
+            return self.def.addToModule(module_obj, full_name, self.attr_name);
+        }
+        const full_name = try ffi.allocator.printSentinel(
+            "{s}.{s}",
+            .{ module_name, self.def.name[0..self.def.name.len] },
+            0,
+        );
+        defer ffi.allocator.free(full_name);
+        return self.def.addToModule(module_obj, full_name, self.attr_name);
     }
 };
 
 fn buildExceptionDefs(
-    comptime module_name: []const u8,
     comptime exceptions: anytype,
 ) [exceptionCount(exceptions)]PyException {
     const info = @typeInfo(@TypeOf(exceptions));
@@ -287,7 +304,7 @@ fn buildExceptionDefs(
 
     inline for (field_names, 0..) |field_name, i| {
         const def = resolveException(field_name, @field(exceptions, field_name));
-        defs[i] = qualifyException(module_name, def);
+        defs[i] = qualifyException(def);
     }
     return defs;
 }
@@ -310,22 +327,15 @@ fn exceptionCount(comptime exceptions: anytype) usize {
     return info.@"struct".field_names.len;
 }
 
-fn qualifyException(comptime module_name: []const u8, comptime def: ExceptionDef) PyException {
+fn qualifyException(comptime def: ExceptionDef) PyException {
     const raw_name = def.name[0..def.name.len];
-    const full_name = if (mem.findScalarLast(u8, raw_name, '.')) |idx| blk: {
-        const prefix = raw_name[0..idx];
-        if (!mem.eql(u8, prefix, module_name)) {
-            @compileError(fmt.comptimePrint(
-                "exception name '{s}' must match module '{s}'",
-                .{ raw_name, module_name },
-            ));
-        }
-        break :blk def.name;
-    } else fmt.comptimePrint("{s}.{s}", .{ module_name, raw_name });
+    // Pre-qualified names are used as-is; unqualified names are prefixed with
+    // the runtime module name when the module is created.
+    const qualified_name: ?[:0]const u8 = if (mem.findScalarLast(u8, raw_name, '.')) |_| def.name else null;
 
     return .{
         .def = def,
-        .full_name = full_name,
+        .qualified_name = qualified_name,
         .attr_name = shortTypeName(def.name),
     };
 }

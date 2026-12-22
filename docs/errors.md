@@ -125,9 +125,10 @@ fn finishAwait(value: i64) !void {
 
 Define a custom exception with `py.exception(name, doc, base)` and register it
 on the module with `Module.withExceptions`. Registration creates the Python
-exception class with the fully qualified name `<module>.<Name>`, attaches the
-docstring, exposes it as a module attribute, and stores its type pointer in the
-definition.
+exception class with the fully qualified name `<module>.<Name>` using the
+runtime importable module name, attaches the docstring, exposes it as a module
+attribute, and stores its type pointer in the definition. A `name` that already
+contains a dot is treated as the fully qualified name and used as-is.
 
 ```zig
 const MyError = py.exception("MyError", "Raised when processing fails.", .Exception);
