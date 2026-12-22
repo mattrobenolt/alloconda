@@ -12,6 +12,7 @@
 - [CLI guide](python-cli.md)
 - [Packaging](build-backend.md)
 - [Cross-compiling wheels](cross-compile.md)
+- [Publishing wheels](publish.md)
 - [Patterns & tips](cookbook.md)
 - [FAQ](faq.md)
 - [Contributing](contributing.md)

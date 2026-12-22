@@ -73,6 +73,10 @@ publish:
     twine check --strict dist/*
     twine upload --repository alloconda dist/*
 
+release-check:
+    uv build --package alloconda --clear
+    uv run --all-packages --all-groups --all-extras twine check --strict dist/*
+
 clean:
     fd -HI .wheeltest -t d -x rm -r
     fd -HI zig-out -t d -x rm -r

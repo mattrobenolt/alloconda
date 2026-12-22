@@ -174,6 +174,16 @@ requires = ["alloconda"]
 build-backend = "alloconda.build_backend"
 ```
 
+## Publishing
+
+Alloconda does not include a publish command. Build wheels with `alloconda
+wheel` or `alloconda wheel-all`, verify them with `twine check --strict dist/*`,
+then upload with `twine` or CI using PyPI trusted publishing. The repository's
+release workflow publishes the `alloconda` package itself from version tags;
+extensions built with alloconda use their own `twine` upload or CI. See the
+[publishing guide](https://alloconda.withmatt.com/publish.html) for
+authentication and GitHub Actions examples.
+
 ## Configuration
 
 Alloconda reads optional defaults from `pyproject.toml`:
