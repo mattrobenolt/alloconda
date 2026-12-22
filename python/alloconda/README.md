@@ -174,6 +174,16 @@ requires = ["alloconda"]
 build-backend = "alloconda.build_backend"
 ```
 
+The backend supports PEP 639 license metadata. A string `[project] license`
+(for example `license = "BSD-3-Clause AND Apache-2.0"`) writes
+`License-Expression` with `Metadata-Version: 2.4`. The `[project] license-files`
+key accepts glob patterns relative to the project root (`*`, `?`, `**`,
+`[...]`). Matched files are listed as `License-File`, copied to
+`.dist-info/licenses/` in wheels, editable wheels, and prepared metadata, and
+included in sdists even when exclude patterns match them. Legacy license tables
+(`{ text = ... }` / `{ file = ... }`) still write `License` with
+`Metadata-Version: 2.1` unless `license-files` is declared.
+
 ## Publishing
 
 Alloconda does not include a publish command. Build wheels with `alloconda

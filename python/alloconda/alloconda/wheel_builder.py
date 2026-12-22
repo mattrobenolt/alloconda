@@ -18,6 +18,7 @@ from .cli_helpers import (
     read_project_metadata,
     resolve_extension_suffix,
     resolve_library_path,
+    resolve_license_file,
     resolve_package_dir,
     resolve_pbs_target,
     resolve_platform_tag,
@@ -232,6 +233,7 @@ def assemble_wheel(
 
         (dist_info / "METADATA").write_text(format_metadata(metadata))
         (dist_info / "WHEEL").write_text(format_wheel(opts))
+        copy_license_files(metadata, dist_info)
 
         write_record(staging, dist_info)
 
@@ -268,16 +270,47 @@ def copy_package_tree(
         shutil.copy2(path, dest_path)
 
 
+def copy_license_files(metadata: ProjectMetadata, dist_info: Path) -> None:
+    """Copy matched project license files into ``<dist-info>/licenses/``."""
+    if not metadata.license_files:
+        return
+    if metadata.project_root is None:
+        raise ValueError(
+            "Cannot copy license files: project root is not available in metadata"
+        )
+    licenses_dir = dist_info / "licenses"
+    for rel_path in metadata.license_files:
+        source = resolve_license_file(metadata.project_root, rel_path)
+        destination = licenses_dir / rel_path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.copy2(source, destination)
+        except OSError as exc:
+            raise ValueError(
+                f"Could not copy license file {rel_path!r} from {source}: {exc}"
+            ) from exc
+
+
 def format_metadata(metadata: ProjectMetadata) -> str:
+    metadata_version = (
+        "2.4"
+        if metadata.license_expression or metadata.license_files is not None
+        else "2.1"
+    )
     lines = [
-        "Metadata-Version: 2.1",
+        f"Metadata-Version: {metadata_version}",
         f"Name: {metadata.name}",
         f"Version: {metadata.version}",
     ]
     if metadata.summary:
         lines.append(f"Summary: {metadata.summary}")
-    if metadata.license:
+    if metadata.license_expression:
+        lines.append(f"License-Expression: {metadata.license_expression}")
+    elif metadata.license:
         lines.append(f"License: {metadata.license}")
+    if metadata.license_files:
+        for rel_path in metadata.license_files:
+            lines.append(f"License-File: {rel_path}")
     for classifier in metadata.classifiers:
         lines.append(f"Classifier: {classifier}")
     if metadata.requires_python:

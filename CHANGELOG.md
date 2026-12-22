@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- PEP 639 license metadata in the build backend: a string `[project] license`
+  value emits `License-Expression` with `Metadata-Version: 2.4`, and
+  `[project] license-files` glob patterns emit `License-File` fields. Matched
+  files are copied to `.dist-info/licenses/` in wheels, editable wheels, and
+  prepared metadata, and are included in sdists even when exclude settings skip
+  them. Legacy license tables still emit `License` with `Metadata-Version: 2.1`
+  unless `license-files` is declared.
 - Ownership transfer helpers `intoObject()` on `py.Object`, `py.Bytes`,
   `py.List`, `py.Dict`, and `py.Tuple`: an owned reference moves without an
   incref and a borrowed wrapper is incref'd, returning an owned `py.Object` and

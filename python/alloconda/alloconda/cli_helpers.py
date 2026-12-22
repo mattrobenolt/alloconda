@@ -10,7 +10,7 @@ import sys
 import sysconfig
 import tomllib
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 import click
@@ -84,6 +84,9 @@ class ProjectMetadata:
     classifiers: list[str]
     requires_python: str | None
     dependencies: list[str]
+    license_expression: str | None = None
+    license_files: list[str] | None = None
+    project_root: Path | None = None
 
 
 def read_tool_alloconda(
@@ -464,6 +467,320 @@ def find_project_dir(start: Path) -> Path | None:
     return None
 
 
+_LICENSE_GLOB_LITERAL_CHARS = frozenset("_-.")
+
+
+def _is_within_root(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def resolve_license_file(project_root: Path, rel_path: str) -> Path:
+    """Resolve a license file relative to the project root.
+
+    Raises a clear ``ValueError`` when the file is missing, resolves outside the
+    project root, or is not a regular file.
+    """
+    root = project_root.resolve()
+    candidate = root / rel_path
+    try:
+        resolved = candidate.resolve(strict=True)
+    except FileNotFoundError as exc:
+        raise ValueError(
+            f"License file {rel_path!r} matched by project.license-files is "
+            f"missing: {candidate}"
+        ) from exc
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(
+            f"Could not resolve license file {rel_path!r} matched by "
+            f"project.license-files: {candidate}: {exc}"
+        ) from exc
+    if not _is_within_root(resolved, root):
+        raise ValueError(
+            f"License file {rel_path!r} resolves outside the project root: {resolved}"
+        )
+    if not resolved.is_file():
+        raise ValueError(
+            f"License file {rel_path!r} matched by project.license-files is not "
+            f"a regular file: {candidate}"
+        )
+    return resolved
+
+
+def _find_license_glob_class_end(component: str, start: int, pattern: str) -> int:
+    index = start + 1
+    if index < len(component) and component[index] == "!":
+        index += 1
+    content_start = index
+    while index < len(component) and component[index] != "]":
+        char = component[index]
+        if char == "[":
+            raise ValueError(
+                f"Invalid project.license-files pattern {pattern!r}: "
+                "nested '[' in character class"
+            )
+        if not (char.isalnum() or char in _LICENSE_GLOB_LITERAL_CHARS):
+            raise ValueError(
+                f"Invalid project.license-files pattern {pattern!r}: "
+                f"unsupported character {char!r} in character class"
+            )
+        index += 1
+    if index >= len(component):
+        raise ValueError(
+            f"Invalid project.license-files pattern {pattern!r}: unclosed '['"
+        )
+    if index == content_start:
+        raise ValueError(
+            f"Invalid project.license-files pattern {pattern!r}: empty character class"
+        )
+    return index
+
+
+def _validate_license_glob_component(component: str, pattern: str) -> None:
+    index = 0
+    while index < len(component):
+        char = component[index]
+        if char == "[":
+            index = _find_license_glob_class_end(component, index, pattern) + 1
+            continue
+        if char in "*?":
+            index += 1
+            continue
+        if char == "]":
+            raise ValueError(
+                f"Invalid project.license-files pattern {pattern!r}: unmatched ']'"
+            )
+        if char.isalnum() or char in _LICENSE_GLOB_LITERAL_CHARS:
+            index += 1
+            continue
+        raise ValueError(
+            f"Invalid project.license-files pattern {pattern!r}: "
+            f"unsupported character {char!r}"
+        )
+
+
+def _parse_license_glob(pattern: str) -> list[str]:
+    if not pattern:
+        raise ValueError(
+            "Invalid project.license-files pattern '': pattern must not be empty"
+        )
+    if "\\" in pattern:
+        raise ValueError(
+            f"Invalid project.license-files pattern {pattern!r}: "
+            "use forward slashes ('/') as path separators, not backslashes"
+        )
+    if (
+        pattern.startswith("/")
+        or PurePosixPath(pattern).is_absolute()
+        or PureWindowsPath(pattern).is_absolute()
+    ):
+        raise ValueError(
+            f"Invalid project.license-files pattern {pattern!r}: "
+            "patterns must be relative to the project root"
+        )
+    components: list[str] = []
+    for part in pattern.split("/"):
+        if not part:
+            raise ValueError(
+                f"Invalid project.license-files pattern {pattern!r}: "
+                "empty path segments are not allowed"
+            )
+        if part == "..":
+            raise ValueError(
+                f"Invalid project.license-files pattern {pattern!r}: "
+                "'..' path segments are not allowed"
+            )
+        if part == ".":
+            continue
+        _validate_license_glob_component(part, pattern)
+        if part == "**" and components and components[-1] == "**":
+            continue
+        components.append(part)
+    if not components:
+        raise ValueError(
+            f"Invalid project.license-files pattern {pattern!r}: "
+            "pattern must name at least one path component"
+        )
+    return components
+
+
+def _scandir_entries(path: Path) -> list[os.DirEntry[str]]:
+    try:
+        with os.scandir(path) as entries:
+            return list(entries)
+    except OSError:
+        return []
+
+
+def _safe_resolve(path: Path) -> Path | None:
+    try:
+        return path.resolve(strict=True)
+    except OSError, RuntimeError:
+        return None
+
+
+def _match_license_pattern(
+    root: Path, components: list[str]
+) -> tuple[set[str], set[str]]:
+    root_resolved = root.resolve()
+    matches: set[str] = set()
+    escaped: set[str] = set()
+
+    def record_file(path: Path, rel: str) -> None:
+        resolved = _safe_resolve(path)
+        if resolved is None:
+            return
+        if not _is_within_root(resolved, root_resolved):
+            escaped.add(rel)
+            return
+        if resolved.is_file():
+            matches.add(rel)
+
+    def collect_files(
+        dir_path: Path, prefix: tuple[str, ...], active: frozenset[Path]
+    ) -> None:
+        for entry in _scandir_entries(dir_path):
+            rel_parts = (*prefix, entry.name)
+            rel = "/".join(rel_parts)
+            child = Path(entry.path)
+            if entry.is_file(follow_symlinks=False):
+                record_file(child, rel)
+            elif entry.is_symlink():
+                resolved = _safe_resolve(child)
+                if resolved is None:
+                    continue
+                if not _is_within_root(resolved, root_resolved):
+                    escaped.add(rel)
+                    continue
+                if resolved.is_file():
+                    matches.add(rel)
+                elif resolved.is_dir():
+                    if resolved in active:
+                        continue
+                    collect_files(child, rel_parts, active | {resolved})
+            elif entry.is_dir(follow_symlinks=False):
+                resolved = child.resolve()
+                if resolved in active:
+                    continue
+                collect_files(child, rel_parts, active | {resolved})
+
+    def walk(
+        dir_path: Path,
+        prefix: tuple[str, ...],
+        index: int,
+        active: frozenset[Path],
+    ) -> None:
+        if index >= len(components):
+            return
+        component = components[index]
+        is_last = index == len(components) - 1
+        if component == "**":
+            if is_last:
+                collect_files(dir_path, prefix, active)
+                return
+            walk(dir_path, prefix, index + 1, active)
+            for entry in _scandir_entries(dir_path):
+                child = Path(entry.path)
+                rel_parts = (*prefix, entry.name)
+                if entry.is_dir(follow_symlinks=False):
+                    resolved = child.resolve()
+                    if resolved in active:
+                        continue
+                    walk(child, rel_parts, index, active | {resolved})
+                elif entry.is_symlink():
+                    resolved = _safe_resolve(child)
+                    if resolved is None or not resolved.is_dir():
+                        continue
+                    if not _is_within_root(resolved, root_resolved):
+                        escaped.add("/".join(rel_parts))
+                        continue
+                    if resolved in active:
+                        continue
+                    walk(child, rel_parts, index, active | {resolved})
+            return
+
+        for entry in _scandir_entries(dir_path):
+            if not fnmatch.fnmatchcase(entry.name, component):
+                continue
+            child = Path(entry.path)
+            rel_parts = (*prefix, entry.name)
+            if is_last:
+                record_file(child, "/".join(rel_parts))
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                resolved = child.resolve()
+                if resolved in active:
+                    continue
+                walk(child, rel_parts, index + 1, active | {resolved})
+            elif entry.is_symlink():
+                resolved = _safe_resolve(child)
+                if resolved is None or not resolved.is_dir():
+                    continue
+                if not _is_within_root(resolved, root_resolved):
+                    escaped.add("/".join(rel_parts))
+                    continue
+                if resolved in active:
+                    continue
+                walk(child, rel_parts, index + 1, active | {resolved})
+
+    walk(root, (), 0, frozenset({root_resolved}))
+    return matches, escaped
+
+
+def _read_license_files(
+    project: dict[str, Any], project_root: Path
+) -> list[str] | None:
+    if "license-files" not in project:
+        return None
+    raw = project["license-files"]
+    if not isinstance(raw, list):
+        raise ValueError(  # noqa: TRY004 - backend callers expect ValueError
+            "project.license-files must be an array of strings"
+        )
+    matched: set[str] = set()
+    for index, pattern in enumerate(raw):
+        if not isinstance(pattern, str):
+            raise ValueError(  # noqa: TRY004 - backend callers expect ValueError
+                f"project.license-files entry {index} must be a string, "
+                f"got {type(pattern).__name__}"
+            )
+        components = _parse_license_glob(pattern)
+        pattern_matches, escaped = _match_license_pattern(project_root, components)
+        if not pattern_matches:
+            if escaped:
+                escaped_paths = ", ".join(sorted(escaped))
+                raise ValueError(
+                    f"project.license-files pattern {pattern!r} matches only "
+                    "paths outside the project root via symbolic links: "
+                    f"{escaped_paths}"
+                )
+            raise ValueError(
+                f"project.license-files pattern {pattern!r} did not match any "
+                f"regular files in {project_root}"
+            )
+        matched.update(pattern_matches)
+
+    matched_sorted = sorted(matched)
+    for rel_path in matched_sorted:
+        source = resolve_license_file(project_root, rel_path)
+        try:
+            source.read_bytes().decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(
+                f"License file {rel_path!r} matched by project.license-files is "
+                f"not valid UTF-8: {exc}"
+            ) from exc
+        except OSError as exc:
+            raise ValueError(
+                f"Could not read license file {rel_path!r} matched by "
+                f"project.license-files: {exc}"
+            ) from exc
+    return matched_sorted
+
+
 def read_project_metadata(
     project_dir: Path | None, package_dir: Path | None
 ) -> ProjectMetadata:
@@ -480,7 +797,8 @@ def read_project_metadata(
             dependencies=[],
         )
 
-    data = tomllib.loads((root / "pyproject.toml").read_text())
+    project_root = Path(root).resolve()
+    data = tomllib.loads((project_root / "pyproject.toml").read_text())
     project = data.get("project", {})
     name = project.get("name") or (
         package_dir.name if package_dir else "alloconda-extension"
@@ -489,8 +807,14 @@ def read_project_metadata(
     summary = project.get("description")
     license_value = project.get("license")
     license_text = None
+    license_expression = None
     if isinstance(license_value, str):
-        license_text = license_value
+        expression = license_value.strip()
+        if not expression:
+            raise ValueError(
+                "project.license must not be empty; provide a valid SPDX license expression"
+            )
+        license_expression = expression
     elif isinstance(license_value, dict):
         text = license_value.get("text")
         file = license_value.get("file")
@@ -498,6 +822,12 @@ def read_project_metadata(
             license_text = text
         elif isinstance(file, str):
             license_text = f"See {file}"
+    elif license_value is not None:
+        raise ValueError(
+            "project.license must be a string (SPDX expression) or a table with "
+            "'text' or 'file'"
+        )
+    license_files = _read_license_files(project, project_root)
     requires_python = project.get("requires-python")
     dependencies = list(project.get("dependencies", []))
     classifiers = project.get("classifiers", [])
@@ -512,6 +842,9 @@ def read_project_metadata(
         classifiers=classifiers,
         requires_python=requires_python,
         dependencies=dependencies,
+        license_expression=license_expression,
+        license_files=license_files,
+        project_root=project_root,
     )
 
 

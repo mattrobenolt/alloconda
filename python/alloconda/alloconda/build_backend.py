@@ -13,6 +13,7 @@ from .cli_helpers import (
     normalize_dist_name,
     read_project_metadata,
     read_tool_alloconda,
+    resolve_license_file,
     resolve_package_dir,
     resolve_python_version_value,
     should_include_path,
@@ -21,6 +22,7 @@ from .wheel_builder import (
     build_wheel as build_wheel_impl,
 )
 from .wheel_builder import (
+    copy_license_files,
     format_metadata,
     resolve_wheel_tags,
     write_record,
@@ -134,6 +136,7 @@ def prepare_metadata_for_build_wheel(
     out_dir = Path(metadata_directory) / dist_info
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "METADATA").write_text(format_metadata(metadata))
+    copy_license_files(metadata, out_dir)
     return dist_info
 
 
@@ -155,18 +158,29 @@ def build_sdist(
     root = project_dir
     include = config_list(settings, "include")
     exclude = config_list(settings, "exclude")
+    license_files = metadata.license_files or []
+    license_file_set = set(license_files)
+    added_license_files: set[str] = set()
 
     with tarfile.open(archive_path, "w:gz") as tf:
         for path in sorted(root.rglob("*")):
             rel_path = path.relative_to(root)
+            rel = rel_path.as_posix()
+            if rel in license_file_set:
+                _add_sdist_license(tf, root, rel, dist_name, metadata.version)
+                added_license_files.add(rel)
+                continue
             if _is_sdist_ignored(rel_path):
                 continue
             if path.is_symlink() or not path.is_file():
                 continue
-            rel = rel_path.as_posix()
             if not should_include_path(rel, include, exclude):
                 continue
             tf.add(path, arcname=f"{dist_name}-{metadata.version}/{rel}")
+        for rel in license_files:
+            if rel in added_license_files:
+                continue
+            _add_sdist_license(tf, root, rel, dist_name, metadata.version)
 
     return archive_path.name
 
@@ -218,6 +232,7 @@ def _write_editable_wheel(
         )
 
         (staging / f"{dist_name}.pth").write_text(str(pth_root.resolve()) + "\n")
+        copy_license_files(metadata, dist_info_dir)
 
         write_record(staging, dist_info_dir)
 
@@ -310,6 +325,17 @@ def _resolve_optimize(settings: dict[str, Any], release: bool) -> str | None:
             f"Use one of: {', '.join(sorted(OPTIMIZE_CHOICES))}"
         )
     return value
+
+
+def _add_sdist_license(
+    tf: tarfile.TarFile,
+    root: Path,
+    rel_path: str,
+    dist_name: str,
+    version: str,
+) -> None:
+    source = resolve_license_file(root, rel_path)
+    tf.add(source, arcname=f"{dist_name}-{version}/{rel_path}")
 
 
 def _is_sdist_ignored(path: Path) -> bool:
