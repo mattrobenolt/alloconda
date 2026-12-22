@@ -76,6 +76,8 @@ The repo includes example extension modules:
 ## Docs site
 
 Docs are built with mdBook. The output directory is configured as `book/`.
+Page navigation lives in `docs/SUMMARY.md`; add new chapters there so mdBook
+includes them.
 
 Zig API docs are generated via the build system and copied into `docs/zig-docs`.
 `just docs` runs both Zig docgen and mdBook. If Python headers are not detected
@@ -98,6 +100,20 @@ Cloudflare Pages project for External CI and set these GitHub secrets:
 - `CLOUDFLARE_API_TOKEN`
 - `CLOUDFLARE_ACCOUNT_ID`
 
+## Issues and pull requests
+
+Use the issue templates for bug reports and feature requests. Keep pull requests
+focused, describe the checks you ran, and list user-visible changes under
+`Unreleased` in
+[CHANGELOG.md](https://github.com/mattrobenolt/alloconda/blob/main/CHANGELOG.md).
+
+New or changed CLI flags should be documented in `docs/python-cli.md` and
+`python/alloconda/README.md`; new Zig APIs belong in the relevant guide under
+`docs/`.
+
 ## Roadmap
 
-The roadmap is tracked in [GitHub Issues](https://github.com/mattrobenolt/alloconda/issues).
+The roadmap is in [Roadmap](roadmap.md). Current capabilities, gaps, and the
+PyO3/maturin comparison are in [Why alloconda](why-alloconda.md). Day-to-day
+work is tracked in
+[GitHub Issues](https://github.com/mattrobenolt/alloconda/issues).

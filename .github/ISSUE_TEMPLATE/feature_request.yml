@@ -1,0 +1,44 @@
+name: Feature request
+description: Suggest an improvement or new capability
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the [roadmap](https://alloconda.withmatt.com/roadmap.html) and
+        existing issues first. Proposals that show the desired API are the most
+        useful.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - core (Zig API and CPython bindings)
+        - cli (build, develop, wheel, build backend)
+        - fastproto
+        - documentation
+        - other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what blocks you today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed API or behavior
+      description: Show the Zig function, Python API, or CLI flags you would like to use.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and context
+      description: Workarounds, related issues, or why the existing APIs are not enough.
+    validations:
+      required: false

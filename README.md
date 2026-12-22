@@ -4,16 +4,35 @@
 █▌▐▖▐▖▙▌▙▖▙▌▌▌▙▌█▌
 ```
 
-Alloconda is Zig-first Python extensions with cross-compiled wheels.
+# Alloconda
 
-**Supported versions:** Python 3.11 – 3.15, Zig 0.17 (or via `ziglang` PyPI package)
+Alloconda is a Zig-first toolkit for building Python extension modules and
+cross-compiled wheels. It has two parts:
 
-Project links:
-- Docs: <https://alloconda.withmatt.com>
-- Repo: <https://github.com/mattrobenolt/alloconda>
-- Zig API: <https://alloconda.withmatt.com/zig-docs/>
+- A Zig library, `@import("alloconda")`, that wraps the CPython C API: module
+  and class definitions, function and method bindings, type conversions, error
+  mapping, and wrappers for common Python objects.
+- An `alloconda` CLI and PEP 517 build backend that scaffold projects, build and
+  install extensions, fetch target Python headers, and package wheels.
 
-## Quickstart (uv)
+Zig fits this job for two concrete reasons. First, its comptime features take
+the place of a macro layer: bindings are ordinary Zig declarations
+(`py.module`, `py.function`, `py.Class`) with argument and return conversions
+resolved at compile time. Second, the Zig compiler cross-compiles C-compatible
+shared libraries for other targets out of the box. Alloconda uses that to
+translate `Python.h` for each target and pair it with python-build-standalone
+headers, so `alloconda wheel-all` can build macOS, manylinux, and musllinux
+wheels from one machine.
+
+- **Supported versions:** Python 3.11–3.15, Zig 0.17 (or the `ziglang` PyPI
+  package)
+- **Supported targets:** macOS, manylinux, and musllinux; Windows is not
+  supported
+
+## Quickstart
+
+Requires `uv`. Zig 0.17 is used from `PATH` when present; otherwise
+`alloconda init` wires in the `ziglang` PyPI package.
 
 ```bash
 mkdir hello_alloconda
@@ -24,18 +43,45 @@ uvx alloconda develop
 uv run python -c "import hello_alloconda; print(hello_alloconda.hello('alloconda'))"
 ```
 
-`alloconda init` scaffolds the Zig project, wires up the build backend, and
-creates a default Python package under `python/<project_name>/`.
+`alloconda init` creates `build.zig`, `build.zig.zon`, `src/root.zig`, and
+`python/<project_name>/`, and adds the build backend to `pyproject.toml`.
+`alloconda develop` builds the extension and installs the project in editable
+mode.
 
 ## Build wheels
 
 ```bash
-uvx alloconda wheel-all --python-version 3.14 --include-musllinux
+uvx alloconda wheel-all --python-version 3.15 --include-musllinux
 ```
 
-This builds a multi-platform wheel matrix in `dist/`, automatically fetching
-python-build-standalone headers as needed.
+This builds a multi-platform wheel matrix in `dist/`, fetching
+python-build-standalone headers on demand. Use `--dry-run` to inspect the
+matrix, `--target` to override targets, or `uvx alloconda wheel` for a single
+wheel. See
+[Cross-compiling wheels](https://alloconda.withmatt.com/cross-compile.html).
+
+## Examples
+
+- [`python/allotest`](python/allotest) — canonical test suite for the public Zig
+  API: functions, classes, slot methods, payload storage, error mapping, type
+  wrappers, and IO adapters across Python 3.11–3.15.
+- [`python/zigzon`](python/zigzon) — ZON (Zig Object Notation) codec implemented
+  in Zig, with type stubs and tests.
+- [`python/fastproto`](python/fastproto) — protobuf wire-format reader and
+  writer with a Zig-native implementation, pure-Python fallback, dataclass
+  encode/decode, and benchmarks.
 
 ## Documentation
 
-The full guide lives at <https://alloconda.withmatt.com>.
+- [Documentation](https://alloconda.withmatt.com) — tutorial, guides, and CLI
+  reference.
+- [Why alloconda](https://alloconda.withmatt.com/why-alloconda.html) — how it
+  compares to PyO3 and maturin, what Zig adds, and current gaps.
+- [Roadmap](https://alloconda.withmatt.com/roadmap.html) — direction and open
+  work grouped into milestones.
+- [Zig API reference](https://alloconda.withmatt.com/zig-docs/) — generated from
+  `src/root.zig`.
+- [Changelog](CHANGELOG.md) — notable changes.
+- [Contributing](CONTRIBUTING.md) — development setup, tests, and docs builds.
+- [GitHub repository](https://github.com/mattrobenolt/alloconda) and
+  [issue tracker](https://github.com/mattrobenolt/alloconda/issues).

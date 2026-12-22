@@ -1,6 +1,8 @@
 # Summary
 
 - [Introduction](README.md)
+- [Why alloconda](why-alloconda.md)
+- [Roadmap](roadmap.md)
 - [Tutorial: your first module](getting-started.md)
 - [Manual setup](manual-setup.md)
 - [Project layout](project-layout.md)

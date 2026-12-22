@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Documentation
+    url: https://alloconda.withmatt.com
+    about: Tutorial, guides, CLI reference, and the Zig API reference.
+  - name: Roadmap
+    url: https://alloconda.withmatt.com/roadmap.html
+    about: Direction and open work grouped into milestones.
+  - name: Contributing guide
+    url: https://github.com/mattrobenolt/alloconda/blob/main/docs/contributing.md
+    about: Development setup, tests, linting, and docs builds.

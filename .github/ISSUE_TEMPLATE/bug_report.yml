@@ -1,0 +1,55 @@
+name: Bug report
+description: Report a problem with alloconda, the CLI, or an example module
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. A minimal reproducer and exact versions make
+        the issue much easier to diagnose.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - core (Zig API and CPython bindings)
+        - cli (build, develop, wheel, build backend)
+        - fastproto
+        - documentation
+        - other
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the problem and include the error, traceback, or unexpected output.
+    validations:
+      required: true
+  - type: textarea
+    id: reproducer
+    attributes:
+      label: Reproducer
+      description: Minimal Zig/Python code or commands that trigger the issue.
+      placeholder: |
+        ```bash
+        ...
+        ```
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions and platform
+      description: alloconda version, Zig version, Python version, and OS or wheel target.
+      placeholder: "alloconda <version>, Zig 0.17.1, Python 3.15, macOS arm64"
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Output from `alloconda -v`, config snippets, or related issues.
+    validations:
+      required: false

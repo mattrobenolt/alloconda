@@ -8,7 +8,7 @@ Alloconda is Zig-first Python extensions with cross-compiled wheels.
 
 ## Supported Versions
 
-- **Python**: 3.10 – 3.15
+- **Python**: 3.11 – 3.15
 - **Zig**: 0.17
 
 ## Global Options
