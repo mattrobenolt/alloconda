@@ -35,7 +35,11 @@ Control color output with `NO_COLOR=1` or `FORCE_COLOR=1` environment variables.
 ### `alloconda build`
 
 Build the extension via `zig build`, detect the `PyInit_*` symbol, and copy the
-compiled library into the Python package directory.
+compiled library into the Python package directory. Symbol detection uses
+`lief` first and falls back to `nm` (then `readelf` on Linux) and finally the
+library filename (for example `lib_pgz.so` -> `_pgz`) when `lief` cannot load,
+such as in NixOS/`uv` isolated build environments missing `libstdc++`. Pass
+`--module` or set `[tool.alloconda] module-name` to skip detection entirely.
 
 ```bash
 uvx alloconda build

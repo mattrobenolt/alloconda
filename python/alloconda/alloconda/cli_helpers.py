@@ -392,41 +392,77 @@ def lib_suffix_for_target(
     return None
 
 
+_PYINIT_SYMBOL_RE = re.compile(r"_*PyInit_[A-Za-z0-9_]+")
+_LIBRARY_SUFFIXES = (".so", ".dylib")
+
+
+def _is_pyinit_symbol(name: str) -> bool:
+    return _PYINIT_SYMBOL_RE.fullmatch(name) is not None
+
+
+def infer_module_name_from_filename(lib_path: Path) -> str | None:
+    """Infer a module name from a Zig-produced shared-library filename.
+
+    Zig builds libraries as ``lib<name>.so`` or ``lib<name>.dylib``. Strip a
+    leading ``lib`` prefix and the shared-library suffix, for example
+    ``lib_pgz.so`` -> ``_pgz`` and ``libfastproto.so`` -> ``fastproto``.
+    Returns ``None`` when no name can be inferred.
+    """
+    name = lib_path.name
+    for suffix in _LIBRARY_SUFFIXES:
+        if name.endswith(suffix):
+            stem = name[: -len(suffix)]
+            break
+    else:
+        return None
+    stem = stem.removeprefix("lib")
+    if not stem:
+        return None
+    return stem
+
+
 def detect_module_name(lib_path: Path) -> str:
     out.verbose(f"Detecting module name from {lib_path.name}")
-    pyinit_symbol_re = re.compile(r"_*PyInit_[A-Za-z0-9_]+")
     symbol_names = load_symbol_names(lib_path)
     out.verbose(f"Loaded {len(symbol_names)} symbols from library")
     matches = sorted(
-        {name.lstrip("_") for name in symbol_names if pyinit_symbol_re.fullmatch(name)}
+        {name.lstrip("_") for name in symbol_names if _is_pyinit_symbol(name)}
     )
     out.verbose(f"Found {len(matches)} PyInit_* symbol(s)")
     for match in matches:
         out.verbose_detail("PyInit symbol", match)
-    if not matches:
-        raise click.ClickException(f"No PyInit_* symbols found in {lib_path}")
     if len(matches) > 1:
         names = ", ".join(matches)
         raise click.ClickException(
             f"Multiple PyInit_* symbols found in {lib_path}: {names}"
         )
-    module_name = matches[0].removeprefix("PyInit_")
-    out.verbose_detail("detected module name", module_name)
-    return module_name
+    if matches:
+        module_name = matches[0].removeprefix("PyInit_")
+        out.verbose_detail("detected module name", module_name)
+        return module_name
+
+    inferred = infer_module_name_from_filename(lib_path)
+    if inferred is not None:
+        out.verbose(
+            f"No PyInit_* symbols found; falling back to library filename "
+            f"{lib_path.name}"
+        )
+        out.verbose_detail("inferred module name", inferred)
+        return inferred
+
+    raise click.ClickException(f"No PyInit_* symbols found in {lib_path}")
 
 
-def load_symbol_names(lib_path: Path) -> list[str]:
+def _load_symbol_names_with_lief(lib_path: Path) -> list[str]:
     import lief
 
-    lief.logging.set_level(lief.logging.LEVEL.ERROR)
-    try:
-        binary = lief.parse(str(lib_path))
-    except Exception as exc:  # pragma: no cover - lief errors vary by platform
-        raise click.ClickException(
-            f"Could not parse library symbols in {lib_path}"
-        ) from exc
+    lief_logging = getattr(lief, "logging", None)
+    logging_level = getattr(lief_logging, "LEVEL", None)
+    if lief_logging is not None and logging_level is not None:
+        lief_logging.set_level(logging_level.ERROR)
+    binary = lief.parse(str(lib_path))
     if binary is None:
-        raise click.ClickException(f"Could not parse library symbols in {lib_path}")
+        raise RuntimeError(f"lief could not parse {lib_path}")
 
     names: list[str] = []
     for attr in ("exported_symbols", "dynamic_symbols", "symbols"):
@@ -440,6 +476,105 @@ def load_symbol_names(lib_path: Path) -> list[str]:
             if isinstance(name, bytes):
                 name = name.decode("utf-8", "replace")
             names.append(name)
+    return names
+
+
+def _clean_symbol_name(name: str) -> str:
+    # Strip ELF symbol-version suffixes such as ``PyInit__foo@@VERS``.
+    return name.split("@", 1)[0]
+
+
+def _parse_symbol_tool_output(output: str) -> list[str]:
+    """Parse ``nm`` or ``readelf --dyn-syms --wide`` output for symbol names."""
+    names: list[str] = []
+    for line in output.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("Symbol table", "Num:")):
+            continue
+        parts = stripped.split()
+        if len(parts) == 1:
+            name = _clean_symbol_name(parts[0])
+            if _is_pyinit_symbol(name):
+                names.append(name)
+            continue
+        if parts[0].endswith(":") and parts[0][:-1].isdigit():
+            # readelf symbol table rows need the Name column and Ndx.
+            if len(parts) < 8 or parts[6] == "UND":
+                continue
+        elif parts[-2] == "U":
+            # nm marks undefined symbols with type U.
+            continue
+        name = _clean_symbol_name(parts[-1])
+        if name and name not in {"Name", "Ndx"}:
+            names.append(name)
+    return names
+
+
+def _load_symbol_names_with_external_tools(lib_path: Path) -> list[str]:
+    system = platform.system()
+    tools: list[tuple[str, list[str]]] = []
+    if system == "Darwin":
+        if shutil.which("nm"):
+            tools.append(("nm", ["nm", "-gU", str(lib_path)]))
+    elif system == "Linux":
+        if shutil.which("nm"):
+            tools.append(("nm", ["nm", "-D", "--defined-only", str(lib_path)]))
+        if shutil.which("readelf"):
+            tools.append(
+                ("readelf", ["readelf", "--dyn-syms", "--wide", str(lib_path)])
+            )
+    else:
+        return []
+
+    first_names: list[str] = []
+    for tool, cmd in tools:
+        out.verbose_cmd(cmd)
+        try:
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            out.verbose(f"Could not run {tool}: {exc}")
+            continue
+        if result.returncode != 0:
+            out.verbose(f"{tool} exited with status {result.returncode}")
+            continue
+        stdout = result.stdout
+        if isinstance(stdout, bytes):
+            stdout = stdout.decode("utf-8", "replace")
+        names = _parse_symbol_tool_output(stdout or "")
+        if not names:
+            out.verbose(f"{tool} returned no symbols")
+            continue
+        if any(_is_pyinit_symbol(name) for name in names):
+            out.verbose(f"Loaded {len(names)} symbols from {tool}")
+            return names
+        out.verbose(f"{tool} returned no PyInit_* symbols")
+        if not first_names:
+            first_names = names
+    return first_names
+
+
+def load_symbol_names(lib_path: Path) -> list[str]:
+    try:
+        return _load_symbol_names_with_lief(lib_path)
+    except Exception as exc:  # noqa: BLE001 - lief errors vary by platform
+        out.verbose(
+            f"Could not load symbols with lief ({exc}); "
+            "falling back to external symbol tools"
+        )
+
+    names = _load_symbol_names_with_external_tools(lib_path)
+    if names:
+        out.verbose(f"Loaded {len(names)} symbols from external tools")
+    else:
+        out.verbose(
+            "No symbols found from lief or external symbol tools; "
+            "falling back to library filename if possible"
+        )
     return names
 
 

@@ -13,6 +13,18 @@ requires = ["alloconda"]
 build-backend = "alloconda.build_backend"
 ```
 
+## Module name detection
+
+When `[tool.alloconda] module-name` is not set, alloconda detects the extension
+module from the library's exported `PyInit_*` symbol. `lief` is used first; if
+it cannot be imported or loaded (for example, in a NixOS `uv` isolated build
+environment where `libstdc++.so.6` is unavailable), alloconda falls back to
+`nm -D --defined-only` on Linux (`nm -gU` on macOS), then to `readelf
+--dyn-syms --wide` on Linux, and finally to the library filename (for example
+`lib_pgz.so` -> `_pgz`, `libfastproto.so` -> `fastproto`). Setting `module-name`
+in `[tool.alloconda]` (or passing `--module` to the CLI) skips detection entirely
+and avoids relying on any fallback.
+
 ## Building wheels
 
 You can either use the alloconda CLI via `uvx`:

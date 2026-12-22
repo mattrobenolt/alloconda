@@ -1,6 +1,11 @@
 """Tests for cli_helpers module."""
 
+import builtins
 import subprocess
+import sys
+import types
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 
 import click
 import pytest
@@ -11,7 +16,10 @@ from alloconda.cli_helpers import (
     LEGACY_ALIASES,
     OPTIMIZE_CHOICES,
     default_platform_tag,
+    detect_module_name,
+    infer_module_name_from_filename,
     lib_suffix_for_target,
+    load_symbol_names,
     normalize_optimize_mode,
     resolve_arch,
     resolve_optimize_mode,
@@ -402,3 +410,318 @@ class TestDefaultPlatformTag:
         # If we're on Linux, it should be manylinux
         if "linux" in tag.lower():
             assert tag.startswith("manylinux_2_28_")
+
+
+class _FakeLief(types.ModuleType):
+    logging: object
+    parse: object
+
+
+def _install_fake_lief(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    symbols: list[str] | None = None,
+    parse_error: Exception | None = None,
+    parse_returns_none: bool = False,
+) -> None:
+    fake = _FakeLief("lief")
+    fake.logging = types.SimpleNamespace(
+        LEVEL=types.SimpleNamespace(ERROR=1),
+        set_level=lambda _level: None,
+    )
+
+    if parse_error is not None:
+
+        def fake_parse(_path: str) -> None:
+            raise parse_error
+
+    elif parse_returns_none:
+
+        def fake_parse(_path: str) -> None:
+            return None
+
+    else:
+        binary = types.SimpleNamespace(
+            exported_symbols=[
+                types.SimpleNamespace(name=name) for name in symbols or []
+            ],
+            dynamic_symbols=[],
+            symbols=[],
+        )
+
+        def fake_parse(_path: str) -> object:
+            return binary
+
+    fake.parse = fake_parse
+    monkeypatch.setitem(sys.modules, "lief", fake)
+
+
+def _install_tool_mocks(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    system: str = "Linux",
+    available: tuple[str, ...] = (),
+    outputs: dict[str, tuple[int, str]] | None = None,
+    calls: list[list[str]] | None = None,
+) -> None:
+    monkeypatch.setattr("alloconda.cli_helpers.platform.system", lambda: system)
+    monkeypatch.setattr(
+        "alloconda.cli_helpers.shutil.which",
+        lambda name: f"/usr/bin/{name}" if name in available else None,
+    )
+    tool_outputs = outputs or {}
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if calls is not None:
+            calls.append(cmd)
+        tool = cmd[0]
+        returncode, stdout = tool_outputs.get(tool, (0, ""))
+        return subprocess.CompletedProcess(cmd, returncode, stdout=stdout, stderr="")
+
+    monkeypatch.setattr("alloconda.cli_helpers.subprocess.run", fake_run)
+
+
+def _block_lief_import(monkeypatch: pytest.MonkeyPatch, exc: Exception) -> None:
+    real_import = builtins.__import__
+
+    def fake_import(
+        name: str,
+        globals_: Mapping[str, object] | None = None,
+        locals_: Mapping[str, object] | None = None,
+        fromlist: Sequence[str] | None = (),
+        level: int = 0,
+    ) -> types.ModuleType:
+        if name == "lief":
+            raise exc
+        return real_import(name, globals_, locals_, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+
+
+class TestModuleNameDetection:
+    """Tests for module-name detection and its fallbacks."""
+
+    def test_lief_success_returns_unique_pyinit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_fake_lief(monkeypatch, symbols=["PyInit__pgz", "helper"])
+        calls: list[list[str]] = []
+        _install_tool_mocks(monkeypatch, calls=calls)
+
+        assert detect_module_name(Path("lib_pgz.so")) == "_pgz"
+        assert calls == []
+
+    def test_lief_multiple_symbols_still_raise(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_fake_lief(monkeypatch, symbols=["PyInit__pgz", "PyInit_other"])
+
+        with pytest.raises(click.ClickException) as exc_info:
+            detect_module_name(Path("lib_pgz.so"))
+
+        message = str(exc_info.value)
+        assert "Multiple PyInit_* symbols found" in message
+        assert "PyInit__pgz" in message
+        assert "PyInit_other" in message
+
+    def test_lief_without_pyinit_falls_back_to_filename(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_fake_lief(monkeypatch, symbols=["helper"])
+        calls: list[list[str]] = []
+        _install_tool_mocks(monkeypatch, calls=calls)
+
+        assert detect_module_name(Path("lib_allotest.so")) == "_allotest"
+        assert calls == []
+
+    def test_lief_parse_error_falls_back_to_readelf(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_fake_lief(monkeypatch, parse_error=RuntimeError("bad library"))
+        calls: list[list[str]] = []
+        _install_tool_mocks(
+            monkeypatch,
+            available=("nm", "readelf"),
+            outputs={
+                "nm": (1, ""),
+                "readelf": (
+                    0,
+                    (
+                        "Symbol table '.dynsym' contains 3 entries:\n"
+                        "   Num:    Value          Size Type    Bind   Vis      Ndx Name\n"
+                        "     1: 0000000000001100    32 FUNC    GLOBAL DEFAULT   12 PyInit__pgz\n"
+                        "     2: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND PyInit_ignored\n"
+                        "     3: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND\n"
+                    ),
+                ),
+            },
+            calls=calls,
+        )
+
+        assert detect_module_name(Path("lib_pgz.so")) == "_pgz"
+        assert [cmd[0] for cmd in calls] == ["nm", "readelf"]
+
+    def test_lief_parse_returns_none_falls_back_to_filename(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_fake_lief(monkeypatch, parse_returns_none=True)
+        calls: list[list[str]] = []
+        _install_tool_mocks(monkeypatch, calls=calls)
+
+        assert detect_module_name(Path("libfastproto.so")) == "fastproto"
+        assert calls == []
+
+    def test_lief_import_error_falls_back_to_nm(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setitem(sys.modules, "lief", None)
+        calls: list[list[str]] = []
+        _install_tool_mocks(
+            monkeypatch,
+            available=("nm", "readelf"),
+            outputs={
+                "nm": (
+                    0,
+                    (
+                        "0000000000001180 T PyInit__pgz\n"
+                        "0000000000001220 T helper_symbol\n"
+                    ),
+                ),
+            },
+            calls=calls,
+        )
+
+        assert detect_module_name(Path("lib_pgz.so")) == "_pgz"
+        assert calls == [["nm", "-D", "--defined-only", "lib_pgz.so"]]
+
+    def test_lief_oserror_falls_back_to_nm(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _block_lief_import(
+            monkeypatch,
+            OSError("libstdc++.so.6: cannot open shared object file"),
+        )
+        calls: list[list[str]] = []
+        _install_tool_mocks(
+            monkeypatch,
+            available=("nm",),
+            outputs={
+                "nm": (
+                    0,
+                    (
+                        "                 U PyInit_ignored\n"
+                        "0000000000001180 T PyInit__pgz\n"
+                    ),
+                ),
+            },
+            calls=calls,
+        )
+
+        assert detect_module_name(Path("lib_pgz.so")) == "_pgz"
+        assert calls == [["nm", "-D", "--defined-only", "lib_pgz.so"]]
+
+    def test_macos_uses_nm_gU(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setitem(sys.modules, "lief", None)
+        calls: list[list[str]] = []
+        _install_tool_mocks(
+            monkeypatch,
+            system="Darwin",
+            available=("nm",),
+            outputs={"nm": (0, "0000000000000f80 T _PyInit__pgz\n")},
+            calls=calls,
+        )
+
+        assert detect_module_name(Path("lib_pgz.dylib")) == "_pgz"
+        assert calls == [["nm", "-gU", "lib_pgz.dylib"]]
+
+    def test_tools_unavailable_falls_back_to_filename(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setitem(sys.modules, "lief", None)
+        calls: list[list[str]] = []
+        _install_tool_mocks(monkeypatch, calls=calls)
+
+        assert detect_module_name(Path("zig-out/lib/lib_pgz.so")) == "_pgz"
+        assert calls == []
+
+    def test_tools_without_pyinit_falls_back_to_filename(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setitem(sys.modules, "lief", None)
+        calls: list[list[str]] = []
+        _install_tool_mocks(
+            monkeypatch,
+            available=("nm", "readelf"),
+            outputs={
+                "nm": (0, "0000000000001180 T helper_symbol\n"),
+                "readelf": (
+                    0,
+                    "     1: 0000000000001180     8 FUNC GLOBAL DEFAULT 12 helper_symbol\n",
+                ),
+            },
+            calls=calls,
+        )
+
+        assert detect_module_name(Path("libfastproto.so")) == "fastproto"
+        assert [cmd[0] for cmd in calls] == ["nm", "readelf"]
+
+    def test_external_tool_multiple_symbols_raises(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setitem(sys.modules, "lief", None)
+        _install_tool_mocks(
+            monkeypatch,
+            available=("nm",),
+            outputs={
+                "nm": (
+                    0,
+                    (
+                        "0000000000001180 T PyInit__pgz\n"
+                        "0000000000001220 T PyInit_other\n"
+                    ),
+                ),
+            },
+        )
+
+        with pytest.raises(click.ClickException) as exc_info:
+            detect_module_name(Path("lib_pgz.so"))
+
+        assert "Multiple PyInit_* symbols found" in str(exc_info.value)
+
+    def test_no_symbols_and_uninferable_filename_raises(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("alloconda.cli_helpers.load_symbol_names", lambda _path: [])
+
+        with pytest.raises(click.ClickException) as exc_info:
+            detect_module_name(Path("extension.bin"))
+
+        assert str(exc_info.value) == "No PyInit_* symbols found in extension.bin"
+
+    def test_load_symbol_names_returns_empty_when_all_sources_fail(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setitem(sys.modules, "lief", None)
+        _install_tool_mocks(monkeypatch)
+
+        assert load_symbol_names(Path("lib_pgz.so")) == []
+
+
+class TestFilenameModuleInference:
+    """Tests for filename-based module-name inference."""
+
+    @pytest.mark.parametrize(
+        ("filename", "expected"),
+        [
+            ("lib_pgz.so", "_pgz"),
+            ("lib_allotest.so", "_allotest"),
+            ("libfastproto.so", "fastproto"),
+            ("lib_pgz.dylib", "_pgz"),
+            ("lib.so", None),
+            ("extension.bin", None),
+        ],
+    )
+    def test_infer_module_name_from_filename(
+        self, filename: str, expected: str | None
+    ) -> None:
+        assert infer_module_name_from_filename(Path(filename)) == expected

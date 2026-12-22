@@ -185,6 +185,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Made module-name detection resilient when `lief` cannot be imported or loaded
+  (for example, a missing `libstdc++.so.6` in NixOS `uv` isolated build
+  environments): fall back to `nm` (`readelf` as a secondary on Linux), then to
+  the Zig library filename (`lib_pgz.so` -> `_pgz`), before raising. Documented
+  the fallback order and that `[tool.alloconda] module-name` / `--module`
+  bypasses detection.
 - `run_zig_build` now reports a failed `zig build` with a concise `zig build
   failed (exit code N)` CLI error instead of letting a `CalledProcessError`
   traceback escape; compiler output still streams to stderr.
