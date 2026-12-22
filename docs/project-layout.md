@@ -31,3 +31,48 @@ becomes the installed package name.
 
 If you prefer a different Zig source layout, update `build.zig` to point at
 your new `root.zig` path.
+
+## Monorepos and optional bindings
+
+If the repository has a root `build.zig` for native targets that do not use
+alloconda, keep the root `build.zig.zon` free of alloconda. Marking the
+dependency `.lazy = true` does not isolate the parent repository's build cache:
+
+```zig
+// Avoid in the root build.zig.zon:
+.alloconda = .{
+    .path = "../alloconda",
+    .lazy = true,
+},
+```
+
+`.lazy = true` only defers fetching and importing the dependency. Zig still
+tracks the local `.path` dependency in the root package graph and hashes its
+contents, so changes in the alloconda checkout can cause cache misses for
+unrelated root targets (such as a `make-test-cert` step) even when the root
+build never enters the Python bindings path.
+
+Put the Python bindings in their own Zig package with `build.zig` and
+`build.zig.zon` in the Python package directory, for example `bindings/python/`:
+
+```
+monorepo/
+├── build.zig                  # root native targets (no alloconda)
+├── build.zig.zon
+├── bindings/
+│   └── python/
+│       ├── build.zig          # imports alloconda
+│       ├── build.zig.zon      # .alloconda dependency lives here
+│       ├── pyproject.toml     # optional uv workspace member
+│       ├── src/
+│       │   └── root.zig
+│       └── mypackage/
+│           └── __init__.py
+└── ...
+```
+
+Run `alloconda build` / `alloconda develop` from the binding package directory,
+or build it as a uv workspace member (`uv sync`, `uv build --package ...`), so
+the parent repository's build cache only depends on its own `build.zig.zon` and
+sources. If the Python package directory is elsewhere, set
+`tool.alloconda.package-dir` in the binding package's `pyproject.toml` as usual.

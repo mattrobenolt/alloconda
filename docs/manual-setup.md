@@ -69,6 +69,36 @@ pub fn build(b: *std.Build) void {
 build runner to fetch it; the build then runs again with the imported build
 helper. The rest of the setup works the same inside the `if` block.
 
+### Monorepos and optional bindings
+
+If your repository already has a root `build.zig` for native targets that do
+not use alloconda, avoid adding alloconda to the root `build.zig.zon`, even
+with `.lazy = true`:
+
+```zig
+// Avoid in the root build.zig.zon:
+.alloconda = .{
+    .path = "../alloconda",
+    .lazy = true,
+},
+```
+
+`.lazy = true` only defers fetching and importing the dependency. Zig still
+records the local `.path` dependency in the root package graph and hashes its
+contents, so changes in the alloconda checkout can invalidate cached results
+for unrelated root targets (for example a `make-test-cert` step) even when the
+root build never enters the Python bindings path.
+
+Give the Python bindings their own Zig package with `build.zig` and
+`build.zig.zon` in the Python package directory, for example
+`bindings/python/build.zig` and `bindings/python/build.zig.zon`, and keep
+`.alloconda` only in that package's `build.zig.zon`. Put the binding's
+`pyproject.toml` and Python package in that directory (or make it a uv
+workspace member) so `alloconda build`, `alloconda develop`, and `uv build
+--package ...` run `zig build` in the binding package instead of the repository
+root. See
+[Project layout](project-layout.md#monorepos-and-optional-bindings).
+
 ## Step 3: Update build.zig
 
 Import alloconda's build helpers and create a Python library target.

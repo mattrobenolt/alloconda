@@ -138,12 +138,265 @@ fn counterAnext(self: py.Object) !py.Object {
 `__await__`, `__aiter__`, and `__anext__` must be instance `py.method` specs;
 invalid kinds or signatures fail at comptime. Alloconda does not ship an async
 runtime or event loop, and `am_send` / async generators are not implemented.
+For an event-loop recipe using asyncio's `add_reader`/`add_writer`,
+`call_later`, and `Future.set_exception`, see
+[Asyncio I/O integration](#asyncio-io-integration).
+
+## Asyncio I/O integration
+
+Alloconda provides protocol slots (`__await__`, `__aiter__`, `__anext__`) but no
+event loop. Asyncio integration is ordinary Python calls on the running loop:
+
+- `asyncio.get_running_loop()` returns the loop for the current thread.
+- `loop.create_future()` creates the Future returned to the awaiting coroutine.
+- `loop.add_reader(fd, callback)` / `loop.add_writer(fd, callback)` register
+  readiness callbacks; remove them with `remove_reader(fd)` /
+  `remove_writer(fd)` before closing the fd.
+- `loop.call_later(delay, callback)` returns a `TimerHandle` for timeouts; call
+  `cancel()` on it when the operation completes or is torn down.
+- `future.set_result(value)` resolves the Future; `future.set_exception(exc)`
+  fails it with an exception instance. Check `future.done()` / `cancelled()`
+  before resolving, or swallow `InvalidStateError` if the awaiter cancelled.
+
+A class can store the loop, pending Future, timer handle, and owned socket in
+its inline payload, start the registration in a synchronous method that returns
+the Future, and resolve the Future from `_on_io` / `_on_timer`:
+
+```zig
+const StreamState = struct {
+    loop: ?py.Object = null,
+    future: ?py.Object = null,
+    timer: ?py.Object = null,
+    socket: ?py.Object = null,
+    fd: i64 = -1,
+
+    pub fn deinit(self: *StreamState) void {
+        self.teardown();
+    }
+
+    pub fn traverse(self: *StreamState, visit: py.c.visitproc, arg: ?*anyopaque) c_int {
+        const rc = py.visitOptional(self.loop, visit, arg);
+        if (rc != 0) return rc;
+        const rc2 = py.visitOptional(self.future, visit, arg);
+        if (rc2 != 0) return rc2;
+        const rc3 = py.visitOptional(self.timer, visit, arg);
+        if (rc3 != 0) return rc3;
+        return py.visitOptional(self.socket, visit, arg);
+    }
+
+    pub fn clear(self: *StreamState) void {
+        py.clearOptional(&self.loop);
+        py.clearOptional(&self.future);
+        py.clearOptional(&self.timer);
+        py.clearOptional(&self.socket);
+    }
+
+    fn teardown(self: *StreamState) void {
+        // Unregister from the loop before closing the socket/fd. The loop may
+        // already be closed during interpreter shutdown.
+        if (self.loop) |*loop| {
+            if (self.fd >= 0) {
+                loop.callMethod("remove_reader", .{self.fd}) catch py.clearError();
+                loop.callMethod("remove_writer", .{self.fd}) catch py.clearError();
+            }
+        }
+        if (self.timer) |*timer| {
+            timer.callMethod("cancel", .{}) catch py.clearError();
+        }
+        if (self.socket) |*socket| {
+            socket.callMethod("close", .{}) catch py.clearError();
+        }
+        self.clear();
+        self.fd = -1;
+    }
+};
+
+const Stream = py.Class("Stream", "Async socket reader.", .{
+    .__init__ = py.method(streamInit, .{ .args = &.{"socket"} }),
+    .read = py.method(streamRead, .{ .args = &.{"timeout"} }),
+    .close = py.method(streamClose, .{}),
+    ._on_io = py.method(streamOnIo, .{}),
+    ._on_timer = py.method(streamOnTimer, .{}),
+}).withPayload(StreamState);
+
+fn streamInit(self: py.Object, socket: py.Object) py.PyError!void {
+    const state = try Stream.payloadFrom(self);
+    state.socket = socket.incref();
+    const fileno = try socket.callMethod("fileno", .{});
+    defer fileno.deinit();
+    state.fd = try fileno.as(i64);
+}
+
+fn streamRead(self: py.Object, timeout: f64) py.PyError!py.Object {
+    const state = try Stream.payloadFrom(self);
+    if (state.future != null) return py.raise(.RuntimeError, "read already pending");
+
+    const asyncio = try py.importModule("asyncio");
+    defer asyncio.deinit();
+    const loop = try asyncio.callMethod("get_running_loop", .{});
+    errdefer loop.deinit();
+    const future = try loop.callMethod("create_future", .{});
+    errdefer future.deinit();
+
+    const on_io = try self.getAttr("_on_io");
+    defer on_io.deinit();
+    const on_timer = try self.getAttr("_on_timer");
+    defer on_timer.deinit();
+
+    const timer = try loop.callMethod("call_later", .{ timeout, on_timer });
+    errdefer {
+        timer.callMethod("cancel", .{}) catch py.clearError();
+        timer.deinit();
+    }
+    try loop.callMethod("add_reader", .{ state.fd, on_io });
+    // Writes use loop.callMethod("add_writer", .{ state.fd, on_io })
+    // and remove_writer(state.fd) in teardown.
+
+    state.loop = loop;
+    state.future = future;
+    state.timer = timer;
+    return future.incref();
+}
+
+fn streamOnIo(self: py.Object) py.PyError!void {
+    const state = try Stream.payloadFrom(self);
+
+    // Take owned references out of the payload before resolving so a
+    // reentrant callback or cancellation sees empty slots.
+    const future = state.future orelse return;
+    state.future = null;
+    defer future.deinit();
+
+    const loop = state.loop orelse return;
+    state.loop = null;
+    defer loop.deinit();
+
+    var timer = state.timer;
+    state.timer = null;
+    defer if (timer) |*handle| handle.deinit();
+
+    const fd = state.fd;
+    state.fd = -1;
+    loop.callMethod("remove_reader", .{fd}) catch py.clearError();
+    if (timer) |*handle| handle.callMethod("cancel", .{}) catch py.clearError();
+
+    // Release the GIL only for native work that touches no Python objects.
+    var release = py.Gil.release();
+    defer release.deinit(); // no-op after restore()
+    const outcome = nativeRead(fd);
+    release.restore();
+    try py.checkSignals();
+
+    // Check for cancellation before resolving to avoid InvalidStateError.
+    const done = try future.callMethod("done", .{});
+    defer done.deinit();
+    if (try done.isTrue()) return;
+
+    switch (outcome) {
+        .data => |bytes| {
+            const value = try py.Bytes.fromSlice(bytes);
+            defer value.deinit();
+            try future.callMethod("set_result", .{value});
+        },
+        .failed => |message| {
+            const exc = try py.newException(.OSError, .{message});
+            defer exc.deinit();
+            try future.callMethod("set_exception", .{exc});
+        },
+    }
+}
+
+fn streamOnTimer(self: py.Object) py.PyError!void {
+    const state = try Stream.payloadFrom(self);
+
+    const future = state.future orelse return;
+    state.future = null;
+    defer future.deinit();
+
+    const loop = state.loop orelse return;
+    state.loop = null;
+    defer loop.deinit();
+
+    const fd = state.fd;
+    state.fd = -1;
+    py.clearOptional(&state.timer);
+    loop.callMethod("remove_reader", .{fd}) catch py.clearError();
+
+    const timeout_type = try py.builtins().getAttr("TimeoutError");
+    defer timeout_type.deinit();
+    const exc = try timeout_type.call(.{"read timed out"});
+    defer exc.deinit();
+    try future.callMethod("set_exception", .{exc});
+}
+
+fn streamClose(self: py.Object) py.PyError!void {
+    const state = try Stream.payloadFrom(self);
+    if (state.future) |*slot| {
+        const future = slot.*;
+        slot.* = null;
+        defer future.deinit();
+        const exc = try py.newException(.RuntimeError, .{"stream closed"});
+        defer exc.deinit();
+        future.callMethod("set_exception", .{exc}) catch py.clearError();
+    }
+    state.teardown();
+}
+```
+
+### Bound-method cycles and teardown
+
+`self.getAttr("_on_io")` returns a bound method holding a strong reference to
+`self`. `add_reader` stores that bound method in the loop's selector callback
+map until `remove_reader`/`remove_writer`, and `call_later` stores `_on_timer`
+in the loop's timer heap until it fires or `cancel()` is called. If the payload
+also owns the loop, Future, timer handle, or socket, the result is the cycle
+`loop -> bound method -> self -> payload -> loop`. Reference counting cannot
+break it. Implement payload `traverse` and `clear` with `py.visitOptional` and
+`py.clearOptional` (as shown) so the cyclic GC can see and break the payload's
+owned references; without hooks, payload fields are invisible to GC and the
+loop/callback/instance cycle can survive until the loop is closed.
+
+GC hooks are necessary but not sufficient for timely cleanup: a running loop is
+reachable, so a registered bound method keeps `self` alive until the callback
+is unregistered. Always remove reader/writer registrations, cancel timer
+handles, and fail or cancel the pending Future on completion and in `close()`.
+Make teardown idempotent and tolerate an already-closed loop: `remove_reader`,
+`remove_writer`, and `socket.close` can raise `RuntimeError` after shutdown, so
+swallow that error with `py.clearError()` or check `loop.is_closed()` first. Do
+not close a loop obtained from `get_running_loop()`; asyncio owns it. Only
+unregister callbacks, cancel timers, close the socket if the payload owns it,
+and clear the payload's owned references in `Py_CLEAR` order.
+
+If the class supports weak references, register a weak callback instead of a
+bound method so the loop does not keep `self` alive. Plain alloconda classes do
+not expose `__weakref__`; Python subclasses (for example of a `py.BaseClass`)
+do. A weakref approach needs a wrapper around `weakref.WeakMethod` or
+`weakref.ref` that handles a dead referent by cleaning up the registration or
+timer and failing any pending Future, and it requires a separate strong owner
+(the application or awaiting task) to keep `self` alive while the operation is
+in flight.
+
+### GIL, signals, and blocking work
+
+All loop, Future, and socket calls require the GIL held. Use `py.Gil.release()`
+only around pure Zig/native work that touches no Python objects, and reacquire
+with `restore()` before calling `set_result`, `set_exception`, or any loop
+method. Do not block inside `_on_io`/`_on_timer`. For blocking work, use a
+native thread that acquires the GIL with `py.Gil.acquire()` and schedules
+completion with `loop.call_soon_threadsafe(...)`; clean up callback references
+from that path as well. Call `py.checkSignals()` with the GIL held after
+restoring it in long-running work. If `checkSignals()` raises, deliver the
+error through `Future.set_exception` or let it propagate, but do not leave the
+Future pending.
 
 ## Payload resources and reference cycles
 
 Payload types can manage native resources and owned Python references with
-optional public hooks. Define both `traverse` and `clear` whenever the payload
-holds a Python reference so the GC can see and break cycles:
+optional public hooks. Define `deinit`, `traverse`, and `clear` whenever the
+payload holds an owned `py.Object` or other owning wrapper so the GC can see
+and break cycles. See [Class payloads holding Python
+references](types.md#class-payloads-holding-python-references) for the complete
+lifecycle rules and `module.zig` deallocation order.
 
 ```zig
 const State = struct {
@@ -155,42 +408,45 @@ const State = struct {
     }
 
     pub fn deinit(self: *State) void {
-        var stream = self.stream;
-        const owner = self.owner;
-        self.stream = null;
-        self.owner = null;
-        if (stream) |*writer| writer.deinit();
-        if (owner) |obj| obj.deinit();
-        self.* = undefined;
+        py.clearOptional(&self.stream);
+        py.clearOptional(&self.owner);
     }
 
     pub fn traverse(self: *State, visit: py.c.visitproc, arg: ?*anyopaque) c_int {
+        if (self.stream) |stream| {
+            const rc = py.visit(stream.obj, visit, arg);
+            if (rc != 0) return rc;
+        }
         return py.visitOptional(self.owner, visit, arg);
     }
 
     pub fn clear(self: *State) void {
-        const owner = self.owner;
-        self.owner = null;
-        if (owner) |obj| obj.deinit();
+        // Release owned references in Py_CLEAR order; safe to run before deinit.
+        py.clearOptional(&self.stream);
+        py.clearOptional(&self.owner);
     }
 };
 ```
 
 Hooks must be `pub`, and `init`/`deinit`/`traverse`/`clear` are reserved names
 with validated signatures. `init` runs after the payload is allocated and
-zeroed on the `tp_new` path (and `Class.new()`), but not from
-`Class.newWithPayload`, which installs an already-initialized value. A payload
-`init` cannot be combined with a custom `__new__`; initialize the payload in
-`__new__` or remove `init`. `deinit` runs in `tp_dealloc` after finalizers and
-dict cleanup; make it safe for zero-initialized state because construction can
-fail before `init`. If `traverse`/`clear` are present the class is GC-tracked
-on every supported Python version, including 3.11, and participates in cycles
-alongside `__dict__` attributes. A payload holding Python references needs both
-`deinit` and `traverse`/`clear`; `traverse`/`clear` without `deinit` leaks on
-ordinary deallocation. Clear or replace owned reference fields before releasing
-the old reference (`Py_CLEAR`/`Py_SETREF` order) so a reentrant `__del__` cannot
-observe a dangling reference. `clear` should release owned references and
-leave the payload safe for a later `deinit`.
+zeroed on the `tp_new` path (and in `Class.new()`), but not from
+`Class.newWithPayload`, which installs an already-initialized value; payload
+`init` and a custom `__new__` are mutually exclusive. `deinit` runs in
+`tp_dealloc` after the `__del__` finalizer and instance-dict cleanup; write it
+so it is safe on a zero-initialized payload if construction failed before
+`init`, and safe after `clear()` has nulled fields. CPython can call `clear()`
+before `deinit()` when collecting a cycle, so `clear` must be idempotent and
+leave the payload safe for a later `deinit`. Clear owned reference fields
+before releasing the old reference (`Py_CLEAR`/`Py_SETREF` order) with
+`py.clearOptional` so a reentrant `__del__` cannot observe a dangling field;
+`clear` and `deinit` must never release borrowed references. If
+`traverse`/`clear` are present the class is GC-tracked on every supported Python
+version, including 3.11, and `traverse` must visit every owned Python reference
+with `py.visit`/`py.visitOptional` and propagate a nonzero result. A payload
+holding Python references needs both `deinit` and `traverse`/`clear`;
+`traverse`/`clear` without `deinit` leaks on ordinary deallocation, while
+`deinit` without `traverse`/`clear` leaves cycles hidden from GC.
 
 ## Error handling patterns
 
@@ -280,7 +536,8 @@ no-op.
 ## Ownership and lifetimes
 
 Alloconda mirrors CPython refcount rules, but the wrappers hide most of the
-boilerplate. These are the common patterns:
+boilerplate. See [Ownership
+cheatsheet](types.md#ownership-cheatsheet) for the full table; common patterns:
 
 - `py.Object.borrowed` does not change refcounts; `py.Object.owned` wraps a
   reference you already own.

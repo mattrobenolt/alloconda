@@ -117,6 +117,46 @@ const value = try item.as(i64);  // Use it
 // No deinit needed; defer item.deinit() is also a safe no-op
 ```
 
+## Ownership cheatsheet
+
+This table summarizes reference ownership for the public wrappers and helpers.
+`deinit()` on any borrowed wrapper is a safe no-op.
+
+| API | Returns / ownership | Transfer, consume, or incref | Required cleanup |
+|-----|---------------------|-----------------------------|------------------|
+| `py.Object.borrowed(ptr)` | Borrowed `Object` | No refcount change | None; `deinit()` is a no-op |
+| `py.Object.owned(ptr)` | Owned `Object` | Takes ownership of an existing reference; no incref | `deinit()` |
+| `Object.incref()` | Owned `Object` | Increfs | `deinit()` |
+| `py.Object.from(value)` | Owned `Object` | Creates a new reference; never consumes an owned wrapper argument (increfs it) | `deinit()` |
+| `Object.call(args)` | Owned `Object` | New reference | `deinit()` |
+| `Object.callMethod(name, args)` | Owned `Object` | New reference | `deinit()` |
+| `Object.getAttr(name)`, `Object.genericGetAttr(name)`, `Object.getAttrOrNull(name)` | Owned `Object` (`?Object` for `getAttrOrNull`) | New reference | `deinit()` when non-null |
+| `Object.str()`, `Object.repr()` | Owned `Object` | New reference | `deinit()` |
+| `Object.toPyObject()` (and `Bytes`/`List`/`Dict`/`Tuple.toPyObject()`) | Raw `*c.PyObject` | Owned wrapper transfers its reference without incref; borrowed wrapper is incref'd so the result is an owned reference | Do not use or `deinit()` an owned wrapper after transfer; a borrowed wrapper is unchanged |
+| `Object.intoObject()` (and `Bytes`/`List`/`Dict`/`Tuple.intoObject()`) | Owned `Object` | Consumes the wrapper: transfers an owned reference without incref, or increfs a borrowed wrapper | Source wrapper must not be used or `deinit()`ed afterwards |
+| `Bytes`/`List`/`Dict`/`Tuple.toObject()` | New owned `Object` | Increfs without consuming the source | `deinit()` the returned `Object`; source stays valid and an owned source still needs `deinit()`. `py.Object` has no `toObject()`; use `incref()` |
+| `py.none()`, `py.notImplemented()` | Borrowed singleton `Object` | No refcount change | None; `deinit()` is a no-op |
+| `py.builtins()`, `py.typing()`, `py.dataclasses()`, `py.noneType()` | Borrowed cached `Object` | Process-lifetime cache reference; no refcount change | None; `deinit()` is a no-op |
+| `py.List.get`, `py.Tuple.get`, `py.Dict.getItem` | Borrowed `Object` (`?Object` for `Dict.getItem`) | No incref | None; `deinit()` is a no-op; keep the container alive |
+| `py.DictIter.next()` entries | Borrowed `Entry.key` / `Entry.value` `Object`s | No incref; `DictIter` itself borrows the dict pointer | None; keep the dict alive while iterating; `DictIter` has no `deinit` |
+| `py.Sequence.fast(obj, msg)` / `Object.fastSequence(msg)` | Owned `Sequence` | New reference from `PySequence_Fast` (exact list/tuple is incref'd) | `Sequence.deinit()` |
+| `Sequence.get(index)` | Owned `Object` | New reference (`PySequence_GetItem`) | `deinit()` each item |
+| `py.Iterator.fromObject(obj)` / `Object.iter()` | Owned `Iterator` | New reference (`PyObject_GetIter`) | `Iterator.deinit()` |
+| `Iterator.next()` | Owned `?Object` | New reference per item (`PyIter_Next`); null at exhaustion | `deinit()` each non-null item |
+| `py.Bytes.fromObject`, `List.fromObject`, `Tuple.fromObject`, `Dict.fromObject` | Borrowed wrapper | No refcount change | None; `deinit()` is a no-op; keep the source alive. `Bytes.fromObjectOwned` returns an owned `Bytes` and must be deinit'ed |
+| Helper arguments (`Object.setAttr`, `Object.call`, `callMethod`, `List.set`, `List.append`, `Tuple.set`, `Dict.setItem`, etc.) | Void or new result; arguments are not consumed | Helper takes its own reference(s) even when the call fails | Caller still owns and must `deinit()` its wrapper if owned |
+| `List.set`, `List.append`, `Tuple.set`, `Dict.setItem` | Void (mutates container) | Non-consuming; container takes its own reference(s), including on failure | Release the caller's own wrapper if owned |
+| `List.fromSlice`, `List.from`, `Tuple.fromSlice`, `Tuple.from`, `Dict.fromEntries` | Owned container | Non-consuming for element wrappers; creates its own references | `deinit()` the returned container; caller wrappers stay valid |
+| `py.BytesView.fromObject(obj)` | Owning view (incref'd bytes reference or exported buffer view) | Increfs bytes or exports a buffer view | `deinit()` once (releases the buffer or reference) |
+| `py.Buffer.fromObject(obj)` / `Buffer.init(obj)` | Exported buffer view pinning the exporter | No `Object` incref; `PyObject_GetBuffer` exports a view | `release()` once when done; slice valid until released; `Buffer` has no `deinit()` |
+| `py.StrOrBytes.fromObject(obj)` | Borrowed UTF-8 slice for `str`; owning `BytesView` for bytes-like inputs | Unicode: no reference held; bytes-like: owns a `BytesView` | `deinit()` for bytes-like; safe no-op for unicode, but the source `str` must outlive the wrapper |
+| `py.saveError()` / `SavedError` | Owns saved exception state after clearing the pending error | Captures the pending exception | Call `restore()` once to put it back (transfers the saved references to Python; consumed), or `discard()` once to release them; never both. Both are no-ops when nothing was saved |
+| `py.clearOptional(&slot)` | Void; clears an owning optional slot | Copies the old value, sets the slot to null, then calls the old value's `deinit()` (`Py_CLEAR` order) | Slot is null afterwards; requires a child type with `deinit`; safe on null |
+| `py.visit(obj, visit, arg)` / `py.visitOptional(opt, visit, arg)` | Returns the visit callback code, or 0 when the callback is null or the optional is absent | No ownership change | Call from payload `traverse` for owned references only, never borrowed references |
+| Payload `traverse(self, visit, arg)` | No ownership transfer; GC traversal callback | Must visit every owned Python reference with `py.visit` / `py.visitOptional` and propagate a nonzero result | Define together with `clear`; makes the type GC-tracked |
+| Payload `clear(self)` | Void; GC cleanup | Releases owned references in `Py_CLEAR` order (`py.clearOptional`); can run before `deinit()` | Must be idempotent and leave the payload safe for `deinit()`; never release borrowed references |
+| Payload `deinit(self)` | Void; `tp_dealloc` cleanup | Releases remaining owned references and native resources | Must tolerate zero-initialized state and fields already nulled by `clear()`; never deinit borrowed references |
+
 ## Type conversions
 
 Alloconda automatically converts between Zig and Python types in function
@@ -296,71 +336,132 @@ preallocates `n` NULL slots for `set`.
 ## Class payloads holding Python references
 
 Inline class payloads (`.withPayload(State)`) can hold owned `py.Object`
-references, but the GC needs to see those edges. Opt into payload lifecycle hooks
-by adding public `init`, `deinit`, `traverse`, and/or `clear` functions to the
+references, but construction and GC need explicit lifecycle hooks. Opt in by
+adding public `init`, `deinit`, `traverse`, and/or `clear` functions to the
 payload type:
 
 ```zig
 const State = struct {
     child: ?py.Object = null,
+    handle: ?py.Object = null,
 
     pub fn init(self: *State) void {
-        self.child = null;
+        self.* = .{};
     }
 
     pub fn deinit(self: *State) void {
-        const child = self.child;
-        self.child = null;
-        if (child) |obj| obj.deinit();
-        self.* = undefined;
+        // Safe on zero-initialized state, on fields already cleared by
+        // clear(), and after clear() has run.
+        py.clearOptional(&self.child);
+        py.clearOptional(&self.handle);
     }
 
     pub fn traverse(self: *State, visit: py.c.visitproc, arg: ?*anyopaque) c_int {
-        return py.visitOptional(self.child, visit, arg);
+        const rc = py.visitOptional(self.child, visit, arg);
+        if (rc != 0) return rc;
+        return py.visitOptional(self.handle, visit, arg);
     }
 
     pub fn clear(self: *State) void {
-        const child = self.child;
-        self.child = null;
-        if (child) |obj| obj.deinit();
+        // Py_CLEAR order: null each slot before dropping its reference.
+        py.clearOptional(&self.child);
+        py.clearOptional(&self.handle);
     }
 };
 ```
+
+`child` and `handle` are owned references. Do not store borrowed Python
+objects in a payload across calls; call `.incref()` when storing an object and
+release it in both `clear` and `deinit`.
+
+### Construction and deallocation
+
+- `PyType_GenericNew` allocates and zero-initializes the object, including the
+  inline payload storage. It does not run Python `__init__` or a custom
+  `__new__`.
+- Python construction (`Cls(...)`) calls the `tp_new` slot. Defining `__new__`
+  in the class installs that handler as `tp_new`; otherwise alloconda's default
+  allocator calls `PyType_GenericNew` and, if the payload defines `init`, runs
+  the payload `init` hook immediately after allocation/zeroing. Python then
+  calls `__init__` if defined.
+- A payload `init` and a custom `__new__` are mutually exclusive: combining
+  them is a compile error. A custom `__new__` that needs a payload allocates
+  with `cls.newInstance(null, null)` (which calls `PyType_GenericNew`) and
+  initializes the payload itself. Payload `deinit` and GC hooks may still be
+  combined with a custom `__new__`.
+- `Class.new()` allocates via `PyType_GenericNew` directly and runs the payload
+  `init` hook if one is defined. It does not run Python `__init__` or a custom
+  `__new__` slot.
+- `Class.newWithPayload(value)` also allocates via `PyType_GenericNew` directly
+  and moves `value` into the zeroed payload storage. It skips the payload
+  `init` hook (and a custom `__new__` slot) because the value is already
+  initialized.
+
+### Lifecycle invariants
 
 - Hooks must be `pub`; private declarations are ignored. `init`, `deinit`,
   `traverse`, and `clear` are reserved names on payload types, and a hook with
   the wrong signature is a compile error (`fn (*Payload) void` for
   `init`/`deinit`/`clear`, and
   `fn (*Payload, c.visitproc, ?*anyopaque) c_int` for `traverse`).
-- `init` runs after new payload storage is allocated and zeroed on the `tp_new`
-  path (and in `Class.new()`). `Class.newWithPayload(value)` skips `init` because
-  the value is already initialized. A payload `init` cannot be combined with a
-  custom `__new__`; that combination is a compile error. Initialize the payload
-  in `__new__` or remove `init`.
-- `deinit` runs during `tp_dealloc` after finalizers and instance-dict cleanup.
-  Write it so it is safe on a zero-initialized payload if construction failed
-  before `init` (for example, avoid assuming owned references are non-null).
-- `traverse` and `clear` must be provided together. Their presence makes the
-  type GC-tracked, even on Python 3.11, and they run alongside instance-dict
-  traversal/clearing. Traversal visits the type object first, as CPython
-  requires for heap types, so cycles through Python subclasses collect safely.
-  `clear` must release the payload's owned references and leave the payload
-  safe for a later `deinit`.
+- `deinit` runs during `tp_dealloc` and must release every owned reference and
+  native resource left in the payload. It must tolerate a zero-initialized
+  payload (for example, if construction failed before `init`) and must be
+  idempotent/safe after `clear()` has nulled fields.
+- `traverse` and `clear` must be provided together; defining only one is a
+  compile error. Their presence makes the type GC-tracked with
+  `tp_traverse`, `tp_clear`, and `tp_free`, even on Python 3.11.
+- `traverse` must visit every owned Python reference stored in the payload
+  using `py.visit` / `py.visitOptional` and return the first nonzero visit
+  result immediately. Never visit borrowed references. alloconda's traversal
+  wrapper visits the heap type object first, then the instance dict, then the
+  payload hook, so cycles through Python subclasses collect safely.
+- `clear` must release the payload's owned references and leave the payload
+  safe for a later `deinit`. CPython may call `clear()` before `deinit()` when
+  collecting a cycle, so `deinit` must be safe after `clear()` has cleared
+  fields, and `clear` must be idempotent. Conversely, refcount-only deallocation
+  never calls `clear()`, so `deinit` must release all owned references itself.
+- Release owned references in `Py_CLEAR`/`Py_SETREF` order: clear or replace the
+  payload field before decrementing the old reference. A reentrant `__del__`
+  can otherwise re-enter the object and observe a dangling field.
+  `py.clearOptional(&slot)` does this for optional owning slots (`?py.Object`,
+  `?py.List`, `?py.Bytes`, and other optionals whose child type declares
+  `deinit`; `?py.Buffer` does not qualify because `Buffer` uses `release()`).
 - `py.visit(obj, visit, arg)` and `py.visitOptional(obj, visit, arg)` handle the
   null `visitproc` check and call `visit(obj.ptr, arg)`; they return 0 when the
   visit function is null or the optional object is absent, and otherwise
   propagate the visit return code.
 - A payload that owns Python references needs both `deinit` and
-  `traverse`/`clear`; defining `traverse`/`clear` without `deinit` leaks on
+  `traverse`/`clear`. Defining `traverse`/`clear` without `deinit` leaks on
   ordinary deallocation because GC hooks are not called on refcount teardown.
-- Do not store borrowed Python objects in a payload across calls; hold owned
-  references (`.incref()`) and release them in both `clear` and `deinit`.
-- Release owned references in `Py_CLEAR`/`Py_SETREF` order: clear or replace the
-  payload field before decrementing the old reference. A reentrant `__del__`
-  can otherwise re-enter the object and observe a dangling field.
+  Defining `deinit` without `traverse`/`clear` leaves cycles hidden from GC
+  (`clear` only clears instance-dict attributes, not payload fields).
 - Payloads without hooks keep the existing non-GC behavior with no extra
   callbacks. Non-container payload types such as `i64` or pointers are
   supported and treated as hook-free.
+
+### Exact deallocation order in `module.zig`
+
+When a GC-tracked instance is collected, CPython may first call `tp_clear`:
+alloconda clears the instance dict, then calls the payload `clear` hook.
+`tp_dealloc` then runs in this order:
+
+1. `PyObject_CallFinalizerFromDealloc` runs `__del__` (the finalizer). If it
+   returns a negative value because the object was resurrected, deallocation
+   stops here and the payload `deinit` hook does not run.
+2. The heap type pointer is saved; its reference is decremented only after the
+   object memory is freed.
+3. The object is untracked from the GC if the type is GC-tracked.
+4. The instance dict is cleared (`PyObject_ClearManagedDict` on Python 3.12+;
+   the inline dict reference is decref'd and its slot set to null on Python
+   3.11).
+5. The payload `deinit` hook runs, if defined.
+6. The object memory is freed through the type's `tp_free`
+   (`PyObject_GC_Del` for GC types, `PyObject_Free` otherwise).
+7. The deferred decref of the heap type object runs.
+
+For comparison, `tp_traverse` visits the type object first, then the instance
+dict, then the payload `traverse` hook.
 
 ## Creating containers
 

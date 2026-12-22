@@ -148,6 +148,56 @@ staging copy, so the source tree is not modified. `no-init` and `force-init` can
 be set in `[tool.alloconda]` or passed as PEP 517 config settings (for example
 `uv build -C no-init=true`).
 
+## Hatchling and uv workspace packaging
+
+If a project (or one member of a uv workspace) uses Hatchling as its PEP 517
+backend instead of `alloconda.build_backend`, build the extension with
+alloconda first and map the generated artifacts into the wheel from a Hatchling
+build hook (`hatch_build.py`). Set both `build_data["force_include"]` and
+`build_data["force_include_editable"]` for top-level extension modules and
+`.pyi` stubs:
+
+```toml
+[build-system]
+requires = ["hatchling", "alloconda"]
+build-backend = "hatchling.build"
+```
+
+```python
+# hatch_build.py
+from hatchling.builders.hooks.plugin.interface import BuildHookInterface
+
+
+class CustomBuildHook(BuildHookInterface):
+    PLUGIN_NAME = "custom"
+
+    def initialize(self, version, build_data):
+        # Paths are relative to the project root; destinations are relative
+        # to the wheel root (site-packages). Use the actual output filename
+        # from your alloconda build step.
+        files = {
+            "build/_native.cpython-315-x86_64-linux-gnu.so": (
+                "_native.cpython-315-x86_64-linux-gnu.so"
+            ),
+            "stubs/_native.pyi": "_native.pyi",
+        }
+        build_data["pure_python"] = False
+        build_data["force_include"].update(files)
+        build_data["force_include_editable"].update(files)
+```
+
+`force_include` applies to regular wheel builds (including `uv build --package
+...`). Editable installs use Hatchling's editable wheel path and need the same
+mapping in `force_include_editable`: mappings present only in `force_include`
+are not emitted into the editable wheel, so the compiled extension and stubs
+would be missing after `uv sync` or another editable install in the workspace.
+Include each `.pyi` stub in both mappings at the same destination path as its
+corresponding extension module so type checkers resolve the stub next to the
+binary. Set `build_data["pure_python"] = False` so Hatchling tags the result as
+a platform wheel; if the target Python differs from the interpreter running the
+build, set `build_data["tag"]` or `build_data["infer_tag"]` to match the
+built extension ABI.
+
 ## Project metadata
 
 The backend reads standard PEP 621 fields from `[project]` and writes them to
