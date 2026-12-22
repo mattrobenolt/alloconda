@@ -440,6 +440,31 @@ release it in both `clear` and `deinit`.
   callbacks. Non-container payload types such as `i64` or pointers are
   supported and treated as hook-free.
 
+### No-dict class layouts
+
+Dict-enabled and no-dict classes have different inline payload offsets on
+Python 3.11, so payload access is layout-aware:
+
+- On Python 3.12+, dict-enabled classes use managed-dict preheaders while
+  no-dict classes omit `Py_TPFLAGS_MANAGED_DICT`; the base object size before
+  payload storage is `@sizeOf(PyObject)` for both, but dict-enabled instances
+  reserve the managed-dict preheader and are GC-tracked.
+- On Python 3.11, dict-enabled classes store an inline dict pointer at
+  `default_dict_offset` and align payload storage after it (24 bytes before
+  alignment on 64-bit); no-dict classes omit `tp_dictoffset` and start payload
+  storage at `@sizeOf(PyObject)` (16 bytes on 64-bit).
+- `Class.payloadFrom`, `payloadFromOrNull`, `Class.new()`,
+  `Class.newWithPayload()`, direct `*Payload` method/property/buffer receivers,
+  and payload lifecycle hooks all use the class's compile-time layout.
+  `py.ffi.classLayout(has_dict)`, `payloadOffsetFor`, `payloadPtrForLayout`, and
+  `checkedPayloadPtrWithLayout` expose the same layout calculation for custom
+  code; the older `classBaseSize` / `payloadOffset` / `payloadPtrFor` helpers
+  remain the default dict-enabled layout.
+- No-dict classes are GC-tracked only when their payload defines
+  `traverse`/`clear`. Python subclasses that define an instance dictionary are
+  GC-tracked by CPython and collect cycles normally even when the no-dict base
+  has no GC hooks.
+
 ### Exact deallocation order in `module.zig`
 
 When a GC-tracked instance is collected, CPython may first call `tp_clear`:
@@ -454,7 +479,7 @@ alloconda clears the instance dict, then calls the payload `clear` hook.
 3. The object is untracked from the GC if the type is GC-tracked.
 4. The instance dict is cleared (`PyObject_ClearManagedDict` on Python 3.12+;
    the inline dict reference is decref'd and its slot set to null on Python
-   3.11).
+   3.11). No-dict classes skip this step.
 5. The payload `deinit` hook runs, if defined.
 6. The object memory is freed through the type's `tp_free`
    (`PyObject_GC_Del` for GC types, `PyObject_Free` otherwise).

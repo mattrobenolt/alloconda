@@ -8,6 +8,7 @@ const errors = @import("errors.zig");
 const PyError = errors.PyError;
 const ffi = @import("ffi.zig");
 const c = ffi.c;
+const ClassLayout = ffi.ClassLayout;
 const cPtr = ffi.cPtr;
 const cstr = ffi.cstr;
 const PyBool = ffi.PyBool;
@@ -235,6 +236,20 @@ pub const PropertySpec = struct {
     doc: ?[:0]const u8 = null,
     get: c.getter = null,
     set: c.setter = null,
+    // Layout-specific wrappers for no-dict classes on Python <3.12, where the
+    // inline payload offset differs from dict-enabled classes.
+    get_no_dict: c.getter = null,
+    set_no_dict: c.setter = null,
+
+    /// Select the getter for a class layout.
+    pub fn getFor(self: PropertySpec, has_dict: bool) c.getter {
+        return if (has_dict) self.get else self.get_no_dict;
+    }
+
+    /// Select the setter/deleter for a class layout.
+    pub fn setFor(self: PropertySpec, has_dict: bool) c.setter {
+        return if (has_dict) self.set else self.set_no_dict;
+    }
 };
 
 /// Define a Python property (getset descriptor) for a class methods struct.
@@ -281,10 +296,12 @@ pub fn property(comptime options: anytype) PropertySpec {
         spec.doc = options.doc;
     }
     if (has_get) {
-        spec.get = propertyGetterFromSpec(OptionsSpecs.get, "<property get>");
+        spec.get = propertyGetterFromSpec(OptionsSpecs.get, "<property get>", ffi.classLayout(true));
+        spec.get_no_dict = propertyGetterFromSpec(OptionsSpecs.get, "<property get>", ffi.classLayout(false));
     }
     if (has_set or has_del) {
-        spec.set = propertySetterFromSpecs(OptionsSpecs);
+        spec.set = propertySetterFromSpecs(OptionsSpecs, ffi.classLayout(true));
+        spec.set_no_dict = propertySetterFromSpecs(OptionsSpecs, ffi.classLayout(false));
     }
     return spec;
 }
@@ -297,7 +314,11 @@ fn isNullOption(comptime value: anytype) bool {
     };
 }
 
-fn propertyGetterFromSpec(comptime spec: anytype, comptime name: []const u8) c.getter {
+fn propertyGetterFromSpec(
+    comptime spec: anytype,
+    comptime name: []const u8,
+    comptime layout: ClassLayout,
+) c.getter {
     if (!hasSpec(spec)) {
         @compileError(fmt.comptimePrint("{s} must be defined with alloconda.method", .{name}));
     }
@@ -307,7 +328,7 @@ fn propertyGetterFromSpec(comptime spec: anytype, comptime name: []const u8) c.g
 
     const Wrapper = struct {
         fn call(self: ?*c.PyObject, _: ?*anyopaque) callconv(.c) ?*c.PyObject {
-            return callSlotUnary(spec.func, self) catch |err| {
+            return callSlotUnary(spec.func, self, layout) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -316,7 +337,7 @@ fn propertyGetterFromSpec(comptime spec: anytype, comptime name: []const u8) c.g
     return @ptrCast(&Wrapper.call);
 }
 
-fn propertySetterFromSpecs(comptime Specs: type) c.setter {
+fn propertySetterFromSpecs(comptime Specs: type, comptime layout: ClassLayout) c.setter {
     const has_set = comptime !isNullOption(Specs.set);
     const has_del = comptime !isNullOption(Specs.del);
 
@@ -343,7 +364,7 @@ fn propertySetterFromSpecs(comptime Specs: type) c.setter {
         ) callconv(.c) c_int {
             if (value == null) {
                 if (comptime has_del) {
-                    const result = callSlotUnary(Specs.del.func, self) catch |err| {
+                    const result = callSlotUnary(Specs.del.func, self, layout) catch |err| {
                         errors.setPythonError(err);
                         return -1;
                     };
@@ -355,7 +376,7 @@ fn propertySetterFromSpecs(comptime Specs: type) c.setter {
             }
 
             if (comptime has_set) {
-                const result = callSlotBinary(Specs.set.func, self, value) catch |err| {
+                const result = callSlotBinary(Specs.set.func, self, value, layout) catch |err| {
                     errors.setPythonError(err);
                     return -1;
                 };
@@ -370,9 +391,191 @@ fn propertySetterFromSpecs(comptime Specs: type) c.setter {
     return @ptrCast(&Wrapper.call);
 }
 
+/// Buffer protocol slot specification created with `py.buffer`.
+///
+/// Handlers are plain functions (not wrapped with `py.method`):
+///
+/// - `get`: `fn (self: py.Object, flags: py.BufferFlags) py.PyError!py.BufferView`
+///   or `fn (state: *Payload, flags: py.BufferFlags) py.PyError!py.BufferView`.
+///   A non-error `py.BufferView` return is also accepted.
+/// - `release` (optional): `fn (self: py.Object, view: py.BufferRef) void` or
+///   `fn (state: *Payload, view: py.BufferRef) void`, optionally returning
+///   `py.PyError!void`. Errors are reported through `PyErr_WriteUnraisable`.
+///
+/// The wrapper owns `Py_buffer.obj` and increments the exporting object's
+/// reference count on success. The release handler runs before CPython drops
+/// that reference, so object-owned payload storage remains valid while the
+/// export is alive.
+pub const BufferSpec = struct {
+    pub const is_buffer_spec = true;
+
+    get: c.getbufferproc = null,
+    release: c.releasebufferproc = null,
+    get_no_dict: c.getbufferproc = null,
+    release_no_dict: c.releasebufferproc = null,
+
+    /// Select the getbuffer callback for a class layout.
+    pub fn getFor(self: BufferSpec, has_dict: bool) c.getbufferproc {
+        return if (has_dict) self.get else self.get_no_dict;
+    }
+
+    /// Select the releasebuffer callback for a class layout.
+    pub fn releaseFor(self: BufferSpec, has_dict: bool) c.releasebufferproc {
+        return if (has_dict) self.release else self.release_no_dict;
+    }
+};
+
+/// Define buffer protocol slots for a class methods struct.
+pub fn buffer(comptime options: anytype) BufferSpec {
+    const Options = @TypeOf(options);
+    const info = @typeInfo(Options);
+    if (info != .@"struct") {
+        @compileError("buffer options must be a struct literal");
+    }
+
+    inline for (info.@"struct".field_names) |field_name| {
+        if (!mem.eql(u8, field_name, "get") and !mem.eql(u8, field_name, "release")) {
+            @compileError(fmt.comptimePrint(
+                "unknown buffer option '{s}'",
+                .{field_name},
+            ));
+        }
+    }
+    if (!@hasField(Options, "get")) {
+        @compileError("buffer requires a get handler");
+    }
+
+    const get_func = options.get;
+    validateBufferGet(get_func, "<buffer get>");
+
+    var spec: BufferSpec = .{};
+    spec.get = bufferGetProc(get_func, ffi.classLayout(true));
+    spec.get_no_dict = bufferGetProc(get_func, ffi.classLayout(false));
+    if (comptime @hasField(Options, "release")) {
+        const release_func = options.release;
+        if (comptime !isNullOption(release_func)) {
+            validateBufferRelease(release_func, "<buffer release>");
+            spec.release = bufferReleaseProc(release_func, ffi.classLayout(true));
+            spec.release_no_dict = bufferReleaseProc(release_func, ffi.classLayout(false));
+        }
+    }
+    return spec;
+}
+
+fn bufferGetProc(comptime func: anytype, comptime layout: ClassLayout) c.getbufferproc {
+    const Wrapper = BufferGetWrapperType(func, layout);
+    return @ptrCast(&Wrapper.call);
+}
+
+fn bufferReleaseProc(comptime func: anytype, comptime layout: ClassLayout) c.releasebufferproc {
+    const Wrapper = BufferReleaseWrapperType(func, layout);
+    return @ptrCast(&Wrapper.call);
+}
+
+/// Return true if a methods-struct field is a buffer spec.
+pub fn isBufferSpec(comptime value: anytype) bool {
+    const info = @typeInfo(@TypeOf(value));
+    return info == .@"struct" and @hasDecl(@TypeOf(value), "is_buffer_spec");
+}
+
+/// Find a buffer spec in a methods struct, rejecting multiple declarations.
+pub fn findBufferSpec(comptime methods: anytype) ?BufferSpec {
+    const info = @typeInfo(@TypeOf(methods));
+    if (info != .@"struct") return null;
+    var found: ?BufferSpec = null;
+    inline for (info.@"struct".field_names) |field_name| {
+        const value = @field(methods, field_name);
+        if (comptime isBufferSpec(value)) {
+            if (found != null) {
+                @compileError("methods struct may contain at most one py.buffer spec");
+            }
+            found = value;
+        }
+    }
+    return found;
+}
+
+fn bufferReceiverInfo(comptime func: anytype, comptime name: []const u8) struct { payload: bool } {
+    const fn_info = @typeInfo(@TypeOf(func)).@"fn";
+    if (fn_info.param_types.len == 0) {
+        @compileError(fmt.comptimePrint("{s} handler must take a receiver parameter", .{name}));
+    }
+    const first = fn_info.param_types[0] orelse
+        @compileError(fmt.comptimePrint("{s} receiver must have a type", .{name}));
+    if (isPayloadSelfParam(first)) return .{ .payload = true };
+    if (first == Object) return .{ .payload = false };
+    @compileError(fmt.comptimePrint(
+        "{s} receiver must be py.Object or *Payload, found {s}",
+        .{ name, @typeName(first) },
+    ));
+}
+
+fn validateBufferGet(comptime func: anytype, comptime name: []const u8) void {
+    if (@typeInfo(@TypeOf(func)) != .@"fn") {
+        @compileError(fmt.comptimePrint("{s} handler must be a function", .{name}));
+    }
+    _ = bufferReceiverInfo(func, name);
+    const fn_info = @typeInfo(@TypeOf(func)).@"fn";
+    if (fn_info.param_types.len != 2) {
+        @compileError(fmt.comptimePrint("{s} handler must take (self, flags)", .{name}));
+    }
+    const flags_type = fn_info.param_types[1] orelse @compileError("flags parameter must have a type");
+    if (flags_type != types.BufferFlags) {
+        @compileError(fmt.comptimePrint(
+            "{s} flags parameter must be py.BufferFlags, found {s}",
+            .{ name, @typeName(flags_type) },
+        ));
+    }
+    const ret_type = fn_info.return_type orelse
+        @compileError(fmt.comptimePrint("{s} handler must return py.BufferView", .{name}));
+    const payload = switch (@typeInfo(ret_type)) {
+        .error_union => |eu| eu.payload,
+        else => ret_type,
+    };
+    if (payload != types.BufferView) {
+        @compileError(fmt.comptimePrint(
+            "{s} handler must return py.BufferView or py.PyError!py.BufferView, found {s}",
+            .{ name, @typeName(ret_type) },
+        ));
+    }
+}
+
+fn validateBufferRelease(comptime func: anytype, comptime name: []const u8) void {
+    if (@typeInfo(@TypeOf(func)) != .@"fn") {
+        @compileError(fmt.comptimePrint("{s} handler must be a function", .{name}));
+    }
+    _ = bufferReceiverInfo(func, name);
+    const fn_info = @typeInfo(@TypeOf(func)).@"fn";
+    if (fn_info.param_types.len != 2) {
+        @compileError(fmt.comptimePrint("{s} handler must take (self, view)", .{name}));
+    }
+    const view_type = fn_info.param_types[1] orelse @compileError("view parameter must have a type");
+    if (view_type != types.BufferRef) {
+        @compileError(fmt.comptimePrint(
+            "{s} view parameter must be py.BufferRef, found {s}",
+            .{ name, @typeName(view_type) },
+        ));
+    }
+    const ret_type = fn_info.return_type orelse
+        @compileError(fmt.comptimePrint("{s} handler must return void", .{name}));
+    const payload = switch (@typeInfo(ret_type)) {
+        .error_union => |eu| eu.payload,
+        else => ret_type,
+    };
+    if (payload != void) {
+        @compileError(fmt.comptimePrint(
+            "{s} handler must return void or py.PyError!void, found {s}",
+            .{ name, @typeName(ret_type) },
+        ));
+    }
+}
+
 /// Build an array of PyMethodDef from a struct of methods.
 /// Property specs in the struct are skipped; they are emitted as getset slots.
-pub fn buildMethodDefs(comptime methods: anytype) [methodCount(methods) + 1]c.PyMethodDef {
+pub fn buildMethodDefs(
+    comptime methods: anytype,
+    comptime layout: ClassLayout,
+) [methodCount(methods) + 1]c.PyMethodDef {
     @setEvalBranchQuota(100000);
     const info = @typeInfo(@TypeOf(methods));
     if (info != .@"struct") {
@@ -385,10 +588,10 @@ pub fn buildMethodDefs(comptime methods: anytype) [methodCount(methods) + 1]c.Py
 
     inline for (field_names) |field_name| {
         const spec = @field(methods, field_name);
-        if (comptime isPropertySpec(spec)) continue;
+        if (comptime isPropertySpec(spec) or isBufferSpec(spec)) continue;
         const Func = @TypeOf(spec.func);
         const kind = @TypeOf(spec).kind;
-        defs[index] = buildMethodDef(Func, field_name, kind, spec);
+        defs[index] = buildMethodDef(Func, field_name, kind, spec, layout);
         index += 1;
     }
 
@@ -421,6 +624,7 @@ pub fn callSlotFromSpec(
     comptime Func: type,
     comptime kind: MethodKind,
     comptime spec: MethodSpec(Func, kind),
+    comptime layout: ClassLayout,
 ) ?*anyopaque {
     if (kind != .instance) {
         @compileError("__call__ must be defined with alloconda.method");
@@ -438,7 +642,7 @@ pub fn callSlotFromSpec(
         options.name orelse "__call__",
     );
 
-    const Wrapper = CallWrapperType(func, options.args, options.defaults, true, options.py_self);
+    const Wrapper = CallWrapperType(func, options.args, options.defaults, true, options.py_self, layout);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -447,9 +651,10 @@ pub fn newSlotFromSpec(
     comptime Func: type,
     comptime kind: MethodKind,
     comptime spec: MethodSpec(Func, kind),
+    comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateNewSpec(Func, kind, spec, "__new__");
-    const Wrapper = NewWrapperType(spec.func, spec.options.args, spec.options.defaults, spec.options.py_self);
+    const Wrapper = NewWrapperType(spec.func, spec.options.args, spec.options.defaults, spec.options.py_self, layout);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -458,9 +663,10 @@ pub fn delSlotFromSpec(
     comptime Func: type,
     comptime kind: MethodKind,
     comptime spec: MethodSpec(Func, kind),
+    comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateUnarySpec(Func, kind, spec, "__del__");
-    const Wrapper = DelWrapperType(spec.func);
+    const Wrapper = DelWrapperType(spec.func, layout);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -469,27 +675,28 @@ pub fn initSlotFromSpec(
     comptime Func: type,
     comptime kind: MethodKind,
     comptime spec: MethodSpec(Func, kind),
+    comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateInitSpec(Func, kind, spec, "__init__");
-    const Wrapper = InitWrapperType(spec.func, spec.options.args, spec.options.defaults, spec.options.py_self);
+    const Wrapper = InitWrapperType(spec.func, spec.options.args, spec.options.defaults, spec.options.py_self, layout);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
 /// Build a tp_getattro slot from __getattribute__/__getattr__ specs.
-pub fn getAttrSlotFromSpecs(comptime Specs: type) ?*anyopaque {
+pub fn getAttrSlotFromSpecs(comptime Specs: type, comptime layout: ClassLayout) ?*anyopaque {
     const has_any = comptime hasSpec(Specs.getattribute) or hasSpec(Specs.getattr);
     if (!has_any) return null;
     validateGetAttrSpecs(Specs);
-    const Wrapper = GetAttrWrapperType(Specs);
+    const Wrapper = GetAttrWrapperType(Specs, layout);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
 /// Build a tp_setattro slot from __setattr__/__delattr__ specs.
-pub fn setAttrSlotFromSpecs(comptime Specs: type) ?*anyopaque {
+pub fn setAttrSlotFromSpecs(comptime Specs: type, comptime layout: ClassLayout) ?*anyopaque {
     const has_any = comptime hasSpec(Specs.set) or hasSpec(Specs.del);
     if (!has_any) return null;
     validateSetAttrSpecs(Specs);
-    const Wrapper = SetAttrWrapperType(Specs);
+    const Wrapper = SetAttrWrapperType(Specs, layout);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -499,18 +706,19 @@ pub fn descrGetSlotFromSpec(
     comptime kind: MethodKind,
     comptime spec: MethodSpec(Func, kind),
     comptime name: []const u8,
+    comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateTernarySpec(Func, kind, spec, name);
-    const Wrapper = DescrGetWrapperType(spec.func);
+    const Wrapper = DescrGetWrapperType(spec.func, layout);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
 /// Build a tp_descr_set slot from __set__/__delete__ specs.
-pub fn descrSetSlotFromSpecs(comptime Specs: type) ?*anyopaque {
+pub fn descrSetSlotFromSpecs(comptime Specs: type, comptime layout: ClassLayout) ?*anyopaque {
     const has_any = comptime hasSpec(Specs.set) or hasSpec(Specs.del);
     if (!has_any) return null;
     validateDescrSpecs(Specs);
-    const Wrapper = DescrSetWrapperType(Specs);
+    const Wrapper = DescrSetWrapperType(Specs, layout);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -520,9 +728,10 @@ pub fn unarySlotFromSpec(
     comptime kind: MethodKind,
     comptime spec: MethodSpec(Func, kind),
     comptime name: []const u8,
+    comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateUnarySpec(Func, kind, spec, name);
-    const Wrapper = UnaryWrapperType(spec.func);
+    const Wrapper = UnaryWrapperType(spec.func, layout);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -532,9 +741,10 @@ pub fn binarySlotFromSpec(
     comptime kind: MethodKind,
     comptime spec: MethodSpec(Func, kind),
     comptime name: []const u8,
+    comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateBinarySpec(Func, kind, spec, name);
-    const Wrapper = BinaryWrapperType(spec.func);
+    const Wrapper = BinaryWrapperType(spec.func, layout);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -544,9 +754,10 @@ pub fn lenSlotFromSpec(
     comptime kind: MethodKind,
     comptime spec: MethodSpec(Func, kind),
     comptime name: []const u8,
+    comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateUnarySpec(Func, kind, spec, name);
-    const Wrapper = LenWrapperType(spec.func);
+    const Wrapper = LenWrapperType(spec.func, layout);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -556,9 +767,10 @@ pub fn hashSlotFromSpec(
     comptime kind: MethodKind,
     comptime spec: MethodSpec(Func, kind),
     comptime name: []const u8,
+    comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateUnarySpec(Func, kind, spec, name);
-    const Wrapper = HashWrapperType(spec.func);
+    const Wrapper = HashWrapperType(spec.func, layout);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -568,9 +780,10 @@ pub fn boolSlotFromSpec(
     comptime kind: MethodKind,
     comptime spec: MethodSpec(Func, kind),
     comptime name: []const u8,
+    comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateUnarySpec(Func, kind, spec, name);
-    const Wrapper = BoolWrapperType(spec.func);
+    const Wrapper = BoolWrapperType(spec.func, layout);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -580,9 +793,10 @@ pub fn boolBinarySlotFromSpec(
     comptime kind: MethodKind,
     comptime spec: MethodSpec(Func, kind),
     comptime name: []const u8,
+    comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateBinarySpec(Func, kind, spec, name);
-    const Wrapper = BoolBinaryWrapperType(spec.func);
+    const Wrapper = BoolBinaryWrapperType(spec.func, layout);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -592,9 +806,10 @@ pub fn powSlotFromSpec(
     comptime kind: MethodKind,
     comptime spec: MethodSpec(Func, kind),
     comptime name: []const u8,
+    comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateTernarySpec(Func, kind, spec, name);
-    const Wrapper = PowWrapperType(spec.func);
+    const Wrapper = PowWrapperType(spec.func, layout);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -604,9 +819,10 @@ pub fn seqItemSlotFromSpec(
     comptime kind: MethodKind,
     comptime spec: MethodSpec(Func, kind),
     comptime name: []const u8,
+    comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateBinarySpec(Func, kind, spec, name);
-    const Wrapper = SeqItemWrapperType(spec.func);
+    const Wrapper = SeqItemWrapperType(spec.func, layout);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -616,64 +832,90 @@ pub fn seqRepeatSlotFromSpec(
     comptime kind: MethodKind,
     comptime spec: MethodSpec(Func, kind),
     comptime name: []const u8,
+    comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateBinarySpec(Func, kind, spec, name);
-    const Wrapper = SeqRepeatWrapperType(spec.func);
+    const Wrapper = SeqRepeatWrapperType(spec.func, layout);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
 /// Build a sequence assign slot (self, index, value) for set/del.
-pub fn seqAssItemSlotFromSpecs(comptime Specs: type) ?*anyopaque {
+pub fn seqAssItemSlotFromSpecs(comptime Specs: type, comptime layout: ClassLayout) ?*anyopaque {
     const has_any = comptime hasSpec(Specs.set) or hasSpec(Specs.del);
     if (!has_any) return null;
     validateSequenceSpecs(Specs);
-    const Wrapper = SeqAssItemWrapperType(Specs);
+    const Wrapper = SeqAssItemWrapperType(Specs, layout);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
 /// Build a tp_richcompare slot from a set of comparison method specs.
-pub fn richCompareSlotFromSpecs(comptime Specs: type) ?*anyopaque {
+pub fn richCompareSlotFromSpecs(comptime Specs: type, comptime layout: ClassLayout) ?*anyopaque {
     const has_any = comptime hasSpec(Specs.eq) or hasSpec(Specs.ne) or hasSpec(Specs.lt) or
         hasSpec(Specs.le) or hasSpec(Specs.gt) or hasSpec(Specs.ge);
     if (!has_any) return null;
     validateCompareSpecs(Specs);
-    const Wrapper = RichCompareWrapperType(Specs);
+    const Wrapper = RichCompareWrapperType(Specs, layout);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
-fn buildBinarySlot(comptime Specs: type, comptime decl: []const u8, comptime name: []const u8) ?*anyopaque {
+fn buildBinarySlot(
+    comptime Specs: type,
+    comptime decl: []const u8,
+    comptime name: []const u8,
+    comptime layout: ClassLayout,
+) ?*anyopaque {
     if (!@hasDecl(Specs, decl)) return null;
     const spec = @field(Specs, decl);
     if (!hasSpec(spec)) return null;
-    return binarySlotFromSpec(@TypeOf(spec.func), @TypeOf(spec).kind, spec, name);
+    return binarySlotFromSpec(@TypeOf(spec.func), @TypeOf(spec).kind, spec, name, layout);
 }
 
-fn buildUnarySlot(comptime Specs: type, comptime decl: []const u8, comptime name: []const u8) ?*anyopaque {
+fn buildUnarySlot(
+    comptime Specs: type,
+    comptime decl: []const u8,
+    comptime name: []const u8,
+    comptime layout: ClassLayout,
+) ?*anyopaque {
     if (!@hasDecl(Specs, decl)) return null;
     const spec = @field(Specs, decl);
     if (!hasSpec(spec)) return null;
-    return unarySlotFromSpec(@TypeOf(spec.func), @TypeOf(spec).kind, spec, name);
+    return unarySlotFromSpec(@TypeOf(spec.func), @TypeOf(spec).kind, spec, name, layout);
 }
 
-fn buildPowSlot(comptime Specs: type, comptime decl: []const u8, comptime name: []const u8) ?*anyopaque {
+fn buildPowSlot(
+    comptime Specs: type,
+    comptime decl: []const u8,
+    comptime name: []const u8,
+    comptime layout: ClassLayout,
+) ?*anyopaque {
     if (!@hasDecl(Specs, decl)) return null;
     const spec = @field(Specs, decl);
     if (!hasSpec(spec)) return null;
-    return powSlotFromSpec(@TypeOf(spec.func), @TypeOf(spec).kind, spec, name);
+    return powSlotFromSpec(@TypeOf(spec.func), @TypeOf(spec).kind, spec, name, layout);
 }
 
-fn buildBoolSlot(comptime Specs: type, comptime decl: []const u8, comptime name: []const u8) ?*anyopaque {
+fn buildBoolSlot(
+    comptime Specs: type,
+    comptime decl: []const u8,
+    comptime name: []const u8,
+    comptime layout: ClassLayout,
+) ?*anyopaque {
     if (!@hasDecl(Specs, decl)) return null;
     const spec = @field(Specs, decl);
     if (!hasSpec(spec)) return null;
-    return boolSlotFromSpec(@TypeOf(spec.func), @TypeOf(spec).kind, spec, name);
+    return boolSlotFromSpec(@TypeOf(spec.func), @TypeOf(spec).kind, spec, name, layout);
 }
 
-fn buildLenSlot(comptime Specs: type, comptime decl: []const u8, comptime name: []const u8) ?*anyopaque {
+fn buildLenSlot(
+    comptime Specs: type,
+    comptime decl: []const u8,
+    comptime name: []const u8,
+    comptime layout: ClassLayout,
+) ?*anyopaque {
     if (!@hasDecl(Specs, decl)) return null;
     const spec = @field(Specs, decl);
     if (!hasSpec(spec)) return null;
-    return lenSlotFromSpec(@TypeOf(spec.func), @TypeOf(spec).kind, spec, name);
+    return lenSlotFromSpec(@TypeOf(spec.func), @TypeOf(spec).kind, spec, name, layout);
 }
 
 pub const MappingSlots = struct {
@@ -721,24 +963,24 @@ pub const NumberSlots = struct {
 };
 
 /// Build mapping slots from subscript specs.
-pub fn mappingSlotsFromSpecs(comptime Specs: type) MappingSlots {
+pub fn mappingSlotsFromSpecs(comptime Specs: type, comptime layout: ClassLayout) MappingSlots {
     const has_any = comptime hasSpec(Specs.get) or hasSpec(Specs.set) or hasSpec(Specs.del) or
         hasSpec(Specs.len);
     if (!has_any) return .{};
     validateMappingSpecs(Specs);
 
     return .{
-        .length = buildLenSlot(Specs, "len", "__len__"),
-        .subscript = buildBinarySlot(Specs, "get", "__getitem__"),
+        .length = buildLenSlot(Specs, "len", "__len__", layout),
+        .subscript = buildBinarySlot(Specs, "get", "__getitem__", layout),
         .ass_subscript = if (comptime hasSpec(Specs.set) or hasSpec(Specs.del))
-            assSubscriptSlotFromSpecs(Specs)
+            assSubscriptSlotFromSpecs(Specs, layout)
         else
             null,
     };
 }
 
 /// Build number slots from arithmetic specs.
-pub fn numberSlotsFromSpecs(comptime Specs: type) NumberSlots {
+pub fn numberSlotsFromSpecs(comptime Specs: type, comptime layout: ClassLayout) NumberSlots {
     const has_any = comptime hasSpec(Specs.add) or hasSpec(Specs.sub) or hasSpec(Specs.mul) or
         hasSpec(Specs.truediv) or hasSpec(Specs.floordiv) or hasSpec(Specs.mod) or
         hasSpec(Specs.pow) or hasSpec(Specs.divmod) or hasSpec(Specs.matmul) or
@@ -755,41 +997,41 @@ pub fn numberSlotsFromSpecs(comptime Specs: type) NumberSlots {
     validateNumberSpecs(Specs);
 
     return .{
-        .add = buildBinarySlot(Specs, "add", "__add__"),
-        .sub = buildBinarySlot(Specs, "sub", "__sub__"),
-        .mul = buildBinarySlot(Specs, "mul", "__mul__"),
-        .truediv = buildBinarySlot(Specs, "truediv", "__truediv__"),
-        .floordiv = buildBinarySlot(Specs, "floordiv", "__floordiv__"),
-        .mod = buildBinarySlot(Specs, "mod", "__mod__"),
-        .pow = buildPowSlot(Specs, "pow", "__pow__"),
-        .divmod = buildBinarySlot(Specs, "divmod", "__divmod__"),
-        .matmul = buildBinarySlot(Specs, "matmul", "__matmul__"),
-        .neg = buildUnarySlot(Specs, "neg", "__neg__"),
-        .pos = buildUnarySlot(Specs, "pos", "__pos__"),
-        .abs = buildUnarySlot(Specs, "abs", "__abs__"),
-        .invert = buildUnarySlot(Specs, "invert", "__invert__"),
-        .and_op = buildBinarySlot(Specs, "and_op", "__and__"),
-        .or_op = buildBinarySlot(Specs, "or_op", "__or__"),
-        .xor_op = buildBinarySlot(Specs, "xor_op", "__xor__"),
-        .lshift = buildBinarySlot(Specs, "lshift", "__lshift__"),
-        .rshift = buildBinarySlot(Specs, "rshift", "__rshift__"),
-        .as_int = buildUnarySlot(Specs, "as_int", "__int__"),
-        .as_float = buildUnarySlot(Specs, "as_float", "__float__"),
-        .as_index = buildUnarySlot(Specs, "as_index", "__index__"),
-        .bool_slot = buildBoolSlot(Specs, "bool_method", "__bool__"),
-        .inplace_add = buildBinarySlot(Specs, "iadd", "__iadd__"),
-        .inplace_sub = buildBinarySlot(Specs, "isub", "__isub__"),
-        .inplace_mul = buildBinarySlot(Specs, "imul", "__imul__"),
-        .inplace_truediv = buildBinarySlot(Specs, "itruediv", "__itruediv__"),
-        .inplace_floordiv = buildBinarySlot(Specs, "ifloordiv", "__ifloordiv__"),
-        .inplace_mod = buildBinarySlot(Specs, "imod", "__imod__"),
-        .inplace_pow = buildPowSlot(Specs, "ipow", "__ipow__"),
-        .inplace_and = buildBinarySlot(Specs, "iand", "__iand__"),
-        .inplace_or = buildBinarySlot(Specs, "ior", "__ior__"),
-        .inplace_xor = buildBinarySlot(Specs, "ixor", "__ixor__"),
-        .inplace_lshift = buildBinarySlot(Specs, "ilshift", "__ilshift__"),
-        .inplace_rshift = buildBinarySlot(Specs, "irshift", "__irshift__"),
-        .inplace_matmul = buildBinarySlot(Specs, "imatmul", "__imatmul__"),
+        .add = buildBinarySlot(Specs, "add", "__add__", layout),
+        .sub = buildBinarySlot(Specs, "sub", "__sub__", layout),
+        .mul = buildBinarySlot(Specs, "mul", "__mul__", layout),
+        .truediv = buildBinarySlot(Specs, "truediv", "__truediv__", layout),
+        .floordiv = buildBinarySlot(Specs, "floordiv", "__floordiv__", layout),
+        .mod = buildBinarySlot(Specs, "mod", "__mod__", layout),
+        .pow = buildPowSlot(Specs, "pow", "__pow__", layout),
+        .divmod = buildBinarySlot(Specs, "divmod", "__divmod__", layout),
+        .matmul = buildBinarySlot(Specs, "matmul", "__matmul__", layout),
+        .neg = buildUnarySlot(Specs, "neg", "__neg__", layout),
+        .pos = buildUnarySlot(Specs, "pos", "__pos__", layout),
+        .abs = buildUnarySlot(Specs, "abs", "__abs__", layout),
+        .invert = buildUnarySlot(Specs, "invert", "__invert__", layout),
+        .and_op = buildBinarySlot(Specs, "and_op", "__and__", layout),
+        .or_op = buildBinarySlot(Specs, "or_op", "__or__", layout),
+        .xor_op = buildBinarySlot(Specs, "xor_op", "__xor__", layout),
+        .lshift = buildBinarySlot(Specs, "lshift", "__lshift__", layout),
+        .rshift = buildBinarySlot(Specs, "rshift", "__rshift__", layout),
+        .as_int = buildUnarySlot(Specs, "as_int", "__int__", layout),
+        .as_float = buildUnarySlot(Specs, "as_float", "__float__", layout),
+        .as_index = buildUnarySlot(Specs, "as_index", "__index__", layout),
+        .bool_slot = buildBoolSlot(Specs, "bool_method", "__bool__", layout),
+        .inplace_add = buildBinarySlot(Specs, "iadd", "__iadd__", layout),
+        .inplace_sub = buildBinarySlot(Specs, "isub", "__isub__", layout),
+        .inplace_mul = buildBinarySlot(Specs, "imul", "__imul__", layout),
+        .inplace_truediv = buildBinarySlot(Specs, "itruediv", "__itruediv__", layout),
+        .inplace_floordiv = buildBinarySlot(Specs, "ifloordiv", "__ifloordiv__", layout),
+        .inplace_mod = buildBinarySlot(Specs, "imod", "__imod__", layout),
+        .inplace_pow = buildPowSlot(Specs, "ipow", "__ipow__", layout),
+        .inplace_and = buildBinarySlot(Specs, "iand", "__iand__", layout),
+        .inplace_or = buildBinarySlot(Specs, "ior", "__ior__", layout),
+        .inplace_xor = buildBinarySlot(Specs, "ixor", "__ixor__", layout),
+        .inplace_lshift = buildBinarySlot(Specs, "ilshift", "__ilshift__", layout),
+        .inplace_rshift = buildBinarySlot(Specs, "irshift", "__irshift__", layout),
+        .inplace_matmul = buildBinarySlot(Specs, "imatmul", "__imatmul__", layout),
     };
 }
 
@@ -798,6 +1040,7 @@ fn buildMethodDef(
     comptime field_name: []const u8,
     comptime kind: MethodKind,
     comptime spec: MethodSpec(Func, kind),
+    comptime layout: ClassLayout,
 ) c.PyMethodDef {
     const func = spec.func;
     const options = spec.options;
@@ -810,7 +1053,7 @@ fn buildMethodDef(
     validateArgNames(func, options.args, kind, options.py_self);
     validateDefaultsFor(func, options.args, options.defaults, kind, options.py_self, name);
     const mode = comptime compareMethodMode(field_name);
-    const Wrapper = WrapperType(func, options.args, options.defaults, include_self, options.py_self, mode);
+    const Wrapper = WrapperType(func, options.args, options.defaults, include_self, options.py_self, mode, layout);
 
     return .{
         .ml_name = name,
@@ -826,6 +1069,7 @@ fn CallWrapperType(
     comptime defaults: ?[]const DefaultValue,
     comptime include_self: bool,
     comptime py_self: bool,
+    comptime layout: ClassLayout,
 ) type {
     return struct {
         fn call(
@@ -844,6 +1088,7 @@ fn CallWrapperType(
                     py_self,
                     defaults,
                     .python,
+                    layout,
                 ) catch |err| {
                     errors.setPythonError(err);
                     return null;
@@ -855,7 +1100,7 @@ fn CallWrapperType(
                 return null;
             };
 
-            return callImpl(func, self, args, include_self, py_self, defaults, .python) catch |err| {
+            return callImpl(func, self, args, include_self, py_self, defaults, .python, layout) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -870,6 +1115,7 @@ fn WrapperType(
     comptime include_self: bool,
     comptime py_self: bool,
     comptime mode: CallMode,
+    comptime layout: ClassLayout,
 ) type {
     const has_keywords = arg_names != null;
     if (has_keywords) {
@@ -889,6 +1135,7 @@ fn WrapperType(
                     py_self,
                     defaults,
                     mode,
+                    layout,
                 ) catch |err| {
                     errors.setPythonError(err);
                     return null;
@@ -901,7 +1148,7 @@ fn WrapperType(
             self: ?*c.PyObject,
             args: ?*c.PyObject,
         ) callconv(.c) ?*c.PyObject {
-            return callImpl(func, self, args, include_self, py_self, defaults, mode) catch |err| {
+            return callImpl(func, self, args, include_self, py_self, defaults, mode, layout) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -914,6 +1161,7 @@ fn InitWrapperType(
     comptime arg_names: ?[]const [:0]const u8,
     comptime defaults: ?[]const DefaultValue,
     comptime py_self: bool,
+    comptime layout: ClassLayout,
 ) type {
     return struct {
         fn call(
@@ -922,7 +1170,7 @@ fn InitWrapperType(
             kwargs: ?*c.PyObject,
         ) callconv(.c) c_int {
             const result = if (arg_names) |names|
-                callImplKw(func, self, args, kwargs, names, true, py_self, defaults, .python) catch |err| {
+                callImplKw(func, self, args, kwargs, names, true, py_self, defaults, .python, layout) catch |err| {
                     errors.setPythonError(err);
                     return -1;
                 }
@@ -931,7 +1179,7 @@ fn InitWrapperType(
                     errors.setPythonError(err);
                     return -1;
                 };
-                break :blk callImpl(func, self, args, true, py_self, defaults, .python) catch |err| {
+                break :blk callImpl(func, self, args, true, py_self, defaults, .python, layout) catch |err| {
                     errors.setPythonError(err);
                     return -1;
                 };
@@ -953,6 +1201,7 @@ fn NewWrapperType(
     comptime arg_names: ?[]const [:0]const u8,
     comptime defaults: ?[]const DefaultValue,
     comptime py_self: bool,
+    comptime layout: ClassLayout,
 ) type {
     return struct {
         fn call(
@@ -961,7 +1210,18 @@ fn NewWrapperType(
             kwargs: ?*c.PyObject,
         ) callconv(.c) ?*c.PyObject {
             if (arg_names) |names| {
-                return callImplKw(func, type_obj, args, kwargs, names, true, py_self, defaults, .python) catch |err| {
+                return callImplKw(
+                    func,
+                    type_obj,
+                    args,
+                    kwargs,
+                    names,
+                    true,
+                    py_self,
+                    defaults,
+                    .python,
+                    layout,
+                ) catch |err| {
                     errors.setPythonError(err);
                     return null;
                 };
@@ -972,7 +1232,7 @@ fn NewWrapperType(
                 return null;
             };
 
-            return callImpl(func, type_obj, args, true, py_self, defaults, .python) catch |err| {
+            return callImpl(func, type_obj, args, true, py_self, defaults, .python, layout) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -1015,8 +1275,9 @@ fn tupleFromArgsAllowNulls(comptime N: usize, args: [N]?*c.PyObject) PyError!*c.
 fn callSlotUnary(
     comptime func: anytype,
     self_obj: ?*c.PyObject,
+    comptime layout: ClassLayout,
 ) PyError!?*c.PyObject {
-    return callImpl(func, self_obj, null, true, false, null, .python);
+    return callImpl(func, self_obj, null, true, false, null, .python, layout);
 }
 
 /// Call a binary slot (self, arg) by packing args into a tuple and dispatching.
@@ -1025,10 +1286,11 @@ fn callSlotBinary(
     comptime func: anytype,
     self_obj: ?*c.PyObject,
     arg0: ?*c.PyObject,
+    comptime layout: ClassLayout,
 ) PyError!?*c.PyObject {
     const args_obj = try tupleFromArgs(1, .{arg0});
     defer PyObject.decRef(args_obj);
-    return callImpl(func, self_obj, args_obj, true, false, null, .python);
+    return callImpl(func, self_obj, args_obj, true, false, null, .python, layout);
 }
 
 /// Call a ternary slot (self, arg0, arg1) using a positional tuple.
@@ -1038,10 +1300,11 @@ fn callSlotTernary(
     self_obj: ?*c.PyObject,
     arg0: ?*c.PyObject,
     arg1: ?*c.PyObject,
+    comptime layout: ClassLayout,
 ) PyError!?*c.PyObject {
     const args_obj = try tupleFromArgs(2, .{ arg0, arg1 });
     defer PyObject.decRef(args_obj);
-    return callImpl(func, self_obj, args_obj, true, false, null, .python);
+    return callImpl(func, self_obj, args_obj, true, false, null, .python, layout);
 }
 
 /// Call an index-based slot where Python passes a Py_ssize_t index.
@@ -1050,6 +1313,7 @@ fn callSlotBinaryIndex(
     comptime func: anytype,
     self_obj: ?*c.PyObject,
     index: c.Py_ssize_t,
+    comptime layout: ClassLayout,
 ) PyError!?*c.PyObject {
     var index_obj: ?*c.PyObject = try PyLong.fromLongLong(index);
     errdefer if (index_obj) |obj| PyObject.decRef(obj);
@@ -1060,7 +1324,7 @@ fn callSlotBinaryIndex(
     try PyTuple.setItem(args_obj, 0, index_obj.?);
     index_obj = null;
 
-    return callImpl(func, self_obj, args_obj, true, false, null, .python);
+    return callImpl(func, self_obj, args_obj, true, false, null, .python, layout);
 }
 
 fn tupleFromIndexValue(
@@ -1085,10 +1349,10 @@ fn tupleFromIndexValue(
     return tuple;
 }
 
-fn UnaryWrapperType(comptime func: anytype) type {
+fn UnaryWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
     return struct {
         fn call(self: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-            return callSlotUnary(func, self) catch |err| {
+            return callSlotUnary(func, self, layout) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -1096,10 +1360,10 @@ fn UnaryWrapperType(comptime func: anytype) type {
     };
 }
 
-fn BinaryWrapperType(comptime func: anytype) type {
+fn BinaryWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
     return struct {
         fn call(self: ?*c.PyObject, arg: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-            return callSlotBinary(func, self, arg) catch |err| {
+            return callSlotBinary(func, self, arg, layout) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -1107,10 +1371,10 @@ fn BinaryWrapperType(comptime func: anytype) type {
     };
 }
 
-fn LenWrapperType(comptime func: anytype) type {
+fn LenWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
     return struct {
         fn call(self: ?*c.PyObject) callconv(.c) c.Py_ssize_t {
-            const result = callSlotUnary(func, self) catch |err| {
+            const result = callSlotUnary(func, self, layout) catch |err| {
                 errors.setPythonError(err);
                 return -1;
             };
@@ -1128,10 +1392,10 @@ fn LenWrapperType(comptime func: anytype) type {
     };
 }
 
-fn HashWrapperType(comptime func: anytype) type {
+fn HashWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
     return struct {
         fn call(self: ?*c.PyObject) callconv(.c) c.Py_hash_t {
-            const result = callSlotUnary(func, self) catch |err| {
+            const result = callSlotUnary(func, self, layout) catch |err| {
                 errors.setPythonError(err);
                 return -1;
             };
@@ -1147,10 +1411,10 @@ fn HashWrapperType(comptime func: anytype) type {
     };
 }
 
-fn BoolWrapperType(comptime func: anytype) type {
+fn BoolWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
     return struct {
         fn call(self: ?*c.PyObject) callconv(.c) c_int {
-            const result = callSlotUnary(func, self) catch |err| {
+            const result = callSlotUnary(func, self, layout) catch |err| {
                 errors.setPythonError(err);
                 return -1;
             };
@@ -1166,10 +1430,10 @@ fn BoolWrapperType(comptime func: anytype) type {
     };
 }
 
-fn BoolBinaryWrapperType(comptime func: anytype) type {
+fn BoolBinaryWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
     return struct {
         fn call(self: ?*c.PyObject, arg: ?*c.PyObject) callconv(.c) c_int {
-            const result = callSlotBinary(func, self, arg) catch |err| {
+            const result = callSlotBinary(func, self, arg, layout) catch |err| {
                 errors.setPythonError(err);
                 return -1;
             };
@@ -1185,10 +1449,10 @@ fn BoolBinaryWrapperType(comptime func: anytype) type {
     };
 }
 
-fn DelWrapperType(comptime func: anytype) type {
+fn DelWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
     return struct {
         fn call(self: ?*c.PyObject) callconv(.c) void {
-            const result = callSlotUnary(func, self) catch |err| {
+            const result = callSlotUnary(func, self, layout) catch |err| {
                 errors.setPythonError(err);
                 if (errors.errorOccurred()) {
                     PyErr.writeUnraisable(self orelse ffi.pyNone());
@@ -1203,10 +1467,10 @@ fn DelWrapperType(comptime func: anytype) type {
     };
 }
 
-fn SeqItemWrapperType(comptime func: anytype) type {
+fn SeqItemWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
     return struct {
         fn call(self: ?*c.PyObject, index: c.Py_ssize_t) callconv(.c) ?*c.PyObject {
-            return callSlotBinaryIndex(func, self, index) catch |err| {
+            return callSlotBinaryIndex(func, self, index, layout) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -1214,10 +1478,10 @@ fn SeqItemWrapperType(comptime func: anytype) type {
     };
 }
 
-fn SeqRepeatWrapperType(comptime func: anytype) type {
+fn SeqRepeatWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
     return struct {
         fn call(self: ?*c.PyObject, count: c.Py_ssize_t) callconv(.c) ?*c.PyObject {
-            return callSlotBinaryIndex(func, self, count) catch |err| {
+            return callSlotBinaryIndex(func, self, count, layout) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -1225,7 +1489,7 @@ fn SeqRepeatWrapperType(comptime func: anytype) type {
     };
 }
 
-fn SeqAssItemWrapperType(comptime Specs: type) type {
+fn SeqAssItemWrapperType(comptime Specs: type, comptime layout: ClassLayout) type {
     return struct {
         fn call(
             self: ?*c.PyObject,
@@ -1241,7 +1505,7 @@ fn SeqAssItemWrapperType(comptime Specs: type) type {
                         return -1;
                     };
                     defer PyObject.decRef(args_obj);
-                    const result = callImpl(func, self, args_obj, true, false, null, .python) catch |err| {
+                    const result = callImpl(func, self, args_obj, true, false, null, .python, layout) catch |err| {
                         errors.setPythonError(err);
                         return -1;
                     };
@@ -1260,7 +1524,7 @@ fn SeqAssItemWrapperType(comptime Specs: type) type {
                     return -1;
                 };
                 defer PyObject.decRef(args_obj);
-                const result = callImpl(func, self, args_obj, true, false, null, .python) catch |err| {
+                const result = callImpl(func, self, args_obj, true, false, null, .python, layout) catch |err| {
                     errors.setPythonError(err);
                     return -1;
                 };
@@ -1299,22 +1563,103 @@ fn callSlotPow(
     self_obj: ?*c.PyObject,
     arg0: ?*c.PyObject,
     arg1: ?*c.PyObject,
+    comptime layout: ClassLayout,
 ) PyError!?*c.PyObject {
     const args_obj = try tupleFromArgsAllowNoneLast(arg0, arg1);
     defer PyObject.decRef(args_obj);
-    return callImpl(func, self_obj, args_obj, true, false, null, .python);
+    return callImpl(func, self_obj, args_obj, true, false, null, .python, layout);
 }
 
-fn PowWrapperType(comptime func: anytype) type {
+fn PowWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
     return struct {
         fn call(
             self: ?*c.PyObject,
             arg0: ?*c.PyObject,
             arg1: ?*c.PyObject,
         ) callconv(.c) ?*c.PyObject {
-            return callSlotPow(func, self, arg0, arg1) catch |err| {
+            return callSlotPow(func, self, arg0, arg1, layout) catch |err| {
                 errors.setPythonError(err);
                 return null;
+            };
+        }
+    };
+}
+
+fn callBufferGet(
+    comptime func: anytype,
+    self_obj: *c.PyObject,
+    flags: types.BufferFlags,
+    comptime layout: ClassLayout,
+) anyerror!types.BufferView {
+    const fn_info = @typeInfo(@TypeOf(func)).@"fn";
+    const receiver_type = fn_info.param_types[0].?;
+    const receiver = try receiverValue(receiver_type, self_obj, layout);
+    const ret_type = fn_info.return_type.?;
+    if (@typeInfo(ret_type) == .error_union) {
+        return @call(.auto, func, .{ receiver, flags });
+    }
+    return @call(.auto, func, .{ receiver, flags });
+}
+
+fn BufferGetWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
+    return struct {
+        fn call(
+            obj_ptr: [*c]c.PyObject,
+            view_ptr: [*c]c.Py_buffer,
+            raw_flags: c_int,
+        ) callconv(.c) c_int {
+            if (obj_ptr == null) {
+                errors.setError(.BufferError, "buffer export requires an object");
+                return -1;
+            }
+            if (view_ptr == null) return 0;
+            const obj: *c.PyObject = @ptrCast(obj_ptr);
+            const view: *c.Py_buffer = @ptrCast(view_ptr);
+            const flags: types.BufferFlags = .{ .raw = raw_flags };
+            const desc = callBufferGet(func, obj, flags, layout) catch |err| {
+                errors.setPythonError(err);
+                return -1;
+            };
+            desc.fillPyBuffer(view, obj, raw_flags) catch |err| {
+                errors.setPythonError(err);
+                return -1;
+            };
+            return 0;
+        }
+    };
+}
+
+fn callBufferRelease(
+    comptime func: anytype,
+    self_obj: *c.PyObject,
+    raw: *const c.Py_buffer,
+    comptime layout: ClassLayout,
+) anyerror!void {
+    const fn_info = @typeInfo(@TypeOf(func)).@"fn";
+    const receiver_type = fn_info.param_types[0].?;
+    const receiver = try receiverValue(receiver_type, self_obj, layout);
+    const ref: types.BufferRef = .{ .raw = raw };
+    const ret_type = fn_info.return_type.?;
+    if (@typeInfo(ret_type) == .error_union) {
+        return @call(.auto, func, .{ receiver, ref });
+    }
+    @call(.auto, func, .{ receiver, ref });
+    return;
+}
+
+fn BufferReleaseWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
+    return struct {
+        fn call(obj_ptr: [*c]c.PyObject, view_ptr: [*c]c.Py_buffer) callconv(.c) void {
+            if (obj_ptr == null or view_ptr == null) return;
+            const obj: *c.PyObject = @ptrCast(obj_ptr);
+            const view: *const c.Py_buffer = @ptrCast(view_ptr);
+            const saved = errors.saveError();
+            defer saved.restore();
+            callBufferRelease(func, obj, view, layout) catch |err| {
+                errors.setPythonError(err);
+                if (errors.errorOccurred()) {
+                    PyErr.writeUnraisable(obj);
+                }
             };
         }
     };
@@ -1330,13 +1675,14 @@ fn callSlotCompare(
     comptime func: anytype,
     self_obj: ?*c.PyObject,
     arg0: ?*c.PyObject,
+    comptime layout: ClassLayout,
 ) PyError!?*c.PyObject {
     const args_obj = try tupleFromArgs(1, .{arg0});
     defer PyObject.decRef(args_obj);
-    return callImpl(func, self_obj, args_obj, true, false, null, .compare);
+    return callImpl(func, self_obj, args_obj, true, false, null, .compare, layout);
 }
 
-fn RichCompareWrapperType(comptime Specs: type) type {
+fn RichCompareWrapperType(comptime Specs: type, comptime layout: ClassLayout) type {
     return struct {
         fn call(
             self: ?*c.PyObject,
@@ -1344,12 +1690,12 @@ fn RichCompareWrapperType(comptime Specs: type) type {
             op: c_int,
         ) callconv(.c) ?*c.PyObject {
             return switch (op) {
-                c.Py_EQ => compareCall(Specs.eq, self, other),
-                c.Py_NE => compareCall(Specs.ne, self, other),
-                c.Py_LT => compareCall(Specs.lt, self, other),
-                c.Py_LE => compareCall(Specs.le, self, other),
-                c.Py_GT => compareCall(Specs.gt, self, other),
-                c.Py_GE => compareCall(Specs.ge, self, other),
+                c.Py_EQ => compareCall(Specs.eq, self, other, layout),
+                c.Py_NE => compareCall(Specs.ne, self, other, layout),
+                c.Py_LT => compareCall(Specs.lt, self, other, layout),
+                c.Py_LE => compareCall(Specs.le, self, other, layout),
+                c.Py_GT => compareCall(Specs.gt, self, other, layout),
+                c.Py_GE => compareCall(Specs.ge, self, other, layout),
                 else => returnNotImplemented(),
             };
         }
@@ -1360,16 +1706,17 @@ fn compareCall(
     comptime spec: anytype,
     self_obj: ?*c.PyObject,
     other_obj: ?*c.PyObject,
+    comptime layout: ClassLayout,
 ) ?*c.PyObject {
     if (comptime !hasSpec(spec)) return returnNotImplemented();
     const func = spec.func;
-    return callSlotCompare(func, self_obj, other_obj) catch |err| {
+    return callSlotCompare(func, self_obj, other_obj, layout) catch |err| {
         errors.setPythonError(err);
         return null;
     };
 }
 
-fn AssSubscriptWrapperType(comptime Specs: type) type {
+fn AssSubscriptWrapperType(comptime Specs: type, comptime layout: ClassLayout) type {
     return struct {
         fn call(
             self: ?*c.PyObject,
@@ -1380,7 +1727,7 @@ fn AssSubscriptWrapperType(comptime Specs: type) type {
                 if (comptime hasSpec(Specs.set)) {
                     const spec = Specs.set;
                     const func = spec.func;
-                    const result = callSlotTernary(func, self, key, val) catch |err| {
+                    const result = callSlotTernary(func, self, key, val, layout) catch |err| {
                         errors.setPythonError(err);
                         return -1;
                     };
@@ -1394,7 +1741,7 @@ fn AssSubscriptWrapperType(comptime Specs: type) type {
             if (comptime hasSpec(Specs.del)) {
                 const spec = Specs.del;
                 const func = spec.func;
-                const result = callSlotBinary(func, self, key) catch |err| {
+                const result = callSlotBinary(func, self, key, layout) catch |err| {
                     errors.setPythonError(err);
                     return -1;
                 };
@@ -1408,12 +1755,12 @@ fn AssSubscriptWrapperType(comptime Specs: type) type {
     };
 }
 
-fn GetAttrWrapperType(comptime Specs: type) type {
+fn GetAttrWrapperType(comptime Specs: type, comptime layout: ClassLayout) type {
     return struct {
         fn call(self: ?*c.PyObject, name: ?*c.PyObject) callconv(.c) ?*c.PyObject {
             if (comptime hasSpec(Specs.getattribute)) {
                 const spec = Specs.getattribute;
-                const result = callSlotBinary(spec.func, self, name) catch |err| {
+                const result = callSlotBinary(spec.func, self, name, layout) catch |err| {
                     errors.setPythonError(err);
                     return null;
                 };
@@ -1421,7 +1768,7 @@ fn GetAttrWrapperType(comptime Specs: type) type {
                 if (comptime hasSpec(Specs.getattr)) {
                     if (PyErr.exceptionMatches(.AttributeError)) {
                         PyErr.clear();
-                        return callSlotBinary(Specs.getattr.func, self, name) catch |err| {
+                        return callSlotBinary(Specs.getattr.func, self, name, layout) catch |err| {
                             errors.setPythonError(err);
                             return null;
                         };
@@ -1444,7 +1791,7 @@ fn GetAttrWrapperType(comptime Specs: type) type {
                 const result = self_obj.genericGetAttr(name_obj) catch {
                     if (PyErr.exceptionMatches(.AttributeError)) {
                         PyErr.clear();
-                        return callSlotBinary(Specs.getattr.func, self, name) catch |err| {
+                        return callSlotBinary(Specs.getattr.func, self, name, layout) catch |err| {
                             errors.setPythonError(err);
                             return null;
                         };
@@ -1459,7 +1806,7 @@ fn GetAttrWrapperType(comptime Specs: type) type {
     };
 }
 
-fn SetAttrWrapperType(comptime Specs: type) type {
+fn SetAttrWrapperType(comptime Specs: type, comptime layout: ClassLayout) type {
     return struct {
         fn call(
             self: ?*c.PyObject,
@@ -1470,7 +1817,7 @@ fn SetAttrWrapperType(comptime Specs: type) type {
                 if (comptime hasSpec(Specs.set)) {
                     const spec = Specs.set;
                     const func = spec.func;
-                    const result = callSlotTernary(func, self, name, val) catch |err| {
+                    const result = callSlotTernary(func, self, name, val, layout) catch |err| {
                         errors.setPythonError(err);
                         return -1;
                     };
@@ -1498,7 +1845,7 @@ fn SetAttrWrapperType(comptime Specs: type) type {
             if (comptime hasSpec(Specs.del)) {
                 const spec = Specs.del;
                 const func = spec.func;
-                const result = callSlotBinary(func, self, name) catch |err| {
+                const result = callSlotBinary(func, self, name, layout) catch |err| {
                     errors.setPythonError(err);
                     return -1;
                 };
@@ -1525,7 +1872,7 @@ fn SetAttrWrapperType(comptime Specs: type) type {
     };
 }
 
-fn DescrGetWrapperType(comptime func: anytype) type {
+fn DescrGetWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
     return struct {
         fn call(
             self: ?*c.PyObject,
@@ -1537,7 +1884,7 @@ fn DescrGetWrapperType(comptime func: anytype) type {
                 return null;
             };
             defer PyObject.decRef(args_obj);
-            return callImpl(func, self, args_obj, true, false, null, .python) catch |err| {
+            return callImpl(func, self, args_obj, true, false, null, .python, layout) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -1545,7 +1892,7 @@ fn DescrGetWrapperType(comptime func: anytype) type {
     };
 }
 
-fn DescrSetWrapperType(comptime Specs: type) type {
+fn DescrSetWrapperType(comptime Specs: type, comptime layout: ClassLayout) type {
     return struct {
         fn call(
             self: ?*c.PyObject,
@@ -1561,7 +1908,7 @@ fn DescrSetWrapperType(comptime Specs: type) type {
                         return -1;
                     };
                     defer PyObject.decRef(args_obj);
-                    const result = callImpl(func, self, args_obj, true, false, null, .python) catch |err| {
+                    const result = callImpl(func, self, args_obj, true, false, null, .python, layout) catch |err| {
                         errors.setPythonError(err);
                         return -1;
                     };
@@ -1580,7 +1927,7 @@ fn DescrSetWrapperType(comptime Specs: type) type {
                     return -1;
                 };
                 defer PyObject.decRef(args_obj);
-                const result = callImpl(func, self, args_obj, true, false, null, .python) catch |err| {
+                const result = callImpl(func, self, args_obj, true, false, null, .python, layout) catch |err| {
                     errors.setPythonError(err);
                     return -1;
                 };
@@ -1594,10 +1941,10 @@ fn DescrSetWrapperType(comptime Specs: type) type {
     };
 }
 
-fn assSubscriptSlotFromSpecs(comptime Specs: type) ?*anyopaque {
+fn assSubscriptSlotFromSpecs(comptime Specs: type, comptime layout: ClassLayout) ?*anyopaque {
     const has_any = comptime hasSpec(Specs.set) or hasSpec(Specs.del);
     if (!has_any) return null;
-    const Wrapper = AssSubscriptWrapperType(Specs);
+    const Wrapper = AssSubscriptWrapperType(Specs, layout);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -1628,6 +1975,7 @@ fn callImpl(
     comptime py_self: bool,
     comptime defaults: ?[]const DefaultValue,
     comptime mode: CallMode,
+    comptime layout: ClassLayout,
 ) PyError!?*c.PyObject {
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
     const params = fn_info.param_types;
@@ -1638,7 +1986,7 @@ fn callImpl(
 
     if (arg_count == 0) {
         var tuple: meta.ArgsTuple(@TypeOf(func)) = undefined;
-        try assignReceiver(func, include_self, py_self, self_obj, &tuple);
+        try assignReceiver(func, include_self, py_self, self_obj, &tuple, layout);
         return callAndConvert(func, tuple, mode);
     }
 
@@ -1664,7 +2012,7 @@ fn callImpl(
     }
 
     var tuple: meta.ArgsTuple(@TypeOf(func)) = undefined;
-    try assignReceiver(func, include_self, py_self, self_obj, &tuple);
+    try assignReceiver(func, include_self, py_self, self_obj, &tuple, layout);
 
     inline for (arg_type_list, 0..) |T, i| {
         const param_index = i + arg_offset;
@@ -1697,6 +2045,7 @@ fn callImplKw(
     comptime py_self: bool,
     comptime defaults: ?[]const DefaultValue,
     comptime mode: CallMode,
+    comptime layout: ClassLayout,
 ) PyError!?*c.PyObject {
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
     const params = fn_info.param_types;
@@ -1723,7 +2072,7 @@ fn callImplKw(
     }
 
     var tuple: meta.ArgsTuple(@TypeOf(func)) = undefined;
-    try assignReceiver(func, include_self, py_self, self_obj, &tuple);
+    try assignReceiver(func, include_self, py_self, self_obj, &tuple, layout);
 
     var values: [sig.param_count]?*c.PyObject = @splat(null);
     var filled: [sig.param_count]bool = @splat(false);
@@ -2736,11 +3085,11 @@ fn hiddenReceiverCount(
     return 1;
 }
 
-fn receiverValue(comptime T: type, self_obj: ?*c.PyObject) PyError!T {
+fn receiverValue(comptime T: type, self_obj: ?*c.PyObject, comptime layout: ClassLayout) PyError!T {
     if (comptime isPayloadSelfParam(T)) {
         const Payload = @typeInfo(T).pointer.child;
         const obj = self_obj orelse return errors.raise(.TypeError, "missing self");
-        return ffi.checkedPayloadPtr(Payload, obj);
+        return ffi.checkedPayloadPtrWithLayout(Payload, obj, layout);
     }
     return fromPy(T, self_obj);
 }
@@ -2751,11 +3100,12 @@ fn assignReceiver(
     comptime has_py_self: bool,
     self_obj: ?*c.PyObject,
     tuple: *meta.ArgsTuple(@TypeOf(func)),
+    comptime layout: ClassLayout,
 ) PyError!void {
     if (!include_self) return;
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
     const params = comptime paramTypes(fn_info.param_types);
-    tuple[0] = try receiverValue(params[0], self_obj);
+    tuple[0] = try receiverValue(params[0], self_obj, layout);
     if (has_py_self) {
         tuple[1] = try fromPy(params[1], self_obj);
     }
@@ -3004,7 +3354,7 @@ pub fn methodCount(comptime methods: anytype) usize {
     var count: usize = 0;
     inline for (info.@"struct".field_names) |field_name| {
         const spec = @field(methods, field_name);
-        if (comptime isPropertySpec(spec)) continue;
+        if (comptime isPropertySpec(spec) or isBufferSpec(spec)) continue;
         count += 1;
     }
     return count;

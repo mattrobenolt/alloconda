@@ -442,6 +442,42 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     ),
     .get_direct_del_count = py.function(getDirectDelCount, .{ .doc = "Return direct payload __del__ count" }),
     .reset_direct_del_count = py.function(resetDirectDelCount, .{ .doc = "Reset direct payload __del__ count" }),
+
+    // Buffer protocol
+    .buffer_with_flags = py.function(
+        bufferWithFlags,
+        .{ .doc = "Request a buffer with explicit flags and return its length", .args = &.{ "obj", "flags" } },
+    ),
+    .buffer_describe = py.function(
+        bufferDescribe,
+        .{ .doc = "Request a buffer with flags and describe its metadata", .args = &.{ "obj", "flags" } },
+    ),
+    .get_buffer_deinit_count = py.function(getBufferDeinitCount, .{ .doc = "Return buffer payload deinit count" }),
+    .reset_buffer_counts = py.function(resetBufferCounts, .{ .doc = "Reset buffer payload counters" }),
+
+    // No-dict classes
+    .make_nodict_new = py.function(makeNoDictNew, .{ .doc = "Create a NoDictBox via Class.new" }),
+    .make_nodict_with_payload = py.function(
+        makeNoDictWithPayload,
+        .{ .doc = "Create a NoDictBox via newWithPayload", .args = &.{"value"} },
+    ),
+    .nodict_payload_from = py.function(
+        nodictPayloadFrom,
+        .{ .doc = "Read NoDictBox payload via Class.payloadFrom", .args = &.{"obj"} },
+    ),
+    .nodict_payload_from_or_null = py.function(
+        nodictPayloadFromOrNull,
+        .{ .doc = "Read NoDictBox payload via Class.payloadFromOrNull, or None", .args = &.{"obj"} },
+    ),
+    .get_nodict_init_count = py.function(getNodictInitCount, .{ .doc = "Return no-dict payload init count" }),
+    .get_nodict_deinit_count = py.function(getNodictDeinitCount, .{ .doc = "Return no-dict payload deinit count" }),
+    .get_nodict_clear_count = py.function(getNodictClearCount, .{ .doc = "Return no-dict payload clear count" }),
+    .reset_nodict_counts = py.function(resetNodictCounts, .{ .doc = "Reset no-dict payload counters" }),
+    .get_nodict_plain_deinit_count = py.function(
+        getNodictPlainDeinitCount,
+        .{ .doc = "Return plain no-dict payload deinit count" },
+    ),
+    .reset_nodict_plain_counts = py.function(resetNodictPlainCounts, .{ .doc = "Reset plain no-dict counters" }),
 }).withAttrs(.{
     .VERSION = module_version,
     .DEFAULT_SIZE = default_size,
@@ -483,6 +519,12 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .NullableCompare = NullableCompare,
     .DirectPayload = DirectPayload,
     .NoPayloadReceiver = NoPayloadReceiver,
+    .BufferBytes = BufferBytes,
+    .NoDictBuffer = NoDictBuffer,
+    .BufferMatrix = BufferMatrix,
+    .NoDictBox = NoDictBox,
+    .DictBox = DictBox,
+    .NoDictPlain = NoDictPlain,
 }).withExceptions(.{
     .MyError = my_error,
     .QualifiedError = qualified_error,
@@ -2920,4 +2962,447 @@ const DelBox = py.Class("DelBox", "Class for __del__ slot testing.", .{
 
 fn delboxDel(_: py.Object) void {
     del_count += 1;
+}
+
+// ============================================================================
+// Buffer protocol slots
+// ============================================================================
+
+var buffer_deinit_count: usize = 0;
+
+const BufferState = struct {
+    data: [16]u8 = @splat(0),
+    len: usize = 0,
+    exports: usize = 0,
+    releases: usize = 0,
+    readonly: bool = false,
+    fail_get: bool = false,
+    fail_release: bool = false,
+    ref: ?py.Object = null,
+
+    pub fn deinit(self: *BufferState) void {
+        py.clearOptional(&self.ref);
+        buffer_deinit_count += 1;
+        self.* = undefined;
+    }
+
+    pub fn traverse(self: *BufferState, visit: py.c.visitproc, arg: ?*anyopaque) c_int {
+        return py.visitOptional(self.ref, visit, arg);
+    }
+
+    pub fn clear(self: *BufferState) void {
+        py.clearOptional(&self.ref);
+    }
+};
+
+const buffer_methods = .{
+    .__init__ = py.method(bufferBytesInit, .{
+        .doc = "Initialize buffer contents from bytes-like input",
+        .args = &.{"data"},
+    }),
+    .get_byte = py.method(bufferBytesGetByte, .{ .doc = "Return a byte from the buffer", .args = &.{"index"} }),
+    .set_byte = py.method(bufferBytesSetByte, .{
+        .doc = "Set a byte in the buffer",
+        .args = &.{ "index", "value" },
+    }),
+    .as_bytes = py.method(bufferBytesAsBytes, .{ .doc = "Return a copy of the buffer as bytes" }),
+    .get_exports = py.method(bufferBytesGetExports, .{ .doc = "Return the number of active exports" }),
+    .get_releases = py.method(bufferBytesGetReleases, .{ .doc = "Return the number of release callbacks" }),
+    .set_readonly = py.method(bufferBytesSetReadonly, .{
+        .doc = "Toggle whether the exported buffer is read-only",
+        .args = &.{"flag"},
+    }),
+    .set_fail_get = py.method(bufferBytesSetFailGet, .{
+        .doc = "Toggle getbuffer failure",
+        .args = &.{"flag"},
+    }),
+    .set_fail_release = py.method(bufferBytesSetFailRelease, .{
+        .doc = "Toggle releasebuffer failure",
+        .args = &.{"flag"},
+    }),
+    .set_ref = py.method(bufferBytesSetRef, .{
+        .doc = "Store an owned Python reference in the payload",
+        .args = &.{"value"},
+    }),
+    .get_ref = py.method(bufferBytesGetRef, .{ .doc = "Return the stored Python reference or None" }),
+    .__buffer__ = py.buffer(.{
+        .get = bufferBytesGet,
+        .release = bufferBytesRelease,
+    }),
+};
+
+// ziglint-ignore: Z006
+const BufferBytes: type = py.Class("BufferBytes", "Class exporting a mutable byte buffer.", buffer_methods)
+    .withPayload(BufferState);
+
+// ziglint-ignore: Z006
+const NoDictBuffer: type = py.Class("NoDictBuffer", "No-dict class exporting a byte buffer.", buffer_methods)
+    .withSlots()
+    .withPayload(BufferState);
+
+fn bufferBytesInit(state: *BufferState, data: py.BytesView) !void {
+    var view = data;
+    defer view.deinit();
+    const bytes = try view.slice();
+    if (bytes.len > state.data.len) {
+        return py.raise(.ValueError, "buffer input exceeds fixed capacity");
+    }
+    @memcpy(state.data[0..bytes.len], bytes);
+    state.len = bytes.len;
+}
+
+fn bufferBytesGet(state: *BufferState, flags: py.BufferFlags) py.PyError!py.BufferView {
+    if (state.fail_get) return py.raise(.ValueError, "buffer export disabled");
+    if (flags.isWritable() and state.readonly) {
+        return py.raise(.BufferError, "Object is not writable.");
+    }
+    state.exports += 1;
+    const view = if (state.readonly)
+        py.BufferView.fromConstSlice(state.data[0..state.len])
+    else
+        py.BufferView.fromSlice(state.data[0..state.len]);
+    return view.withInternal(state);
+}
+
+fn bufferBytesRelease(state: *BufferState, view: py.BufferRef) py.PyError!void {
+    state.releases += 1;
+    const internal = view.internal() orelse return py.raise(.RuntimeError, "missing buffer internal state");
+    const owner: *BufferState = @ptrCast(@alignCast(internal));
+    if (owner != state) return py.raise(.RuntimeError, "buffer internal state mismatch");
+    if (view.len() != state.len) return py.raise(.RuntimeError, "buffer release length mismatch");
+    if (state.fail_release) return py.raise(.ValueError, "buffer release failed");
+}
+
+fn bufferBytesGetByte(state: *BufferState, index: i64) !i64 {
+    if (index < 0 or @as(usize, @intCast(index)) >= state.len) {
+        return py.raise(.IndexError, "index out of range");
+    }
+    return state.data[@intCast(index)];
+}
+
+fn bufferBytesSetByte(state: *BufferState, index: i64, value: i64) !void {
+    if (index < 0 or @as(usize, @intCast(index)) >= state.len) {
+        return py.raise(.IndexError, "index out of range");
+    }
+    if (value < 0 or value > 255) return py.raise(.ValueError, "byte value out of range");
+    state.data[@intCast(index)] = @intCast(value);
+}
+
+fn bufferBytesAsBytes(state: *BufferState) !py.Bytes {
+    return .fromSlice(state.data[0..state.len]);
+}
+
+fn bufferBytesGetExports(state: *BufferState) i64 {
+    return @intCast(state.exports);
+}
+
+fn bufferBytesGetReleases(state: *BufferState) i64 {
+    return @intCast(state.releases);
+}
+
+fn bufferBytesSetReadonly(state: *BufferState, flag: bool) void {
+    state.readonly = flag;
+}
+
+fn bufferBytesSetFailGet(state: *BufferState, flag: bool) void {
+    state.fail_get = flag;
+}
+
+fn bufferBytesSetFailRelease(state: *BufferState, flag: bool) void {
+    state.fail_release = flag;
+}
+
+fn bufferBytesSetRef(state: *BufferState, value: py.Object) void {
+    const next = value.incref();
+    const old = state.ref;
+    state.ref = next;
+    if (old) |obj| obj.deinit();
+}
+
+fn bufferBytesGetRef(state: *BufferState) ?py.Object {
+    if (state.ref) |obj| return obj.incref();
+    return null;
+}
+
+// Multi-dimensional strided buffer.
+
+const MatrixState = struct {
+    data: [6]i32 = .{ 1, 2, 3, 4, 5, 6 },
+    shape: [2]isize = .{ 2, 3 },
+    strides: [2]isize = .{ 12, 4 },
+    exports: usize = 0,
+    releases: usize = 0,
+
+    pub fn init(self: *MatrixState) void {
+        self.* = .{};
+    }
+};
+
+// ziglint-ignore: Z006
+const BufferMatrix: type = py.BaseClass("BufferMatrix", "Class exporting a 2D int buffer.", .{
+    .sum = py.method(matrixSum, .{ .doc = "Return the sum of all matrix elements" }),
+    .get_exports = py.method(matrixGetExports, .{ .doc = "Return active export count" }),
+    .get_releases = py.method(matrixGetReleases, .{ .doc = "Return release callback count" }),
+    .__buffer__ = py.buffer(.{
+        .get = matrixGetBuffer,
+        .release = matrixRelease,
+    }),
+}).withPayload(MatrixState);
+
+fn matrixGetBuffer(state: *MatrixState, _: py.BufferFlags) py.PyError!py.BufferView {
+    state.exports += 1;
+    const bytes = std.mem.sliceAsBytes(state.data[0..]);
+    return py.BufferView.fromSlice(bytes)
+        .withFormat("i")
+        .withItemsize(@sizeOf(i32))
+        .withShape(&state.shape)
+        .withStrides(&state.strides)
+        .withInternal(state);
+}
+
+fn matrixRelease(state: *MatrixState, _: py.BufferRef) void {
+    state.releases += 1;
+}
+
+fn matrixSum(state: *MatrixState) i64 {
+    var total: i64 = 0;
+    for (state.data) |value| total += value;
+    return total;
+}
+
+fn matrixGetExports(state: *MatrixState) i64 {
+    return @intCast(state.exports);
+}
+
+fn matrixGetReleases(state: *MatrixState) i64 {
+    return @intCast(state.releases);
+}
+
+// ============================================================================
+// No-dict / slots-only classes
+// ============================================================================
+
+var nodict_init_count: usize = 0;
+var nodict_deinit_count: usize = 0;
+var nodict_clear_count: usize = 0;
+
+const NoDictState = struct {
+    value: i64 = 0,
+    ref: ?py.Object = null,
+
+    pub fn init(self: *NoDictState) void {
+        self.* = .{};
+        nodict_init_count += 1;
+    }
+
+    pub fn deinit(self: *NoDictState) void {
+        py.clearOptional(&self.ref);
+        nodict_deinit_count += 1;
+        self.* = undefined;
+    }
+
+    pub fn traverse(self: *NoDictState, visit: py.c.visitproc, arg: ?*anyopaque) c_int {
+        return py.visitOptional(self.ref, visit, arg);
+    }
+
+    pub fn clear(self: *NoDictState) void {
+        py.clearOptional(&self.ref);
+        nodict_clear_count += 1;
+    }
+};
+
+const nodict_shared_methods = .{
+    .__init__ = py.method(nodictInit, .{ .doc = "Initialize value", .args = &.{"value"} }),
+    .get = py.method(nodictGet, .{ .doc = "Return stored value" }),
+    .set = py.method(nodictSet, .{ .doc = "Set stored value", .args = &.{"value"} }),
+    .value = py.property(.{
+        .doc = "Stored value property.",
+        .get = py.method(nodictValueGet, .{}),
+        .set = py.method(nodictValueSet, .{}),
+    }),
+    .doubled = py.property(.{
+        .doc = "Doubled stored value property.",
+        .get = py.method(nodictDoubledGet, .{}),
+    }),
+    .set_ref = py.method(nodictSetRef, .{ .doc = "Store owned Python reference", .args = &.{"value"} }),
+    .get_ref = py.method(nodictGetRef, .{ .doc = "Return stored Python reference or None" }),
+};
+
+// ziglint-ignore: Z006
+const NoDictBox: type = py.BaseClass(
+    "NoDictBox",
+    "No-dict class with payload, properties, and GC hooks.",
+    nodict_shared_methods,
+).withNoDict().withPayload(NoDictState);
+
+// ziglint-ignore: Z006
+const DictBox: type = py.BaseClass(
+    "DictBox",
+    "Dict-enabled comparison class with the same payload and hooks.",
+    nodict_shared_methods,
+).withPayload(NoDictState);
+
+fn nodictInit(state: *NoDictState, value: i64) void {
+    state.value = value;
+}
+
+fn nodictGet(state: *NoDictState) i64 {
+    return state.value;
+}
+
+fn nodictSet(state: *NoDictState, value: i64) void {
+    state.value = value;
+}
+
+fn nodictValueGet(state: *NoDictState) i64 {
+    return state.value;
+}
+
+fn nodictValueSet(state: *NoDictState, value: i64) void {
+    state.value = value;
+}
+
+fn nodictDoubledGet(state: *NoDictState) i64 {
+    return state.value * 2;
+}
+
+fn nodictSetRef(state: *NoDictState, value: py.Object) void {
+    const next = value.incref();
+    const old = state.ref;
+    state.ref = next;
+    if (old) |obj| obj.deinit();
+}
+
+fn nodictGetRef(state: *NoDictState) ?py.Object {
+    if (state.ref) |obj| return obj.incref();
+    return null;
+}
+
+// Non-GC no-dict class for testing deallocation and subclass cycles.
+
+var nodict_plain_deinit_count: usize = 0;
+
+const NoDictPlainState = struct {
+    value: i64 = 0,
+
+    pub fn deinit(self: *NoDictPlainState) void {
+        nodict_plain_deinit_count += 1;
+        self.* = undefined;
+    }
+};
+
+// ziglint-ignore: Z006
+const NoDictPlain: type = py.BaseClass("NoDictPlain", "Non-GC no-dict class with a plain payload.", .{
+    .__init__ = py.method(nodictPlainInit, .{ .doc = "Initialize value", .args = &.{"value"} }),
+    .get = py.method(nodictPlainGet, .{ .doc = "Return stored value" }),
+}).withPayload(NoDictPlainState).withNoDict();
+
+fn nodictPlainInit(state: *NoDictPlainState, value: i64) void {
+    state.value = value;
+}
+
+fn nodictPlainGet(state: *NoDictPlainState) i64 {
+    return state.value;
+}
+
+// ============================================================================
+// Buffer and no-dict module helpers
+// ============================================================================
+
+fn bufferWithFlags(obj: py.Object, flags: i64) !usize {
+    if (flags < 0 or flags > std.math.maxInt(c_int)) {
+        return py.raise(.ValueError, "invalid buffer flags");
+    }
+    var buffer: py.Buffer = .{ .view = try py.ffi.PyBuffer.get(obj.ptr, @intCast(flags)) };
+    defer buffer.release();
+    return buffer.len();
+}
+
+fn isizeSliceTuple(ptr: [*c]const py.c.Py_ssize_t, count: c_int) !?py.Tuple {
+    if (ptr == null or count <= 0) return null;
+    const n: usize = @intCast(count);
+    const raw: [*]const isize = @ptrCast(ptr);
+    const value: py.Tuple = try .fromSlice(isize, raw[0..n]);
+    return value;
+}
+
+fn bufferDescribe(obj: py.Object, flags: i64) !py.Tuple {
+    if (flags < 0 or flags > std.math.maxInt(c_int)) {
+        return py.raise(.ValueError, "invalid buffer flags");
+    }
+    var buffer: py.Buffer = .{ .view = try py.ffi.PyBuffer.get(obj.ptr, @intCast(flags)) };
+    defer buffer.release();
+    const view = buffer.view;
+    const format_text: ?[]const u8 = if (view.format != null)
+        std.mem.span(@as([*:0]const u8, @ptrCast(view.format)))
+    else
+        null;
+    const shape_tuple: ?py.Tuple = try isizeSliceTuple(view.shape, view.ndim);
+    errdefer if (shape_tuple) |tuple| tuple.deinit();
+    const strides_tuple: ?py.Tuple = try isizeSliceTuple(view.strides, view.ndim);
+    errdefer if (strides_tuple) |tuple| tuple.deinit();
+    const result: py.Tuple = try .from(.{
+        buffer.len(),
+        view.itemsize,
+        view.readonly != 0,
+        view.ndim,
+        format_text,
+        shape_tuple,
+        strides_tuple,
+    });
+    if (shape_tuple) |tuple| tuple.deinit();
+    if (strides_tuple) |tuple| tuple.deinit();
+    return result;
+}
+
+fn getBufferDeinitCount() usize {
+    return buffer_deinit_count;
+}
+
+fn resetBufferCounts() void {
+    buffer_deinit_count = 0;
+}
+
+fn makeNoDictNew() !py.Object {
+    return NoDictBox.new();
+}
+
+fn makeNoDictWithPayload(value: i64) !py.Object {
+    return NoDictBox.newWithPayload(.{ .value = value });
+}
+
+fn nodictPayloadFrom(obj: py.Object) !i64 {
+    const state = try NoDictBox.payloadFrom(obj);
+    return state.value;
+}
+
+fn nodictPayloadFromOrNull(obj: py.Object) ?i64 {
+    const state = NoDictBox.payloadFromOrNull(obj) orelse return null;
+    return state.value;
+}
+
+fn getNodictInitCount() usize {
+    return nodict_init_count;
+}
+
+fn getNodictDeinitCount() usize {
+    return nodict_deinit_count;
+}
+
+fn getNodictClearCount() usize {
+    return nodict_clear_count;
+}
+
+fn resetNodictCounts() void {
+    nodict_init_count = 0;
+    nodict_deinit_count = 0;
+    nodict_clear_count = 0;
+}
+
+fn getNodictPlainDeinitCount() usize {
+    return nodict_plain_deinit_count;
+}
+
+fn resetNodictPlainCounts() void {
+    nodict_plain_deinit_count = 0;
 }

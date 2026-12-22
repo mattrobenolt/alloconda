@@ -217,23 +217,61 @@ pub fn managedDictGcEnabled() bool {
     return has_visit and has_clear and @hasDecl(c, "PyObject_GC_Del");
 }
 
-pub fn classBaseSize() usize {
-    return if (comptime managedDictGcEnabled())
-        @sizeOf(c.PyObject)
-    else
-        @sizeOf(DefaultTypeStorage);
+/// Instance layout metadata for a class.
+pub const ClassLayout = struct {
+    /// Bytes before inline payload storage. Includes the inline dict pointer on
+    /// Python <3.12 for dict-enabled classes and excludes it for no-dict
+    /// classes.
+    base_size: usize,
+    /// Whether instances carry a Python instance dictionary.
+    has_dict: bool,
+};
+
+/// Base instance size for a dict-enabled or no-dict class.
+pub fn classBaseSizeFor(has_dict: bool) usize {
+    if (comptime managedDictGcEnabled()) return @sizeOf(c.PyObject);
+    if (has_dict) return @sizeOf(DefaultTypeStorage);
+    return @sizeOf(c.PyObject);
 }
 
-/// Offset from the start of an object to its inline payload storage.
+pub fn classBaseSize() usize {
+    return classBaseSizeFor(true);
+}
+
+/// Build the instance layout for a class.
+pub fn classLayout(has_dict: bool) ClassLayout {
+    return .{
+        .base_size = classBaseSizeFor(has_dict),
+        .has_dict = has_dict,
+    };
+}
+
+/// Layout used by classes that keep the default instance dictionary.
+pub const default_class_layout: ClassLayout = .{
+    .base_size = classBaseSize(),
+    .has_dict = true,
+};
+
+/// Offset from the start of an object to its inline payload storage for a layout.
+pub fn payloadOffsetFor(alignment: usize, layout: ClassLayout) usize {
+    return mem.alignForward(usize, layout.base_size, alignment);
+}
+
+/// Offset from the start of a default (dict-enabled) object to its inline payload storage.
 pub fn payloadOffset(alignment: usize) usize {
-    return mem.alignForward(usize, classBaseSize(), alignment);
+    return payloadOffsetFor(alignment, default_class_layout);
 }
 
 /// Unchecked inline payload pointer for a known payload-class instance.
-pub fn payloadPtrFor(comptime Payload: type, obj: *c.PyObject) *Payload {
-    const offset = comptime payloadOffset(@alignOf(Payload));
+pub fn payloadPtrForLayout(comptime Payload: type, obj: *c.PyObject, comptime layout: ClassLayout) *Payload {
+    const offset = comptime payloadOffsetFor(@alignOf(Payload), layout);
     const base_ptr: [*]u8 = @ptrCast(obj);
     return @ptrCast(@alignCast(base_ptr + offset));
+}
+
+/// Unchecked inline payload pointer for a default-layout payload-class instance.
+pub fn payloadPtrFor(comptime Payload: type, obj: *c.PyObject) *Payload {
+    return payloadPtrForLayout(Payload, obj, default_class_layout);
 }
 
 /// Checked inline payload pointer for a handler receiver.
@@ -241,8 +279,12 @@ pub fn payloadPtrFor(comptime Payload: type, obj: *c.PyObject) *Payload {
 /// Verifies the object's type basicsize covers the inline payload layout and
 /// raises TypeError instead of reading out of bounds when a handler is
 /// attached to the wrong class or a class without a payload.
-pub fn checkedPayloadPtr(comptime Payload: type, obj: *c.PyObject) errors.PyError!*Payload {
-    const offset = comptime payloadOffset(@alignOf(Payload));
+pub fn checkedPayloadPtrWithLayout(
+    comptime Payload: type,
+    obj: *c.PyObject,
+    comptime layout: ClassLayout,
+) errors.PyError!*Payload {
+    const offset = comptime payloadOffsetFor(@alignOf(Payload), layout);
     const required = offset + @sizeOf(Payload);
     const type_obj = PyType.typePtr(obj);
     const basicsize = type_obj.tp_basicsize;
@@ -253,7 +295,12 @@ pub fn checkedPayloadPtr(comptime Payload: type, obj: *c.PyObject) errors.PyErro
             .{@typeName(Payload)},
         );
     }
-    return payloadPtrFor(Payload, obj);
+    return payloadPtrForLayout(Payload, obj, layout);
+}
+
+/// Checked inline payload pointer for a default-layout handler receiver.
+pub fn checkedPayloadPtr(comptime Payload: type, obj: *c.PyObject) errors.PyError!*Payload {
+    return checkedPayloadPtrWithLayout(Payload, obj, default_class_layout);
 }
 
 /// C API analog: PyObject_VisitManagedDict / PyObject_ClearManagedDict helpers.

@@ -20,6 +20,8 @@ across Python versions and platforms.
 | `test_objects.py` | Object methods, attributes, callables, type checks |
 | `test_classes.py` | Class definitions, self parameter, multiple classes |
 | `test_properties.py` | Property descriptors (get/set/delete, read-only, write-only, delete-only) |
+| `test_buffer.py` | Buffer protocol slots (`bf_getbuffer`/`bf_releasebuffer`), flags, shape/strides, release lifecycle |
+| `test_nodict.py` | No-dict/slots-only classes, payload layout, subclass and GC behavior |
 | `test_lifecycle.py` | Payload lifecycle hooks and GC integration |
 | `test_async.py` | Async protocol slots (`__await__`, `__aiter__`, `__anext__`) |
 | `test_interop.py` | Python module imports and method calls |

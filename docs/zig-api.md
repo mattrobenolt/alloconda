@@ -275,7 +275,8 @@ fn box_set(state: *BoxState, value: i64) !void {
 ```
 
 `*Payload` receivers work for `py.method`, `py.property` getters/setters/
-deleters, `__init__`, `__call__`, `__del__`, and unary/binary dunder slots.
+deleters, `py.buffer` get/release handlers, `__init__`, `__call__`, `__del__`,
+and unary/binary dunder slots.
 The wrapper resolves the pointer with the same layout as `payloadFrom` and
 checks the instance's `tp_basicsize` before reading; attaching such a handler to
 a class without a payload (or one too small for it) raises `TypeError` at call
@@ -405,6 +406,44 @@ instances restore their Python-level attributes (inline payload state is not
 serialized). Declaring an explicit `__dict__` member in the class methods
 struct suppresses the automatic descriptor.
 
+### No-dict (slots-only) classes
+
+Call `.withNoDict()` (or its alias `.withSlots()`) on a `py.Class`/`py.BaseClass`
+result to disable per-instance dictionaries:
+
+```zig
+const State = struct {
+    value: i64 = 0,
+};
+
+const SlotsOnly = py.Class("SlotsOnly", "Class without an instance dict.", .{
+    .get = py.method(getValue, .{}),
+}).withNoDict().withPayload(State);
+
+fn getValue(state: *State) !i64 {
+    return state.value;
+}
+```
+
+`.withNoDict()` and `.withPayload(...)` can be chained in either order. On
+Python 3.12+ the type omits `Py_TPFLAGS_MANAGED_DICT` and the automatic
+`__dict__` getset descriptor; on Python 3.11 it omits `tp_dictoffset` and the
+`__dict__` member. Instances reject dynamic attributes (`obj.x = 1` raises
+`AttributeError`), `obj.__dict__` raises `AttributeError`, and `vars(obj)`
+raises `TypeError`. Methods, properties, `Class.payloadFrom` /
+`payloadFromOrNull`, direct `*Payload` receivers, `Class.new()` /
+`newWithPayload()`, and payload GC hooks continue to work, and instance
+allocation is smaller because no dict storage (or managed-dict preheader) is
+reserved. Classes keep the default dict-enabled behavior unless `.withNoDict()`
+is used.
+
+A no-dict class is GC-tracked only when its payload defines
+`traverse`/`clear`; otherwise it allocates as a plain non-GC object. Python
+subclasses follow normal Python rules: a subclass without `__slots__` gets its
+own instance dictionary (and is GC-tracked by CPython), while
+`class Sub(Base): __slots__ = ()` remains dict-free. The inherited payload
+stays at the base class's layout offset.
+
 ### Payload lifecycle and GC hooks
 
 Payload types can opt into lifecycle hooks by exposing public declarations with
@@ -466,6 +505,79 @@ const State = struct {
   the old value.
 - Payloads without any hooks keep the existing allocation and deallocation
   paths with no added GC tracking or callbacks.
+
+### Buffer protocol slots
+
+Add `.__buffer__ = py.buffer(.{ ... })` to a class methods struct to install
+low-level `Py_bf_getbuffer` / `Py_bf_releasebuffer` slots. Buffer handlers are
+plain functions rather than `py.method` specs, and receive either `py.Object`
+or a direct `*Payload` receiver:
+
+```zig
+const ByteState = struct {
+    data: [16]u8 = @splat(0),
+    len: usize = 0,
+    readonly: bool = false,
+};
+
+const ByteBox = py.Class("ByteBox", "Exports a byte buffer.", .{
+    .__buffer__ = py.buffer(.{
+        .get = byteGet,
+        .release = byteRelease,
+    }),
+}).withPayload(ByteState);
+
+fn byteGet(state: *ByteState, flags: py.BufferFlags) py.PyError!py.BufferView {
+    if (flags.isWritable() and state.readonly) {
+        return py.raise(.BufferError, "Object is not writable.");
+    }
+    return py.BufferView.fromSlice(state.data[0..state.len]).withInternal(state);
+}
+
+fn byteRelease(state: *ByteState, view: py.BufferRef) void {
+    _ = state;
+    _ = view;
+}
+```
+
+- `get` has the signature
+  `fn(self: py.Object, flags: py.BufferFlags) py.PyError!py.BufferView` or
+  `fn(state: *Payload, flags: py.BufferFlags) py.PyError!py.BufferView`.
+  Returning `py.BufferView` without an error union is also accepted.
+- `release` is optional and has the signature
+  `fn(self: py.Object, view: py.BufferRef) void` or
+  `fn(state: *Payload, view: py.BufferRef) void`. It may also return
+  `py.PyError!void`; release errors are reported with
+  `PyErr_WriteUnraisable` because CPython's `PyBuffer_Release` cannot propagate
+  exceptions.
+- `py.BufferFlags` wraps the requested `PyBUF_*` flags and provides
+  `isWritable`, `hasFormat`, `hasNd`, `hasStrides`, `hasIndirect`,
+  `isCContiguous`, `isFContiguous`, `isAnyContiguous`, and the raw `flags`
+  value via `.raw`.
+- `py.BufferView` describes an exported buffer with `buf`, `len`, `itemsize`,
+  `readonly`, `format`, `ndim`, `shape`, `strides`, `suboffsets`, and
+  `internal`. Constructors and builders include `fromSlice`, `fromConstSlice`,
+  `withReadonly`, `withFormat`, `withItemsize`, `withShape`, `withStrides`,
+  `withSuboffsets`, and `withInternal`; the fields are public for arbitrary
+  buffers. The wrapper validates flags, fills only the requested metadata,
+  defaults a requested format to `"B"` and a 1-D byte view's shape/strides to
+  `(&len, &itemsize)` when those flags are requested, and raises `BufferError`
+  when a writable request targets a readonly view.
+- On success the wrapper sets `Py_buffer.obj` to the exporting object and
+  increments its reference count. A `BufferView` with `itemsize > 1` or
+  `ndim > 1` must supply explicit `shape` (and `strides` when `PyBUF_STRIDES`
+  is requested) arrays. The `buf`, `format`, `shape`, `strides`, and
+  `suboffsets` memory must remain valid until release; object payload storage
+  and module-level constants are safe because the export owns a reference to
+  the object. Handler side effects before a failed export are not rolled back.
+- `py.BufferRef` is the read-only view passed to `release`, exposing `buf`,
+  `len`, `itemsize`, `readonly`, `ndim`, `format`, `shape`, `strides`,
+  `suboffsets`, `internal`, `rawPtr`, and `toView`. CPython drops the
+  `Py_buffer.obj` reference after the release callback returns, so the
+  exporting object and its payload are still valid during release.
+- The slot constants come from the target's translated Python headers, so the
+  same bindings work across Python 3.11–3.15 (including the 3.15 slot
+  renumbering).
 
 ### Async protocol slots
 
@@ -650,8 +762,8 @@ Never touch Python objects or borrow Python slices while the GIL is released.
 ## Wrapper types
 
 Prefer the alloconda wrapper types (`py.Object`, `py.List`, `py.Dict`, `py.Tuple`,
-`py.Bytes`, `py.BytesView`, `py.Sequence`, `py.Iterator`) instead of raw CPython
-calls. Use `py.ffi.c` only when the wrappers do not expose what you need. For
+`py.Bytes`, `py.BytesView`, `py.Buffer`, `py.BufferView`, `py.BufferRef`,
+`py.BufferFlags`, `py.Sequence`, `py.Iterator`) instead of raw CPython calls. Use `py.ffi.c` only when the wrappers do not expose what you need. For
 bytes-like inputs, `py.Bytes.fromObjectOwned` accepts bytes or buffer-capable
 objects, copying when needed to return owned bytes. Use `py.BytesView` for
 zero-copy access to bytes or buffer-backed inputs. `py.StrOrBytes` accepts

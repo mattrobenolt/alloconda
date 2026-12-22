@@ -129,7 +129,7 @@ pub const Module = struct {
                     ));
                 }
             }
-            break :blk buildMethodDefs(methods);
+            break :blk buildMethodDefs(methods, ffi.default_class_layout);
         };
         return self.withMethods(&defs);
     }
@@ -348,52 +348,24 @@ fn qualifyException(comptime def: ExceptionDef) PyException {
 const PyClass = struct {
     name: [:0]const u8,
     attr_name: [:0]const u8,
-    slots: [*c]const c.PyType_Slot,
-    slot_config: SlotConfig,
+    slots: [*c]const c.PyType_Slot = null,
+    slot_config: SlotConfig = .{},
     doc: ?[:0]const u8,
     is_basetype: bool = false,
+    no_dict: bool = false,
     type_ref: ?*?*c.PyTypeObject = null,
     payload: ?PayloadInfo = null,
 
     fn create(self: *const PyClass) PyError!*c.PyObject {
+        const layout = layoutFor(self.*);
         var spec: c.PyType_Spec = .{
             .name = @ptrCast(self.name.ptr),
-            .basicsize = @intCast(classBasicSize(self.payload)),
+            .basicsize = @intCast(classBasicSize(self.payload, layout)),
             .itemsize = 0,
             .flags = self.classFlags(),
             .slots = @constCast(self.slots),
         };
         return PyType.fromSpec(&spec);
-    }
-
-    /// Attach a Zig payload type stored inline with the Python object.
-    pub fn withPayload(comptime self: PyClass, comptime Payload: type) PyClass {
-        const hooks = comptime payloadHooks(Payload);
-        if (comptime hooks.init and self.slot_config.new != null) {
-            @compileError(fmt.comptimePrint(
-                "payload type {s} defines 'init', but class '{s}' defines a custom __new__; " ++
-                    "payload init cannot be combined with custom __new__: " ++
-                    "initialize the payload in __new__ or remove init",
-                .{ @typeName(Payload), self.name },
-            ));
-        }
-        var next = self;
-        next.payload = .{
-            .size = @sizeOf(Payload),
-            .alignment = @alignOf(Payload),
-            .has_gc = hooks.gc,
-        };
-        if (comptime hooks.init or hooks.deinit or hooks.gc) {
-            next.slots = classSlotsFor(Payload, self.slot_config, self.doc);
-        }
-        return next;
-    }
-
-    /// Attach a runtime slot to store the created PyTypeObject pointer.
-    fn withTypeRef(comptime self: PyClass, ref: *?*c.PyTypeObject) PyClass {
-        var next = self;
-        next.type_ref = ref;
-        return next;
     }
 
     fn addToModule(self: *const PyClass, module_obj: *c.PyObject, module_name: []const u8) PyError!void {
@@ -404,12 +376,14 @@ const PyClass = struct {
         try setTypeModule(type_obj, module_name);
         if (self.type_ref) |slot| slot.* = @ptrCast(type_obj);
 
-        // For Python <3.12, we need to set tp_dictoffset manually after type creation.
-        // This enables attribute storage via __dict__. The slot API doesn't support
+        // For Python <3.12, we need to set tp_dictoffset manually after type
+        // creation for dict-enabled classes. The slot API doesn't support
         // setting tp_dictoffset directly, so we modify the type object here.
         if (comptime !managedDictGcEnabled()) {
             const tp: *c.PyTypeObject = @ptrCast(type_obj);
-            tp.tp_dictoffset = default_dict_offset;
+            if (!self.no_dict) {
+                tp.tp_dictoffset = default_dict_offset;
+            }
             // Set __doc__ via the attribute API for heap types on Python <3.12.
             // For heap types, Python stores __doc__ in the type dict, not tp_doc.
             // Setting tp_doc directly doesn't update the dict entry.
@@ -430,10 +404,16 @@ const PyClass = struct {
         var flags: c_uint = @intCast(c.Py_TPFLAGS_DEFAULT);
         if (self.is_basetype) flags |= @intCast(c.Py_TPFLAGS_BASETYPE);
 
-        // Only use MANAGED_DICT when we have the GC helpers to support it.
-        // Python 3.11 has the flag but lacks PyObject_VisitManagedDict/ClearManagedDict,
-        // so we must not set it there or we get segfaults during GC.
-        if (comptime managedDictGcEnabled()) {
+        if (self.no_dict) {
+            // No managed dict and no inline dict storage, so only GC-track the
+            // type when the payload itself participates in GC.
+            if (self.payload) |payload| {
+                if (payload.has_gc) flags |= @intCast(c.Py_TPFLAGS_HAVE_GC);
+            }
+        } else if (comptime managedDictGcEnabled()) {
+            // Only use MANAGED_DICT when we have the GC helpers to support it.
+            // Python 3.11 has the flag but lacks PyObject_VisitManagedDict/ClearManagedDict,
+            // so we must not set it there or we get segfaults during GC.
             flags |= @intCast(c.Py_TPFLAGS_MANAGED_DICT);
             flags |= @intCast(c.Py_TPFLAGS_HAVE_GC);
         } else if (self.payload) |payload| {
@@ -444,15 +424,20 @@ const PyClass = struct {
     }
 };
 
-fn ClassImpl(comptime Payload: type, comptime base: PyClass) type {
+fn layoutFor(class_def: PyClass) ffi.ClassLayout {
+    return ffi.classLayout(!class_def.no_dict);
+}
+
+fn ClassImpl(
+    comptime Payload: type,
+    comptime base: PyClass,
+    comptime methods: anytype,
+) type {
+    const layout = comptime layoutFor(base);
     return struct {
         var type_ref: ?*c.PyTypeObject = null;
 
-        pub const class: PyClass = blk: {
-            var next = base.withTypeRef(&type_ref);
-            if (Payload != void) next = next.withPayload(Payload);
-            break :blk next;
-        };
+        pub const class: PyClass = finalizeClass(Payload, base, methods, &type_ref);
 
         /// Typed instance wrapper for this class.
         pub const Ref = struct {
@@ -469,7 +454,24 @@ fn ClassImpl(comptime Payload: type, comptime base: PyClass) type {
         pub fn withPayload(comptime Next: type) type {
             if (Payload != void) @compileError("withPayload already set for this class");
             _ = comptime payloadHooks(Next);
-            return ClassImpl(Next, base);
+            return ClassImpl(Next, base, methods);
+        }
+
+        /// Return a new class wrapper that disables instance dictionaries.
+        ///
+        /// Instances reject dynamic attributes and `__dict__`; methods,
+        /// properties, payloads, and GC hooks continue to work.
+        pub fn withNoDict() type {
+            var next_base = base;
+            next_base.no_dict = true;
+            return ClassImpl(Payload, next_base, methods);
+        }
+
+        /// Alias for `withNoDict`: treat the class as slots-only.
+        pub fn withSlots() type {
+            var next_base = base;
+            next_base.no_dict = true;
+            return ClassImpl(Payload, next_base, methods);
         }
 
         /// Create a new instance of this class via PyType_GenericNew.
@@ -477,11 +479,12 @@ fn ClassImpl(comptime Payload: type, comptime base: PyClass) type {
         pub fn new() PyError!Object {
             const type_ptr = type_ref.?;
             if (comptime Payload != void and payloadHooks(Payload).init) {
-                const obj = PayloadRuntime(Payload).new(type_ptr, null, null) orelse
+                const obj = PayloadRuntime(Payload, layout).new(type_ptr, null, null) orelse
                     return error.PythonError;
                 return .owned(obj);
             }
-            return Object.borrowed(@ptrCast(type_ptr)).newInstance(null, null);
+            const obj = typeNewImpl(layout, type_ptr, null, null) orelse return error.PythonError;
+            return .owned(obj);
         }
 
         /// Create a new instance directly from an initialized payload.
@@ -497,7 +500,8 @@ fn ClassImpl(comptime Payload: type, comptime base: PyClass) type {
 
         fn rawNew() PyError!Object {
             const type_ptr = type_ref.?;
-            return Object.borrowed(@ptrCast(type_ptr)).newInstance(null, null);
+            const obj = typeNewImpl(layout, type_ptr, null, null) orelse return error.PythonError;
+            return .owned(obj);
         }
 
         /// Return a checked instance wrapper (accepts subclasses).
@@ -548,7 +552,7 @@ fn ClassImpl(comptime Payload: type, comptime base: PyClass) type {
 
         fn payloadPtr(obj: *c.PyObject) *Payload {
             if (Payload == void) @compileError("class has no payload");
-            return payloadPtrFor(Payload, obj);
+            return payloadPtrFor(Payload, obj, layout);
         }
     };
 }
@@ -556,6 +560,8 @@ fn ClassImpl(comptime Payload: type, comptime base: PyClass) type {
 const SlotConfig = struct {
     methods: ?*anyopaque = null,
     getset: ?*anyopaque = null,
+    bf_getbuffer: ?*anyopaque = null,
+    bf_releasebuffer: ?*anyopaque = null,
     call: ?*anyopaque = null,
     init: ?*anyopaque = null,
     new: ?*anyopaque = null,
@@ -621,85 +627,86 @@ const SlotConfig = struct {
     nb_inplace_matrix_multiply: ?*anyopaque = null,
 };
 
-fn buildSlotConfig(comptime methods: anytype) SlotConfig {
+fn buildSlotConfig(comptime methods: anytype, comptime layout: ffi.ClassLayout) SlotConfig {
     const MethodsType = @TypeOf(methods);
-    const call_slot = comptime findCallSlot(methods);
+    const call_slot = comptime findCallSlot(methods, layout);
+    const buffer_spec = comptime method_mod.findBufferSpec(methods);
 
     const init_slot = if (comptime @hasField(MethodsType, "__init__")) blk: {
         const spec = @field(methods, "__init__");
         const Func = @TypeOf(spec.func);
         const kind = @TypeOf(spec).kind;
-        break :blk initSlotFromSpec(Func, kind, spec);
+        break :blk initSlotFromSpec(Func, kind, spec, layout);
     } else null;
 
     const new_slot = if (comptime @hasField(MethodsType, "__new__")) blk: {
         const spec = @field(methods, "__new__");
         const Func = @TypeOf(spec.func);
         const kind = @TypeOf(spec).kind;
-        break :blk newSlotFromSpec(Func, kind, spec);
+        break :blk newSlotFromSpec(Func, kind, spec, layout);
     } else null;
 
     const del_slot = if (comptime @hasField(MethodsType, "__del__")) blk: {
         const spec = @field(methods, "__del__");
         const Func = @TypeOf(spec.func);
         const kind = @TypeOf(spec).kind;
-        break :blk delSlotFromSpec(Func, kind, spec);
+        break :blk delSlotFromSpec(Func, kind, spec, layout);
     } else null;
 
     const repr_slot = if (comptime @hasField(MethodsType, "__repr__")) blk: {
         const spec = @field(methods, "__repr__");
         const Func = @TypeOf(spec.func);
         const kind = @TypeOf(spec).kind;
-        break :blk unarySlotFromSpec(Func, kind, spec, "__repr__");
+        break :blk unarySlotFromSpec(Func, kind, spec, "__repr__", layout);
     } else null;
 
     const str_slot = if (comptime @hasField(MethodsType, "__str__")) blk: {
         const spec = @field(methods, "__str__");
         const Func = @TypeOf(spec.func);
         const kind = @TypeOf(spec).kind;
-        break :blk unarySlotFromSpec(Func, kind, spec, "__str__");
+        break :blk unarySlotFromSpec(Func, kind, spec, "__str__", layout);
     } else null;
 
     const hash_slot = if (comptime @hasField(MethodsType, "__hash__")) blk: {
         const spec = @field(methods, "__hash__");
         const Func = @TypeOf(spec.func);
         const kind = @TypeOf(spec).kind;
-        break :blk hashSlotFromSpec(Func, kind, spec, "__hash__");
+        break :blk hashSlotFromSpec(Func, kind, spec, "__hash__", layout);
     } else null;
 
     const iter_slot = if (comptime @hasField(MethodsType, "__iter__")) blk: {
         const spec = @field(methods, "__iter__");
         const Func = @TypeOf(spec.func);
         const kind = @TypeOf(spec).kind;
-        break :blk unarySlotFromSpec(Func, kind, spec, "__iter__");
+        break :blk unarySlotFromSpec(Func, kind, spec, "__iter__", layout);
     } else null;
 
     const iternext_slot = if (comptime @hasField(MethodsType, "__next__")) blk: {
         const spec = @field(methods, "__next__");
         const Func = @TypeOf(spec.func);
         const kind = @TypeOf(spec).kind;
-        break :blk unarySlotFromSpec(Func, kind, spec, "__next__");
+        break :blk unarySlotFromSpec(Func, kind, spec, "__next__", layout);
     } else null;
 
     const am_await_slot = if (comptime @hasField(MethodsType, "__await__")) blk: {
         const spec = @field(methods, "__await__");
         const Func = @TypeOf(spec.func);
         const kind = @TypeOf(spec).kind;
-        break :blk unarySlotFromSpec(Func, kind, spec, "__await__");
+        break :blk unarySlotFromSpec(Func, kind, spec, "__await__", layout);
     } else null;
 
     const am_aiter_slot = if (comptime @hasField(MethodsType, "__aiter__")) blk: {
         const spec = @field(methods, "__aiter__");
         const Func = @TypeOf(spec.func);
         const kind = @TypeOf(spec).kind;
-        break :blk unarySlotFromSpec(Func, kind, spec, "__aiter__");
+        break :blk unarySlotFromSpec(Func, kind, spec, "__aiter__", layout);
     } else null;
 
     const am_anext_slot = if (comptime @hasField(MethodsType, "__anext__")) blk: {
         const spec = @field(methods, "__anext__");
         const Func = @TypeOf(spec.func);
         const kind = @TypeOf(spec).kind;
-        break :blk unarySlotFromSpec(Func, kind, spec, "__anext__");
+        break :blk unarySlotFromSpec(Func, kind, spec, "__anext__", layout);
     } else null;
 
     const GetAttrSpecs = struct {
@@ -713,7 +720,7 @@ fn buildSlotConfig(comptime methods: anytype) SlotConfig {
             null;
     };
 
-    const getattro_slot = getAttrSlotFromSpecs(GetAttrSpecs);
+    const getattro_slot = getAttrSlotFromSpecs(GetAttrSpecs, layout);
 
     const SetAttrSpecs = struct {
         pub const set = if (@hasField(MethodsType, "__setattr__"))
@@ -726,13 +733,13 @@ fn buildSlotConfig(comptime methods: anytype) SlotConfig {
             null;
     };
 
-    const setattro_slot = setAttrSlotFromSpecs(SetAttrSpecs);
+    const setattro_slot = setAttrSlotFromSpecs(SetAttrSpecs, layout);
 
     const descr_get_slot = if (comptime @hasField(MethodsType, "__get__")) blk: {
         const spec = @field(methods, "__get__");
         const Func = @TypeOf(spec.func);
         const kind = @TypeOf(spec).kind;
-        break :blk descrGetSlotFromSpec(Func, kind, spec, "__get__");
+        break :blk descrGetSlotFromSpec(Func, kind, spec, "__get__", layout);
     } else null;
 
     const DescrSetSpecs = struct {
@@ -740,13 +747,13 @@ fn buildSlotConfig(comptime methods: anytype) SlotConfig {
         pub const del = if (@hasField(MethodsType, "__delete__")) @field(methods, "__delete__") else null;
     };
 
-    const descr_set_slot = descrSetSlotFromSpecs(DescrSetSpecs);
+    const descr_set_slot = descrSetSlotFromSpecs(DescrSetSpecs, layout);
 
     const contains_slot = if (comptime @hasField(MethodsType, "__contains__")) blk: {
         const spec = @field(methods, "__contains__");
         const Func = @TypeOf(spec.func);
         const kind = @TypeOf(spec).kind;
-        break :blk boolBinarySlotFromSpec(Func, kind, spec, "__contains__");
+        break :blk boolBinarySlotFromSpec(Func, kind, spec, "__contains__", layout);
     } else null;
 
     const RichCompareSpecs = struct {
@@ -758,7 +765,7 @@ fn buildSlotConfig(comptime methods: anytype) SlotConfig {
         pub const ge = if (@hasField(MethodsType, "__ge__")) @field(methods, "__ge__") else null;
     };
 
-    const richcompare_slot = richCompareSlotFromSpecs(RichCompareSpecs);
+    const richcompare_slot = richCompareSlotFromSpecs(RichCompareSpecs, layout);
 
     const MappingSpecs = struct {
         pub const get = if (@hasField(MethodsType, "__getitem__"))
@@ -779,7 +786,7 @@ fn buildSlotConfig(comptime methods: anytype) SlotConfig {
             null;
     };
 
-    const mapping_slots = mappingSlotsFromSpecs(MappingSpecs);
+    const mapping_slots = mappingSlotsFromSpecs(MappingSpecs, layout);
 
     const SequenceSpecs = struct {
         pub const get = if (@hasField(MethodsType, "__getitem__")) @field(methods, "__getitem__") else null;
@@ -842,46 +849,51 @@ fn buildSlotConfig(comptime methods: anytype) SlotConfig {
         pub const imatmul = if (@hasField(MethodsType, "__imatmul__")) @field(methods, "__imatmul__") else null;
     };
 
-    const number_slots = numberSlotsFromSpecs(NumberSpecs);
+    const number_slots = numberSlotsFromSpecs(NumberSpecs, layout);
 
     const seq_item_slot = if (comptime @hasField(MethodsType, "__getitem__")) blk: {
         const spec = @field(methods, "__getitem__");
         const Func = @TypeOf(spec.func);
         const kind = @TypeOf(spec).kind;
-        break :blk seqItemSlotFromSpec(Func, kind, spec, "__getitem__");
+        break :blk seqItemSlotFromSpec(Func, kind, spec, "__getitem__", layout);
     } else null;
 
-    const seq_ass_item_slot = seqAssItemSlotFromSpecs(SequenceSpecs);
+    const seq_ass_item_slot = seqAssItemSlotFromSpecs(SequenceSpecs, layout);
 
     const seq_concat_slot = if (comptime @hasField(MethodsType, "__add__")) blk: {
         const spec = @field(methods, "__add__");
         const Func = @TypeOf(spec.func);
         const kind = @TypeOf(spec).kind;
-        break :blk method_mod.binarySlotFromSpec(Func, kind, spec, "__add__");
+        break :blk method_mod.binarySlotFromSpec(Func, kind, spec, "__add__", layout);
     } else null;
 
     const seq_repeat_slot = if (comptime @hasField(MethodsType, "__mul__")) blk: {
         const spec = @field(methods, "__mul__");
         const Func = @TypeOf(spec.func);
         const kind = @TypeOf(spec).kind;
-        break :blk seqRepeatSlotFromSpec(Func, kind, spec, "__mul__");
+        break :blk seqRepeatSlotFromSpec(Func, kind, spec, "__mul__", layout);
     } else null;
 
     const seq_inplace_concat_slot = if (comptime @hasField(MethodsType, "__iadd__")) blk: {
         const spec = @field(methods, "__iadd__");
         const Func = @TypeOf(spec.func);
         const kind = @TypeOf(spec).kind;
-        break :blk method_mod.binarySlotFromSpec(Func, kind, spec, "__iadd__");
+        break :blk method_mod.binarySlotFromSpec(Func, kind, spec, "__iadd__", layout);
     } else null;
 
     const seq_inplace_repeat_slot = if (comptime @hasField(MethodsType, "__imul__")) blk: {
         const spec = @field(methods, "__imul__");
         const Func = @TypeOf(spec.func);
         const kind = @TypeOf(spec).kind;
-        break :blk seqRepeatSlotFromSpec(Func, kind, spec, "__imul__");
+        break :blk seqRepeatSlotFromSpec(Func, kind, spec, "__imul__", layout);
     } else null;
 
+    const buffer_get = if (buffer_spec) |spec| slotPtr(spec.getFor(layout.has_dict)) else null;
+    const buffer_release = if (buffer_spec) |spec| slotPtr(spec.releaseFor(layout.has_dict)) else null;
+
     return .{
+        .bf_getbuffer = buffer_get,
+        .bf_releasebuffer = buffer_release,
         .call = call_slot,
         .init = init_slot,
         .new = new_slot,
@@ -974,38 +986,64 @@ fn DefineClassRef(
     comptime doc: ?[:0]const u8,
     comptime methods: anytype,
 ) type {
-    const base = defineClass(is_basetype, name, doc, methods);
-    return ClassImpl(void, base);
+    const base = defineClass(is_basetype, name, doc);
+    return ClassImpl(void, base, methods);
 }
 
 fn defineClass(
     comptime is_basetype: bool,
     comptime name: [:0]const u8,
     comptime doc: ?[:0]const u8,
-    comptime methods: anytype,
 ) PyClass {
-    const defs = comptime buildMethodDefs(methods);
-    const methods_ptr: ?*anyopaque = @ptrCast(@constCast(&defs));
-    const getset_ptr = comptime getSetDefsPointer(methods);
-    var slot_config = comptime buildSlotConfig(methods);
-    slot_config.methods = methods_ptr;
-    slot_config.getset = getset_ptr;
-    const slots = classSlotsFor(void, slot_config, doc);
-
     return .{
         .name = name,
         .attr_name = shortTypeName(name),
-        .slots = slots,
-        .slot_config = slot_config,
         .doc = doc,
         .is_basetype = is_basetype,
     };
 }
 
-fn getSetDefsPointer(comptime methods: anytype) ?*anyopaque {
-    if (comptime getSetDefCount(methods) == 1) return null;
+fn finalizeClass(
+    comptime Payload: type,
+    comptime base: PyClass,
+    comptime methods: anytype,
+    ref: *?*c.PyTypeObject,
+) PyClass {
+    const layout = comptime layoutFor(base);
+    const hooks = comptime payloadHooks(Payload);
+    const assembled = comptime blk: {
+        const defs = buildMethodDefs(methods, layout);
+        const methods_ptr: ?*anyopaque = @ptrCast(@constCast(&defs));
+        var slot_config = buildSlotConfig(methods, layout);
+        slot_config.methods = methods_ptr;
+        slot_config.getset = getSetDefsPointer(methods, layout);
+        if (Payload != void and hooks.init and slot_config.new != null) {
+            @compileError(fmt.comptimePrint(
+                "payload type {s} defines 'init', but class '{s}' defines a custom __new__; " ++
+                    "payload init cannot be combined with custom __new__: " ++
+                    "initialize the payload in __new__ or remove init",
+                .{ @typeName(Payload), base.name },
+            ));
+        }
+        var next = base;
+        next.slot_config = slot_config;
+        next.payload = if (Payload != void) .{
+            .size = @sizeOf(Payload),
+            .alignment = @alignOf(Payload),
+            .has_gc = hooks.gc,
+        } else null;
+        next.slots = classSlotsFor(Payload, slot_config, base.doc, layout);
+        break :blk next;
+    };
+    var result = assembled;
+    result.type_ref = ref;
+    return result;
+}
+
+fn getSetDefsPointer(comptime methods: anytype, comptime layout: ffi.ClassLayout) ?*anyopaque {
+    if (comptime getSetDefCount(methods, layout) == 1) return null;
     const wrapper = struct {
-        const value = buildGetSetDefs(methods);
+        const value = buildGetSetDefs(methods, layout);
     };
     return @ptrCast(@constCast(&wrapper.value));
 }
@@ -1038,12 +1076,15 @@ fn setManagedDictDescriptor(
     return c.PyObject_GenericSetDict(obj, value, context);
 }
 
-fn getSetDefCount(comptime methods: anytype) usize {
-    const dict_count: usize = if (shouldAddDictGetSet(methods)) 1 else 0;
+fn getSetDefCount(comptime methods: anytype, comptime layout: ffi.ClassLayout) usize {
+    const dict_count: usize = if (layout.has_dict and shouldAddDictGetSet(methods)) 1 else 0;
     return method_mod.propertyCount(methods) + dict_count + 1;
 }
 
-fn buildGetSetDefs(comptime methods: anytype) [getSetDefCount(methods)]c.PyGetSetDef {
+fn buildGetSetDefs(
+    comptime methods: anytype,
+    comptime layout: ffi.ClassLayout,
+) [getSetDefCount(methods, layout)]c.PyGetSetDef {
     @setEvalBranchQuota(100000);
     const info = @typeInfo(@TypeOf(methods));
     if (info != .@"struct") {
@@ -1051,7 +1092,7 @@ fn buildGetSetDefs(comptime methods: anytype) [getSetDefCount(methods)]c.PyGetSe
     }
 
     const field_names = info.@"struct".field_names;
-    var defs: [getSetDefCount(methods)]c.PyGetSetDef = undefined;
+    var defs: [getSetDefCount(methods, layout)]c.PyGetSetDef = undefined;
     var index: usize = 0;
 
     inline for (field_names) |field_name| {
@@ -1059,8 +1100,8 @@ fn buildGetSetDefs(comptime methods: anytype) [getSetDefCount(methods)]c.PyGetSe
         if (comptime method_mod.isPropertySpec(spec)) {
             defs[index] = .{
                 .name = @ptrCast(cstr(field_name).ptr),
-                .get = spec.get,
-                .set = spec.set,
+                .get = spec.getFor(layout.has_dict),
+                .set = spec.setFor(layout.has_dict),
                 .doc = ffi.cPtr(spec.doc),
                 .closure = null,
             };
@@ -1068,7 +1109,7 @@ fn buildGetSetDefs(comptime methods: anytype) [getSetDefCount(methods)]c.PyGetSe
         }
     }
 
-    if (comptime shouldAddDictGetSet(methods)) {
+    if (comptime layout.has_dict and shouldAddDictGetSet(methods)) {
         defs[index] = .{
             .name = @ptrCast(cstr("__dict__").ptr),
             .get = &c.PyObject_GenericGetDict,
@@ -1093,43 +1134,37 @@ fn classSlotsFor(
     comptime Payload: type,
     comptime slot_config: SlotConfig,
     comptime doc: ?[:0]const u8,
+    comptime layout: ffi.ClassLayout,
 ) [*c]const c.PyType_Slot {
-    // For Python 3.12+, use managed dict with GC support.
-    // For Python 3.11, use tp_dictoffset for __dict__ support.
+    // For Python 3.12+ dict-enabled classes use managed dict with GC support.
+    // For Python 3.11 dict-enabled classes use tp_dictoffset for __dict__
+    // support. No-dict classes omit both and only track GC when payload hooks
+    // require it.
     const managed_gc = comptime managedDictGcEnabled();
     const hooks = comptime payloadHooks(Payload);
-    const has_gc = managed_gc or hooks.gc;
-    const Runtime = PayloadRuntime(Payload);
+    const has_gc = (managed_gc and layout.has_dict) or hooks.gc;
+    const Runtime = PayloadRuntime(Payload, layout);
 
     const new_fn: ?*anyopaque = if (slot_config.new) |custom|
         custom
-    else if (hooks.init)
-        @ptrCast(@constCast(&Runtime.new))
     else
-        @ptrCast(@constCast(&allocondaTypeNew));
-    const dealloc_fn: ?*anyopaque = if (hooks.deinit)
-        @ptrCast(@constCast(&Runtime.dealloc))
-    else
-        @ptrCast(@constCast(&allocondaTypeDealloc));
+        @ptrCast(@constCast(&Runtime.new));
+    const dealloc_fn: ?*anyopaque = @ptrCast(@constCast(&Runtime.dealloc));
     const traverse_fn: ?*anyopaque = if (!has_gc)
         null
-    else if (hooks.gc)
-        @ptrCast(@constCast(&Runtime.traverse))
     else
-        @ptrCast(@constCast(&allocondaTypeTraverse));
+        @ptrCast(@constCast(&Runtime.traverse));
     const clear_fn: ?*anyopaque = if (!has_gc)
         null
-    else if (hooks.gc)
-        @ptrCast(@constCast(&Runtime.clear))
     else
-        @ptrCast(@constCast(&allocondaTypeClear));
+        @ptrCast(@constCast(&Runtime.clear));
     const free_fn: ?*anyopaque = if (has_gc)
         @ptrCast(@constCast(&PyGc.del))
     else
         null;
 
     // For non-managed-dict types (Python <3.12), we use Py_tp_members with a
-    // __dict__ member to enable attribute storage on instances.
+    // __dict__ member to enable attribute storage on dict-enabled instances.
     const members_ptr: ?*anyopaque = @ptrCast(@constCast(&dict_member_def));
 
     const slot_array = buildSlotArray(
@@ -1137,6 +1172,7 @@ fn classSlotsFor(
         doc,
         managed_gc,
         has_gc,
+        layout.has_dict,
         new_fn,
         dealloc_fn,
         traverse_fn,
@@ -1155,10 +1191,13 @@ fn slotCount(
     comptime doc: ?[:0]const u8,
     comptime managed_gc: bool,
     comptime has_gc: bool,
+    comptime has_dict: bool,
 ) usize {
     var count: usize = 0;
     count += 1; // Py_tp_methods
     if (slot_config.getset != null) count += 1;
+    if (slot_config.bf_getbuffer != null) count += 1;
+    if (slot_config.bf_releasebuffer != null) count += 1;
     if (slot_config.call != null) count += 1;
     if (slot_config.init != null) count += 1;
     if (slot_config.del != null) count += 1;
@@ -1224,7 +1263,7 @@ fn slotCount(
 
     count += 2; // Py_tp_new + Py_tp_dealloc
     if (has_gc) count += 3; // traverse/clear/free
-    if (!managed_gc) count += 1; // Py_tp_members
+    if (!managed_gc and has_dict) count += 1; // Py_tp_members
     if (managed_gc and doc != null) count += 1;
     count += 1; // sentinel
     return count;
@@ -1235,18 +1274,28 @@ fn buildSlotArray(
     comptime doc: ?[:0]const u8,
     comptime managed_gc: bool,
     comptime has_gc: bool,
+    comptime has_dict: bool,
     comptime new_fn: ?*anyopaque,
     comptime dealloc_fn: ?*anyopaque,
     comptime traverse_fn: ?*anyopaque,
     comptime clear_fn: ?*anyopaque,
     comptime free_fn: ?*anyopaque,
     comptime members_ptr: ?*anyopaque,
-) [slotCount(slot_config, doc, managed_gc, has_gc)]c.PyType_Slot {
-    var slots: [slotCount(slot_config, doc, managed_gc, has_gc)]c.PyType_Slot = undefined;
+) [slotCount(slot_config, doc, managed_gc, has_gc, has_dict)]c.PyType_Slot {
+    var slots: [slotCount(slot_config, doc, managed_gc, has_gc, has_dict)]c.PyType_Slot = undefined;
     var i: usize = 0;
 
     slots[i] = .{ .slot = c.Py_tp_methods, .pfunc = slot_config.methods };
     i += 1;
+
+    if (slot_config.bf_getbuffer) |get_fn| {
+        slots[i] = .{ .slot = c.Py_bf_getbuffer, .pfunc = get_fn };
+        i += 1;
+    }
+    if (slot_config.bf_releasebuffer) |release_fn| {
+        slots[i] = .{ .slot = c.Py_bf_releasebuffer, .pfunc = release_fn };
+        i += 1;
+    }
 
     if (slot_config.getset) |getset_fn| {
         slots[i] = .{ .slot = c.Py_tp_getset, .pfunc = getset_fn };
@@ -1520,7 +1569,7 @@ fn buildSlotArray(
             slots[i] = .{ .slot = c.Py_tp_doc, .pfunc = @ptrCast(@constCast(doc_text.ptr)) };
             i += 1;
         }
-    } else {
+    } else if (has_dict) {
         // Non-managed-dict types (Python <3.12): use Py_tp_members with __dict__
         // for attribute support. NOTE: We intentionally omit Py_tp_doc for
         // non-managed-dict types because Python tries to free() the tp_doc
@@ -1533,7 +1582,12 @@ fn buildSlotArray(
     return slots;
 }
 
-fn findCallSlot(comptime methods: anytype) ?*anyopaque {
+fn slotPtr(proc: anytype) ?*anyopaque {
+    if (proc == null) return null;
+    return @ptrCast(@constCast(proc.?));
+}
+
+fn findCallSlot(comptime methods: anytype, comptime layout: ffi.ClassLayout) ?*anyopaque {
     const info = @typeInfo(@TypeOf(methods));
     if (info != .@"struct") {
         @compileError("methods must be a struct literal");
@@ -1545,7 +1599,7 @@ fn findCallSlot(comptime methods: anytype) ?*anyopaque {
             const spec = @field(methods, field_name);
             const Func = @TypeOf(spec.func);
             const kind = @TypeOf(spec).kind;
-            return callSlotFromSpec(Func, kind, spec);
+            return callSlotFromSpec(Func, kind, spec, layout);
         }
     }
     return null;
@@ -1644,17 +1698,17 @@ fn payloadHooks(comptime Payload: type) PayloadHooks {
     return hooks;
 }
 
-fn payloadOffset(info: PayloadInfo) usize {
-    return ffi.payloadOffset(info.alignment);
+fn payloadOffset(info: PayloadInfo, layout: ffi.ClassLayout) usize {
+    return ffi.payloadOffsetFor(info.alignment, layout);
 }
 
-fn payloadPtrFor(comptime Payload: type, obj: *c.PyObject) *Payload {
-    return ffi.payloadPtrFor(Payload, obj);
+fn payloadPtrFor(comptime Payload: type, obj: *c.PyObject, comptime layout: ffi.ClassLayout) *Payload {
+    return ffi.payloadPtrForLayout(Payload, obj, layout);
 }
 
-fn classBasicSize(payload_info: ?PayloadInfo) usize {
-    if (payload_info) |info| return payloadOffset(info) + info.size;
-    return ffi.classBaseSize();
+fn classBasicSize(payload_info: ?PayloadInfo, layout: ffi.ClassLayout) usize {
+    if (payload_info) |info| return payloadOffset(info, layout) + info.size;
+    return layout.base_size;
 }
 
 // ============================================================================
@@ -1667,23 +1721,28 @@ fn inlineDictSlot(obj: *c.PyObject) *?*c.PyObject {
     return @ptrCast(@alignCast(base + offset));
 }
 
-fn allocondaTypeNew(
+fn typeNewImpl(
+    comptime layout: ffi.ClassLayout,
     type_obj: ?*c.PyTypeObject,
     args: ?*c.PyObject,
     kwargs: ?*c.PyObject,
-) callconv(.c) ?*c.PyObject {
+) ?*c.PyObject {
     const obj = PyType.genericNew(type_obj, args, kwargs) catch return null;
-    // For non-managed-dict types (Python <3.12), initialize the dict slot with
-    // an empty dict. On 3.12+, MANAGED_DICT handles this automatically.
+    // For non-managed-dict types (Python <3.12), dict-enabled classes initialize
+    // the dict slot with an empty dict. On 3.12+, MANAGED_DICT handles this
+    // automatically and no-dict classes never allocate dict storage.
     // We need a real dict (not NULL) because T_OBJECT_EX raises AttributeError for NULL.
-    if (comptime !managedDictGcEnabled()) {
+    if (comptime layout.has_dict and !managedDictGcEnabled()) {
         const slot = inlineDictSlot(obj);
-        slot.* = PyDict.new() catch return null;
+        slot.* = PyDict.new() catch {
+            PyObject.decRef(obj);
+            return null;
+        };
     }
     return obj;
 }
 
-fn deallocObject(obj_opt: ?*c.PyObject, comptime Payload: type) void {
+fn deallocObject(obj_opt: ?*c.PyObject, comptime Payload: type, comptime layout: ffi.ClassLayout) void {
     const obj = obj_opt orelse return;
 
     // Run finalizers before touching instance state.
@@ -1706,13 +1765,16 @@ fn deallocObject(obj_opt: ?*c.PyObject, comptime Payload: type) void {
 
     // Clear the instance dict before freeing the object. On Python 3.12+ this
     // uses the managed-dict helpers; older versions store the dict inline.
-    if (comptime managedDictGcEnabled()) {
-        PyManagedDict.clear(obj);
-    } else {
-        const slot = inlineDictSlot(obj);
-        if (slot.*) |dict| {
-            PyObject.decRef(dict);
-            slot.* = null;
+    // No-dict classes never install either representation.
+    if (comptime layout.has_dict) {
+        if (comptime managedDictGcEnabled()) {
+            PyManagedDict.clear(obj);
+        } else {
+            const slot = inlineDictSlot(obj);
+            if (slot.*) |dict| {
+                PyObject.decRef(dict);
+                slot.* = null;
+            }
         }
     }
 
@@ -1720,7 +1782,7 @@ fn deallocObject(obj_opt: ?*c.PyObject, comptime Payload: type) void {
     // The payload must tolerate zero-initialized state if construction failed.
     const hooks = comptime payloadHooks(Payload);
     if (comptime hooks.deinit) {
-        payloadPtrFor(Payload, obj).deinit();
+        payloadPtrFor(Payload, obj, layout).deinit();
     }
 
     // Free the object memory using the type's tp_free slot.
@@ -1732,6 +1794,7 @@ fn deallocObject(obj_opt: ?*c.PyObject, comptime Payload: type) void {
 
 fn traverseObject(
     comptime Payload: type,
+    comptime layout: ffi.ClassLayout,
     self: ?*c.PyObject,
     visit: c.visitproc,
     arg: ?*anyopaque,
@@ -1747,44 +1810,48 @@ fn traverseObject(
     const type_rc = visit_fn(type_obj, arg);
     if (type_rc != 0) return type_rc;
 
-    if (comptime managedDictGcEnabled()) {
-        const rc = PyManagedDict.visit(obj, visit_fn, arg);
-        if (rc != 0) return rc;
-    } else if (comptime hooks.gc) {
-        // Python <3.12 stores the instance dict inline in the object.
-        if (inlineDictSlot(obj).*) |dict| {
-            const rc = visit_fn(dict, arg);
+    if (comptime layout.has_dict) {
+        if (comptime managedDictGcEnabled()) {
+            const rc = PyManagedDict.visit(obj, visit_fn, arg);
             if (rc != 0) return rc;
+        } else if (comptime hooks.gc) {
+            // Python <3.12 stores the instance dict inline in the object.
+            if (inlineDictSlot(obj).*) |dict| {
+                const rc = visit_fn(dict, arg);
+                if (rc != 0) return rc;
+            }
         }
     }
 
     if (comptime hooks.gc) {
-        return payloadPtrFor(Payload, obj).traverse(visit_fn, arg);
+        return payloadPtrFor(Payload, obj, layout).traverse(visit_fn, arg);
     }
     return 0;
 }
 
-fn clearObject(comptime Payload: type, self: ?*c.PyObject) c_int {
+fn clearObject(comptime Payload: type, comptime layout: ffi.ClassLayout, self: ?*c.PyObject) c_int {
     const obj = self orelse return 0;
     const hooks = comptime payloadHooks(Payload);
 
-    if (comptime managedDictGcEnabled()) {
-        PyManagedDict.clear(obj);
-    } else if (comptime hooks.gc) {
-        const slot = inlineDictSlot(obj);
-        if (slot.*) |dict| {
-            slot.* = null;
-            PyObject.decRef(dict);
+    if (comptime layout.has_dict) {
+        if (comptime managedDictGcEnabled()) {
+            PyManagedDict.clear(obj);
+        } else if (comptime hooks.gc) {
+            const slot = inlineDictSlot(obj);
+            if (slot.*) |dict| {
+                slot.* = null;
+                PyObject.decRef(dict);
+            }
         }
     }
 
     if (comptime hooks.gc) {
-        payloadPtrFor(Payload, obj).clear();
+        payloadPtrFor(Payload, obj, layout).clear();
     }
     return 0;
 }
 
-fn PayloadRuntime(comptime Payload: type) type {
+fn PayloadRuntime(comptime Payload: type, comptime layout: ffi.ClassLayout) type {
     const hooks = payloadHooks(Payload);
     return struct {
         fn new(
@@ -1792,15 +1859,15 @@ fn PayloadRuntime(comptime Payload: type) type {
             args: ?*c.PyObject,
             kwargs: ?*c.PyObject,
         ) callconv(.c) ?*c.PyObject {
-            const obj = allocondaTypeNew(type_obj, args, kwargs) orelse return null;
+            const obj = typeNewImpl(layout, type_obj, args, kwargs) orelse return null;
             if (comptime hooks.init) {
-                payloadPtrFor(Payload, obj).init();
+                payloadPtrFor(Payload, obj, layout).init();
             }
             return obj;
         }
 
         fn dealloc(obj: ?*c.PyObject) callconv(.c) void {
-            deallocObject(obj, Payload);
+            deallocObject(obj, Payload, layout);
         }
 
         fn traverse(
@@ -1808,29 +1875,13 @@ fn PayloadRuntime(comptime Payload: type) type {
             visit: c.visitproc,
             arg: ?*anyopaque,
         ) callconv(.c) c_int {
-            return traverseObject(Payload, self, visit, arg);
+            return traverseObject(Payload, layout, self, visit, arg);
         }
 
         fn clear(self: ?*c.PyObject) callconv(.c) c_int {
-            return clearObject(Payload, self);
+            return clearObject(Payload, layout, self);
         }
     };
-}
-
-fn allocondaTypeTraverse(
-    self: ?*c.PyObject,
-    visit: c.visitproc,
-    arg: ?*anyopaque,
-) callconv(.c) c_int {
-    return traverseObject(void, self, visit, arg);
-}
-
-fn allocondaTypeClear(self: ?*c.PyObject) callconv(.c) c_int {
-    return clearObject(void, self);
-}
-
-fn allocondaTypeDealloc(obj: ?*c.PyObject) callconv(.c) void {
-    deallocObject(obj, void);
 }
 
 // ============================================================================

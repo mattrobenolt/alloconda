@@ -213,6 +213,34 @@ def reset_gc_counts() -> None: ...
 def get_newpayload_deinit_count() -> int: ...
 def reset_newpayload_counts() -> None: ...
 
+# Buffer protocol
+def buffer_with_flags(obj: Any, flags: int) -> int: ...
+def buffer_describe(
+    obj: Any, flags: int
+) -> tuple[
+    int,
+    int,
+    bool,
+    int,
+    str | None,
+    tuple[int, ...] | None,
+    tuple[int, ...] | None,
+]: ...
+def get_buffer_deinit_count() -> int: ...
+def reset_buffer_counts() -> None: ...
+
+# No-dict classes
+def make_nodict_new() -> NoDictBox: ...
+def make_nodict_with_payload(value: int) -> NoDictBox: ...
+def nodict_payload_from(obj: Any) -> int: ...
+def nodict_payload_from_or_null(obj: Any) -> int | None: ...
+def get_nodict_init_count() -> int: ...
+def get_nodict_deinit_count() -> int: ...
+def get_nodict_clear_count() -> int: ...
+def reset_nodict_counts() -> None: ...
+def get_nodict_plain_deinit_count() -> int: ...
+def reset_nodict_plain_counts() -> None: ...
+
 # Module attributes
 VERSION: str
 DEFAULT_SIZE: int
@@ -490,6 +518,60 @@ class DelBox:
     def __init__(self) -> None: ...
     def __del__(self) -> None: ...
 
+class BufferBytes:
+    def __init__(self, data: bytes | bytearray | memoryview) -> None: ...
+    def get_byte(self, index: int) -> int: ...
+    def set_byte(self, index: int, value: int) -> None: ...
+    def as_bytes(self) -> bytes: ...
+    def get_exports(self) -> int: ...
+    def get_releases(self) -> int: ...
+    def set_readonly(self, flag: bool) -> None: ...
+    def set_fail_get(self, flag: bool) -> None: ...
+    def set_fail_release(self, flag: bool) -> None: ...
+    def set_ref(self, value: Any) -> None: ...
+    def get_ref(self) -> Any: ...
+
+class NoDictBuffer:
+    def __init__(self, data: bytes | bytearray | memoryview) -> None: ...
+    def get_byte(self, index: int) -> int: ...
+    def set_byte(self, index: int, value: int) -> None: ...
+    def as_bytes(self) -> bytes: ...
+    def get_exports(self) -> int: ...
+    def get_releases(self) -> int: ...
+    def set_readonly(self, flag: bool) -> None: ...
+    def set_fail_get(self, flag: bool) -> None: ...
+    def set_fail_release(self, flag: bool) -> None: ...
+    def set_ref(self, value: Any) -> None: ...
+    def get_ref(self) -> Any: ...
+
+class BufferMatrix:
+    def __init__(self) -> None: ...
+    def sum(self) -> int: ...
+    def get_exports(self) -> int: ...
+    def get_releases(self) -> int: ...
+
+class NoDictBox:
+    value: int
+    doubled: int
+    def __init__(self, value: int) -> None: ...
+    def get(self) -> int: ...
+    def set(self, value: int) -> None: ...
+    def set_ref(self, value: Any) -> None: ...
+    def get_ref(self) -> Any: ...
+
+class DictBox:
+    value: int
+    doubled: int
+    def __init__(self, value: int) -> None: ...
+    def get(self) -> int: ...
+    def set(self, value: int) -> None: ...
+    def set_ref(self, value: Any) -> None: ...
+    def get_ref(self) -> Any: ...
+
+class NoDictPlain:
+    def __init__(self, value: int) -> None: ...
+    def get(self) -> int: ...
+
 __all__ = [
     "DEFAULT_SIZE",
     "ENABLED",
@@ -502,6 +584,8 @@ __all__ = [
     "AttrSetBox",
     "AwaitableValue",
     "BaseAdder",
+    "BufferBytes",
+    "BufferMatrix",
     "CallableAdder",
     "ComparePoint",
     "ContainsBox",
@@ -512,6 +596,7 @@ __all__ = [
     "DefaultsNewBox",
     "DelBox",
     "DescriptorBox",
+    "DictBox",
     "DirectPayload",
     "DunderBasics",
     "GcBox",
@@ -523,6 +608,9 @@ __all__ = [
     "MyError",
     "NewBox",
     "NewPayloadBox",
+    "NoDictBox",
+    "NoDictBuffer",
+    "NoDictPlain",
     "NoPayloadReceiver",
     "NullableCompare",
     "NumberBox",
@@ -539,8 +627,10 @@ __all__ = [
     "baseadder_expect_exact",
     "baseadder_is_instance",
     "borrowed_deinit_noop",
+    "buffer_describe",
     "buffer_len",
     "buffer_sum",
+    "buffer_with_flags",
     "bytes_create",
     "bytes_into_borrowed",
     "bytes_into_owned",
@@ -571,6 +661,7 @@ __all__ = [
     "divide",
     "fast_sequence_len",
     "full_signature",
+    "get_buffer_deinit_count",
     "get_del_count",
     "get_direct_del_count",
     "get_gc_clear_count",
@@ -579,6 +670,10 @@ __all__ = [
     "get_lifecycle_deinit_count",
     "get_lifecycle_init_count",
     "get_newpayload_deinit_count",
+    "get_nodict_clear_count",
+    "get_nodict_deinit_count",
+    "get_nodict_init_count",
+    "get_nodict_plain_deinit_count",
     "get_not_implemented",
     "gil_probe_mark",
     "gil_release_probe",
@@ -618,6 +713,8 @@ __all__ = [
     "list_sum",
     "make_lifecycle_new",
     "make_lifecycle_with_payload",
+    "make_nodict_new",
+    "make_nodict_with_payload",
     "mapping_items",
     "mask_u32",
     "mask_u64",
@@ -627,6 +724,8 @@ __all__ = [
     "new_stop_async_iteration",
     "new_unregistered_error",
     "new_value_error",
+    "nodict_payload_from",
+    "nodict_payload_from_or_null",
     "none_deinit_noop",
     "obj_call0",
     "obj_call1",
@@ -674,11 +773,14 @@ __all__ = [
     "raise_unregistered_error",
     "raise_value_error",
     "raise_zero_division",
+    "reset_buffer_counts",
     "reset_del_count",
     "reset_direct_del_count",
     "reset_gc_counts",
     "reset_lifecycle_counts",
     "reset_newpayload_counts",
+    "reset_nodict_counts",
+    "reset_nodict_plain_counts",
     "saved_error_no_pending",
     "saved_error_no_pending_explicit",
     "saved_error_restores_original",
@@ -700,4 +802,3 @@ __all__ = [
     "varargs_with_defaults",
     "write_all",
 ]
-

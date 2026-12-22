@@ -724,6 +724,332 @@ pub const Buffer = struct {
     }
 };
 
+/// Flags passed to a `bf_getbuffer` export handler.
+pub const BufferFlags = struct {
+    raw: c_int,
+
+    /// True when the consumer requests a writable view (`PyBUF_WRITABLE`).
+    pub fn isWritable(self: BufferFlags) bool {
+        return (self.raw & c.PyBUF_WRITABLE) != 0;
+    }
+
+    /// True when the consumer requests a format string (`PyBUF_FORMAT`).
+    pub fn hasFormat(self: BufferFlags) bool {
+        return (self.raw & c.PyBUF_FORMAT) == c.PyBUF_FORMAT;
+    }
+
+    /// True when the consumer requests shape information (`PyBUF_ND`).
+    pub fn hasNd(self: BufferFlags) bool {
+        return (self.raw & c.PyBUF_ND) == c.PyBUF_ND;
+    }
+
+    /// True when the consumer requests strides (`PyBUF_STRIDES`).
+    pub fn hasStrides(self: BufferFlags) bool {
+        return (self.raw & c.PyBUF_STRIDES) == c.PyBUF_STRIDES;
+    }
+
+    /// True when the consumer requests indirect suboffsets (`PyBUF_INDIRECT`).
+    pub fn hasIndirect(self: BufferFlags) bool {
+        return (self.raw & c.PyBUF_INDIRECT) == c.PyBUF_INDIRECT;
+    }
+
+    /// True when C-contiguous layout is requested (`PyBUF_C_CONTIGUOUS`).
+    pub fn isCContiguous(self: BufferFlags) bool {
+        return (self.raw & c.PyBUF_C_CONTIGUOUS) == c.PyBUF_C_CONTIGUOUS;
+    }
+
+    /// True when Fortran-contiguous layout is requested (`PyBUF_F_CONTIGUOUS`).
+    pub fn isFContiguous(self: BufferFlags) bool {
+        return (self.raw & c.PyBUF_F_CONTIGUOUS) == c.PyBUF_F_CONTIGUOUS;
+    }
+
+    /// True when any contiguous layout is requested (`PyBUF_ANY_CONTIGUOUS`).
+    pub fn isAnyContiguous(self: BufferFlags) bool {
+        return (self.raw & c.PyBUF_ANY_CONTIGUOUS) == c.PyBUF_ANY_CONTIGUOUS;
+    }
+};
+
+/// Exported buffer descriptor returned by a `bf_getbuffer` handler.
+///
+/// All pointers and slices must remain valid until the matching release
+/// handler runs (or until the object is released if no release handler is
+/// installed). Slices stored in object payload storage or module-level
+/// constants are safe because the export holds an owned reference to the
+/// exporting object. The wrapper sets `Py_buffer.obj` and increments its
+/// reference count when the export succeeds.
+pub const BufferView = struct {
+    buf: ?*anyopaque = null,
+    len: usize = 0,
+    itemsize: usize = 1,
+    readonly: bool = false,
+    format: ?[:0]const u8 = null,
+    ndim: usize = 1,
+    shape: ?[]const isize = null,
+    strides: ?[]const isize = null,
+    suboffsets: ?[]const isize = null,
+    internal: ?*anyopaque = null,
+
+    /// Create a writable byte view over `data`.
+    pub fn fromSlice(data: []u8) BufferView {
+        return .{
+            .buf = @ptrCast(data.ptr),
+            .len = data.len,
+        };
+    }
+
+    /// Create a read-only byte view over `data`.
+    pub fn fromConstSlice(data: []const u8) BufferView {
+        return .{
+            .buf = @ptrCast(@constCast(data.ptr)),
+            .len = data.len,
+            .readonly = true,
+        };
+    }
+
+    /// Return a copy with the readonly flag set.
+    pub fn withReadonly(self: BufferView, readonly: bool) BufferView {
+        var next = self;
+        next.readonly = readonly;
+        return next;
+    }
+
+    /// Return a copy with the format string set.
+    pub fn withFormat(self: BufferView, format: [:0]const u8) BufferView {
+        var next = self;
+        next.format = format;
+        return next;
+    }
+
+    /// Return a copy with the item size set.
+    pub fn withItemsize(self: BufferView, itemsize: usize) BufferView {
+        var next = self;
+        next.itemsize = itemsize;
+        return next;
+    }
+
+    /// Return a copy with shape metadata and matching ndim.
+    pub fn withShape(self: BufferView, shape: []const isize) BufferView {
+        var next = self;
+        next.shape = shape;
+        next.ndim = shape.len;
+        return next;
+    }
+
+    /// Return a copy with strides metadata.
+    pub fn withStrides(self: BufferView, strides: []const isize) BufferView {
+        var next = self;
+        next.strides = strides;
+        return next;
+    }
+
+    /// Return a copy with suboffsets metadata.
+    pub fn withSuboffsets(self: BufferView, suboffsets: []const isize) BufferView {
+        var next = self;
+        next.suboffsets = suboffsets;
+        return next;
+    }
+
+    /// Return a copy with an opaque per-export internal pointer.
+    pub fn withInternal(self: BufferView, internal: ?*anyopaque) BufferView {
+        var next = self;
+        next.internal = internal;
+        return next;
+    }
+
+    /// Validate and write this descriptor into a CPython `Py_buffer`.
+    ///
+    /// On success the view owns a new reference to `obj`. On error no
+    /// reference is taken and the caller must return -1 to CPython.
+    pub fn fillPyBuffer(
+        self: BufferView,
+        out: *c.Py_buffer,
+        obj: *c.PyObject,
+        raw_flags: c_int,
+    ) PyError!void {
+        out.* = mem.zeroes(c.Py_buffer);
+        const flags: BufferFlags = .{ .raw = raw_flags };
+        try validateBufferView(self, flags);
+        out.buf = self.buf;
+        out.len = @intCast(self.len);
+        out.itemsize = @intCast(self.itemsize);
+        out.readonly = @intFromBool(self.readonly);
+        out.ndim = @intCast(self.ndim);
+        out.internal = self.internal;
+        out.format = try resolveBufferFormat(self, flags);
+        out.shape = try resolveBufferShape(self, flags, out);
+        out.strides = try resolveBufferStrides(self, flags, out);
+        out.suboffsets = resolveBufferSuboffsets(self, flags);
+        out.obj = obj;
+        c.Py_IncRef(obj);
+    }
+};
+
+/// Read-only snapshot of an exported `Py_buffer` passed to a release handler.
+pub const BufferRef = struct {
+    raw: *const c.Py_buffer,
+
+    /// Return the underlying CPython view for escape-hatch access.
+    pub fn rawPtr(self: BufferRef) *const c.Py_buffer {
+        return self.raw;
+    }
+
+    /// Return the data pointer.
+    pub fn buf(self: BufferRef) ?*anyopaque {
+        return self.raw.buf;
+    }
+
+    /// Return the byte length.
+    pub fn len(self: BufferRef) usize {
+        const value = self.raw.len;
+        return if (value <= 0) 0 else @intCast(value);
+    }
+
+    /// Return the item size in bytes.
+    pub fn itemsize(self: BufferRef) usize {
+        const value = self.raw.itemsize;
+        return if (value <= 0) 0 else @intCast(value);
+    }
+
+    /// Return whether the exported view is read-only.
+    pub fn readonly(self: BufferRef) bool {
+        return self.raw.readonly != 0;
+    }
+
+    /// Return the number of dimensions.
+    pub fn ndim(self: BufferRef) usize {
+        const value = self.raw.ndim;
+        return if (value <= 0) 0 else @intCast(value);
+    }
+
+    /// Return the format string, if one was exported.
+    pub fn format(self: BufferRef) ?[:0]const u8 {
+        if (self.raw.format == null) return null;
+        const ptr: [*:0]const u8 = @ptrCast(self.raw.format);
+        return mem.span(ptr);
+    }
+
+    /// Return the shape slice, if one was exported.
+    pub fn shape(self: BufferRef) ?[]const isize {
+        return sliceFromRaw(self.raw.shape, self.ndim());
+    }
+
+    /// Return the strides slice, if one was exported.
+    pub fn strides(self: BufferRef) ?[]const isize {
+        return sliceFromRaw(self.raw.strides, self.ndim());
+    }
+
+    /// Return the suboffsets slice, if one was exported.
+    pub fn suboffsets(self: BufferRef) ?[]const isize {
+        return sliceFromRaw(self.raw.suboffsets, self.ndim());
+    }
+
+    /// Return the opaque per-export internal pointer.
+    pub fn internal(self: BufferRef) ?*anyopaque {
+        return self.raw.internal;
+    }
+
+    /// Reconstruct a `BufferView` from the exported fields.
+    pub fn toView(self: BufferRef) BufferView {
+        return .{
+            .buf = self.raw.buf,
+            .len = self.len(),
+            .itemsize = self.itemsize(),
+            .readonly = self.readonly(),
+            .format = self.format(),
+            .ndim = self.ndim(),
+            .shape = self.shape(),
+            .strides = self.strides(),
+            .suboffsets = self.suboffsets(),
+            .internal = self.raw.internal,
+        };
+    }
+
+    fn sliceFromRaw(ptr: [*c]c.Py_ssize_t, count: usize) ?[]const isize {
+        if (ptr == null or count == 0) return null;
+        const raw: [*]const isize = @ptrCast(ptr);
+        return raw[0..count];
+    }
+};
+
+const buffer_format_byte: [:0]const u8 = "B";
+
+fn validateBufferView(view: BufferView, flags: BufferFlags) PyError!void {
+    const max_size: usize = @intCast(std.math.maxInt(c.Py_ssize_t));
+    if (flags.isWritable() and view.readonly) {
+        return raise(.BufferError, "Object is not writable.");
+    }
+    if (view.itemsize == 0) {
+        return raise(.ValueError, "buffer itemsize must be positive");
+    }
+    if (view.len > max_size) {
+        return raise(.OverflowError, "buffer length exceeds Py_ssize_t");
+    }
+    if (view.itemsize > max_size) {
+        return raise(.OverflowError, "buffer itemsize exceeds Py_ssize_t");
+    }
+    if (view.ndim == 0 or view.ndim > @as(usize, @intCast(c.PyBUF_MAX_NDIM))) {
+        return raise(.BufferError, "buffer ndim is out of range");
+    }
+    if (view.buf == null and view.len != 0) {
+        return raise(.BufferError, "buffer pointer is null");
+    }
+    if (view.shape) |shape| {
+        if (shape.len != view.ndim) {
+            return raise(.BufferError, "buffer shape length does not match ndim");
+        }
+    }
+    if (view.strides) |strides| {
+        if (strides.len != view.ndim) {
+            return raise(.BufferError, "buffer strides length does not match ndim");
+        }
+    }
+    if (view.suboffsets) |suboffsets| {
+        if (suboffsets.len != view.ndim) {
+            return raise(.BufferError, "buffer suboffsets length does not match ndim");
+        }
+    }
+}
+
+fn resolveBufferFormat(view: BufferView, flags: BufferFlags) PyError![*c]u8 {
+    if (!flags.hasFormat()) return null;
+    if (view.format) |format| return @ptrCast(@constCast(format.ptr));
+    if (view.itemsize == 1) return @ptrCast(@constCast(buffer_format_byte.ptr));
+    return raise(.BufferError, "buffer format is required when PyBUF_FORMAT is requested");
+}
+
+fn resolveBufferShape(
+    view: BufferView,
+    flags: BufferFlags,
+    out: *c.Py_buffer,
+) PyError![*c]c.Py_ssize_t {
+    if (!flags.hasNd()) return null;
+    if (view.shape) |shape| return @ptrCast(@constCast(shape.ptr));
+    if (view.ndim != 1) {
+        return raise(.BufferError, "buffer shape is required for multidimensional views");
+    }
+    if (view.itemsize != 1) {
+        return raise(.BufferError, "buffer shape is required for itemsize > 1");
+    }
+    return &out.len;
+}
+
+fn resolveBufferStrides(
+    view: BufferView,
+    flags: BufferFlags,
+    out: *c.Py_buffer,
+) PyError![*c]c.Py_ssize_t {
+    if (!flags.hasStrides()) return null;
+    if (view.strides) |strides| return @ptrCast(@constCast(strides.ptr));
+    if (view.ndim == 1) return &out.itemsize;
+    return raise(.BufferError, "buffer strides are required for multidimensional views");
+}
+
+fn resolveBufferSuboffsets(view: BufferView, flags: BufferFlags) [*c]c.Py_ssize_t {
+    if (!flags.hasIndirect()) return null;
+    if (view.suboffsets) |suboffsets| return @ptrCast(@constCast(suboffsets.ptr));
+    return null;
+}
+
 // TODO: Bring BigInt/Int back once allocator story is explicit at the API boundary.
 // /// Wrapper for arbitrary-precision Python integers.
 // pub const BigInt = struct {

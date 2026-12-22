@@ -574,6 +574,46 @@ fn bufferLen(obj: py.Object) py.PyError!usize {
 }
 ```
 
+Export a buffer from a class with `py.buffer(.{ .get = ..., .release = ... })`:
+
+```zig
+const BytesState = struct {
+    data: [16]u8 = @splat(0),
+    len: usize = 0,
+    readonly: bool = false,
+};
+
+const BytesBox = py.Class("BytesBox", "Exports a byte buffer.", .{
+    .__buffer__ = py.buffer(.{
+        .get = bytesGet,
+        .release = bytesRelease,
+    }),
+}).withPayload(BytesState);
+
+fn bytesGet(state: *BytesState, flags: py.BufferFlags) py.PyError!py.BufferView {
+    if (flags.isWritable() and state.readonly) {
+        return py.raise(.BufferError, "Object is not writable.");
+    }
+    return py.BufferView.fromSlice(state.data[0..state.len]).withInternal(state);
+}
+
+fn bytesRelease(state: *BytesState, view: py.BufferRef) void {
+    _ = state;
+    _ = view;
+}
+```
+
+`py.BufferView` carries `buf`, `len`, `itemsize`, `readonly`, `format`,
+`ndim`, `shape`, `strides`, `suboffsets`, and `internal`; use `fromConstSlice`
+for read-only views and `withFormat`/`withItemsize`/`withShape`/`withStrides`
+for typed or multi-dimensional buffers. The wrapper fills only metadata allowed
+by the requested flags, defaults a 1-D byte view to format `"B"`, and enforces
+`PyBUF_WRITABLE` against readonly exports. Keep `buf`, `format`, shape, and
+stride memory valid until release (payload arrays and module constants are
+safe because exports increment the exporting object's refcount). Release
+receives a `py.BufferRef` with the exported fields and `internal` pointer;
+errors raised by a release handler are reported as unraisable exceptions.
+
 ## Converting collections
 
 Use the container helpers to build Python lists/tuples and read them back:
