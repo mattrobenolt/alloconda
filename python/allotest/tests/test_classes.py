@@ -1,7 +1,9 @@
 """Tests for class definitions, self parameter, and multiple classes."""
 
+import copy
 import gc
 import pickle
+import sys
 import weakref
 
 import pytest
@@ -265,6 +267,100 @@ class TestClassModuleAndPickle:
         restored = pickle.loads(pickle.dumps(inst))
         assert type(restored) is allotest.BaseAdder
         assert restored.add(2, 3) == 5
+
+
+class TestInstanceDictAndState:
+    """Test instance __dict__ storage, pickling, and copying stateful instances."""
+
+    def test_stateless_instance_vars_and_dict(self) -> None:
+        adder = allotest.Adder()
+        assert vars(adder) == {}
+        assert adder.__dict__ == {}
+        assert adder.__dict__ is vars(adder)
+        adder.note = "hello"  # ty: ignore[missing-attribute]
+        assert adder.note == "hello"  # ty: ignore[missing-attribute]
+        assert vars(adder) == {"note": "hello"}
+
+    def test_stateful_instance_vars_and_dict(self) -> None:
+        counter = allotest.Counter()
+        assert vars(counter) == {}
+        counter.increment()
+        assert vars(counter) == {"_count": 1}
+        assert counter.__dict__ == {"_count": 1}
+        assert counter.__dict__ is vars(counter)
+
+    def test_attribute_set_and_delete_updates_dict(self) -> None:
+        counter = allotest.Counter()
+        counter.label = "value"  # ty: ignore[missing-attribute]
+        assert counter.__dict__["label"] == "value"
+        counter.__dict__["counted"] = True
+        assert counter.counted is True  # ty: ignore[missing-attribute]
+        del counter.label  # ty: ignore[missing-attribute]
+        assert "label" not in counter.__dict__
+        with pytest.raises(AttributeError):
+            delattr(counter, "label")
+
+    def test_dict_replacement_updates_storage(self) -> None:
+        counter = allotest.Counter()
+        counter.increment()
+        replacement = {"_count": 41}
+        counter.__dict__ = replacement
+        assert counter.__dict__ is replacement
+        assert vars(counter) is replacement
+        assert counter.get() == 41
+        counter.increment()
+        assert replacement == {"_count": 42}
+
+    @pytest.mark.skipif(
+        sys.version_info < (3, 12),
+        reason="managed-dict getset descriptor is Python 3.12+",
+    )
+    def test_dict_descriptor_setdict_semantics(self) -> None:
+        counter = allotest.Counter()
+        with pytest.raises(TypeError, match="__dict__ must be set to a dictionary"):
+            object.__setattr__(counter, "__dict__", [])
+        with pytest.raises(TypeError, match="cannot delete __dict__"):
+            object.__delattr__(counter, "__dict__")
+
+    def test_stateful_instance_pickle_roundtrip(self) -> None:
+        counter = allotest.Counter()
+        counter.add(7)
+        restored = pickle.loads(pickle.dumps(counter))
+        assert type(restored) is allotest.Counter
+        assert restored.get() == 7
+        assert vars(restored) == {"_count": 7}
+        restored.increment()
+        assert restored.get() == 8
+        assert counter.get() == 7
+
+    def test_empty_stateful_instance_pickle_roundtrip(self) -> None:
+        counter = allotest.Counter()
+        restored = pickle.loads(pickle.dumps(counter))
+        assert type(restored) is allotest.Counter
+        assert vars(restored) == {}
+        assert restored.get() == 0
+
+    def test_stateful_instance_getstate(self) -> None:
+        counter = allotest.Counter()
+        counter.add(3)
+        assert object.__getstate__(counter) == {"_count": 3}
+        assert counter.__getstate__() == {"_count": 3}
+
+    def test_stateful_instance_copy(self) -> None:
+        counter = allotest.Counter()
+        counter.add(5)
+        shallow = copy.copy(counter)
+        assert type(shallow) is allotest.Counter
+        assert shallow is not counter
+        assert shallow.get() == 5
+        assert vars(shallow) == vars(counter)
+        shallow.increment()
+        assert shallow.get() == 6
+        assert counter.get() == 5
+        deep = copy.deepcopy(counter)
+        assert type(deep) is allotest.Counter
+        assert deep.get() == 5
+        assert vars(deep) == vars(counter)
 
 
 class TestSelfParameter:

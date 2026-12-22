@@ -89,6 +89,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Exposed a `__dict__` getset descriptor backed by
+  `PyObject_GenericGetDict`/`PyObject_GenericSetDict` for managed-dict classes
+  on Python 3.12+, so stateful class instances restore attributes through
+  `vars()`, `copy`, and `pickle` while keeping the Python 3.11
+  `tp_dictoffset`/member path working and coexisting with `py.property`
+  ([#51](https://github.com/mattrobenolt/alloconda/issues/51)).
 - Fixed class and custom exception `__module__` metadata to use the runtime
   importable module name instead of the compile-time extension name, and
   accepted already-qualified `py.exception` names, so instances can be pickled

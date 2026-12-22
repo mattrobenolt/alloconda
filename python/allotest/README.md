@@ -81,7 +81,8 @@ across Python versions and platforms.
   `async for`, `aiter()`, and `anext()`
 - Payload lifecycle (`init`/`deinit`) and GC (`traverse`/`clear`) hooks
 - GC and reference counting
-- Runtime `__module__` metadata and pickle round-trips for classes and exceptions
+- Runtime `__module__` metadata, instance `__dict__` access, and pickle
+  round-trips for stateful classes and exceptions
 
 ### Python Interop
 - `importModule`

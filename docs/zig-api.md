@@ -176,6 +176,19 @@ exceptions. Properties work with `py.BaseClass` and are inherited by Python
 subclasses. Properties can only be declared in class methods structs; using
 `py.property` in a module method table is a compile error.
 
+### Instance attributes and `__dict__`
+
+Class instances store arbitrary Python attributes in their instance
+`__dict__`, including classes that also define `py.property` descriptors. On
+Python 3.12+, managed-dict classes expose `__dict__` through a getset
+descriptor using `PyObject_GenericGetDict` and `PyObject_GenericSetDict`
+alongside any property descriptors; Python 3.11 keeps the inline
+`tp_dictoffset`/`__dict__` member path. Attribute storage is visible to
+`vars()`, `object.__getstate__()`, `copy`, and `pickle`, so pickled stateful
+instances restore their Python-level attributes (inline payload state is not
+serialized). Declaring an explicit `__dict__` member in the class methods
+struct suppresses the automatic descriptor.
+
 ### Payload lifecycle and GC hooks
 
 Payload types can opt into lifecycle hooks by exposing public declarations with

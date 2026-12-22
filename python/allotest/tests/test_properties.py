@@ -121,6 +121,41 @@ class TestPropertyMetadata:
         )
 
 
+class TestPropertyWithInstanceAttributes:
+    """Test properties coexisting with regular instance attributes."""
+
+    def test_properties_and_instance_attributes_coexist(self) -> None:
+        box = allotest.PropertyBox()
+        box.value = 10
+        box.note = "hello"  # ty: ignore[missing-attribute]
+        assert box.value == 10
+        assert box.note == "hello"  # ty: ignore[missing-attribute]
+        assert vars(box) == {"note": "hello"}
+        assert box.__dict__ == {"note": "hello"}
+        box.__dict__["extra"] = 1
+        assert box.extra == 1  # ty: ignore[missing-attribute]
+        assert box.value == 10
+        del box.extra  # ty: ignore[missing-attribute]
+        assert "extra" not in vars(box)
+        assert box.value == 10
+
+    def test_property_descriptor_takes_precedence_over_dict(self) -> None:
+        box = allotest.PropertyBox()
+        box.value = 10
+        box.__dict__["value"] = 99
+        assert box.value == 10
+        assert vars(box)["value"] == 99
+
+    def test_instance_dict_replacement_with_properties(self) -> None:
+        box = allotest.PropertyBox()
+        box.value = 6
+        replacement = {"note": "kept"}
+        box.__dict__ = replacement
+        assert vars(box) is replacement
+        assert box.note == "kept"  # ty: ignore[missing-attribute]
+        assert box.value == 6
+
+
 class TestPropertySubclassing:
     """Test Python subclasses inheriting Zig-backed properties."""
 

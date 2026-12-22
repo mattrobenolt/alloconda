@@ -58,7 +58,7 @@ const PyMemberDef = extern struct {
     doc: ?[*:0]const u8,
 };
 
-// PyMemberDef for __dict__ on Python <3.12 (where MANAGED_DICT isn't available).
+// PyMemberDef for __dict__ on Python 3.11 (where MANAGED_DICT isn't available).
 // T_OBJECT_EX = 16, READONLY would be 1 but we want read-write so flags = 0.
 const t_object_ex: c_int = 16;
 const dict_member_def: [2]PyMemberDef = .{
@@ -987,14 +987,47 @@ fn defineClass(
 }
 
 fn getSetDefsPointer(comptime methods: anytype) ?*anyopaque {
-    if (comptime method_mod.propertyCount(methods) == 0) return null;
+    if (comptime getSetDefCount(methods) == 1) return null;
     const wrapper = struct {
         const value = buildGetSetDefs(methods);
     };
     return @ptrCast(@constCast(&wrapper.value));
 }
 
-fn buildGetSetDefs(comptime methods: anytype) [method_mod.propertyCount(methods) + 1]c.PyGetSetDef {
+// Managed-dict heap types created through PyType_FromSpec do not get an
+// implicit __dict__ descriptor on Python 3.12+, unlike the tp_dictoffset path
+// on Python 3.11. Expose the managed dict as a getset descriptor so pickle,
+// vars(), copy, and direct __dict__ access can see instance attributes.
+fn shouldAddDictGetSet(comptime methods: anytype) bool {
+    if (comptime !managedDictGcEnabled()) return false;
+    const info = @typeInfo(@TypeOf(methods));
+    if (info != .@"struct") return false;
+    // Respect an explicit __dict__ member instead of creating a duplicate.
+    return !@hasField(@TypeOf(methods), "__dict__");
+}
+
+// Python 3.13's PyObject_GenericSetDict writes the dict pointer without
+// updating the inline values array used by managed-dict instances. Delegate
+// validation and errors to the generic setter, but update both representations
+// through _PyObject_SetManagedDict when the value is a real dict.
+fn setManagedDictDescriptor(
+    obj: [*c]c.PyObject,
+    value: [*c]c.PyObject,
+    context: ?*anyopaque,
+) callconv(.c) c_int {
+    const needs_inline_values_fix = comptime @hasDecl(c, "_PyObject_SetManagedDict") and c.PY_MINOR_VERSION == 13;
+    if (needs_inline_values_fix and value != null and c.PyDict_Check(value) != 0) {
+        return c._PyObject_SetManagedDict(obj, value);
+    }
+    return c.PyObject_GenericSetDict(obj, value, context);
+}
+
+fn getSetDefCount(comptime methods: anytype) usize {
+    const dict_count: usize = if (shouldAddDictGetSet(methods)) 1 else 0;
+    return method_mod.propertyCount(methods) + dict_count + 1;
+}
+
+fn buildGetSetDefs(comptime methods: anytype) [getSetDefCount(methods)]c.PyGetSetDef {
     @setEvalBranchQuota(100000);
     const info = @typeInfo(@TypeOf(methods));
     if (info != .@"struct") {
@@ -1002,7 +1035,7 @@ fn buildGetSetDefs(comptime methods: anytype) [method_mod.propertyCount(methods)
     }
 
     const field_names = info.@"struct".field_names;
-    var defs: [method_mod.propertyCount(methods) + 1]c.PyGetSetDef = undefined;
+    var defs: [getSetDefCount(methods)]c.PyGetSetDef = undefined;
     var index: usize = 0;
 
     inline for (field_names) |field_name| {
@@ -1017,6 +1050,17 @@ fn buildGetSetDefs(comptime methods: anytype) [method_mod.propertyCount(methods)
             };
             index += 1;
         }
+    }
+
+    if (comptime shouldAddDictGetSet(methods)) {
+        defs[index] = .{
+            .name = @ptrCast(cstr("__dict__").ptr),
+            .get = &c.PyObject_GenericGetDict,
+            .set = &setManagedDictDescriptor,
+            .doc = null,
+            .closure = null,
+        };
+        index += 1;
     }
 
     defs[index] = .{
@@ -1035,7 +1079,7 @@ fn classSlotsFor(
     comptime doc: ?[:0]const u8,
 ) [*c]const c.PyType_Slot {
     // For Python 3.12+, use managed dict with GC support.
-    // For older Python (3.10, 3.11), use tp_dictoffset for __dict__ support.
+    // For Python 3.11, use tp_dictoffset for __dict__ support.
     const managed_gc = comptime managedDictGcEnabled();
     const hooks = comptime payloadHooks(Payload);
     const has_gc = managed_gc or hooks.gc;
