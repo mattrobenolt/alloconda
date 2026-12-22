@@ -1,16 +1,202 @@
 """Tests for cli_helpers module."""
 
+import click
 import pytest
 
 from alloconda.cli_helpers import (
+    CLICK_OPTIMIZE_CHOICES,
+    LEGACY_ALIASES,
+    OPTIMIZE_CHOICES,
     default_platform_tag,
     lib_suffix_for_target,
+    normalize_optimize_mode,
     resolve_arch,
+    resolve_optimize_mode,
     resolve_pbs_target,
     resolve_platform_tag,
     resolve_python_version_value,
     resolve_zig_target,
+    run_zig_build,
 )
+
+
+class TestOptimizeModes:
+    """Tests for optimize mode normalization and resolution."""
+
+    def test_canonical_choices(self) -> None:
+        assert OPTIMIZE_CHOICES == ("debug", "safe", "fast", "small")
+
+    def test_click_choices_include_canonical_and_legacy(self) -> None:
+        for mode in OPTIMIZE_CHOICES:
+            assert mode in CLICK_OPTIMIZE_CHOICES
+        for alias in LEGACY_ALIASES:
+            assert alias in CLICK_OPTIMIZE_CHOICES
+
+    @pytest.mark.parametrize("mode", OPTIMIZE_CHOICES)
+    def test_normalize_accepts_canonical_modes(self, mode: str) -> None:
+        assert normalize_optimize_mode(mode) == mode
+
+    @pytest.mark.parametrize(
+        ("alias", "canonical"),
+        [
+            ("Debug", "debug"),
+            ("ReleaseSafe", "safe"),
+            ("ReleaseFast", "fast"),
+            ("ReleaseSmall", "small"),
+        ],
+    )
+    def test_normalize_accepts_legacy_aliases(
+        self, alias: str, canonical: str
+    ) -> None:
+        assert normalize_optimize_mode(alias) == canonical
+
+    @pytest.mark.parametrize(
+        "value", ["Release", "releasefast", "FAST", " fast ", "", "bogus"]
+    )
+    def test_normalize_rejects_unknown_modes(self, value: str) -> None:
+        with pytest.raises(ValueError) as exc_info:
+            normalize_optimize_mode(value)
+        message = str(exc_info.value)
+        assert f"Unsupported optimize mode: {value}." in message
+        assert "Use one of: debug, safe, fast, small" in message
+
+    def test_resolve_non_release_returns_debug(self) -> None:
+        assert (
+            resolve_optimize_mode(release=False, optimize_flag="fast", config={})
+            == "debug"
+        )
+        assert (
+            resolve_optimize_mode(
+                release=False,
+                optimize_flag=None,
+                config={"optimize": "ReleaseSmall"},
+            )
+            == "debug"
+        )
+
+    @pytest.mark.parametrize("mode", OPTIMIZE_CHOICES)
+    def test_resolve_release_accepts_canonical_modes(self, mode: str) -> None:
+        assert (
+            resolve_optimize_mode(release=True, optimize_flag=mode, config={}) == mode
+        )
+
+    @pytest.mark.parametrize(
+        ("alias", "canonical"),
+        [
+            ("Debug", "debug"),
+            ("ReleaseSafe", "safe"),
+            ("ReleaseFast", "fast"),
+            ("ReleaseSmall", "small"),
+        ],
+    )
+    def test_resolve_release_normalizes_legacy_alias(
+        self, alias: str, canonical: str
+    ) -> None:
+        assert (
+            resolve_optimize_mode(release=True, optimize_flag=alias, config={})
+            == canonical
+        )
+
+    def test_resolve_release_uses_config_and_flag_override(self) -> None:
+        assert (
+            resolve_optimize_mode(
+                release=True,
+                optimize_flag=None,
+                config={"optimize": "ReleaseSafe"},
+            )
+            == "safe"
+        )
+        assert (
+            resolve_optimize_mode(
+                release=True,
+                optimize_flag="small",
+                config={"optimize": "ReleaseFast"},
+            )
+            == "small"
+        )
+
+    def test_resolve_release_unset_returns_none(self) -> None:
+        assert (
+            resolve_optimize_mode(release=True, optimize_flag=None, config={}) is None
+        )
+
+    def test_resolve_invalid_raises_click_exception(self) -> None:
+        with pytest.raises(click.ClickException) as exc_info:
+            resolve_optimize_mode(
+                release=True, optimize_flag="Release", config={}
+            )
+        message = str(exc_info.value)
+        assert "Unsupported optimize mode: Release." in message
+        assert "Use one of: debug, safe, fast, small" in message
+
+
+class TestRunZigBuild:
+    """Tests for run_zig_build optimize flag handling."""
+
+    def _capture_command(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        release: bool,
+        optimize: str | None = None,
+    ) -> list[str]:
+        commands: list[list[str]] = []
+
+        def fake_run(cmd: list[str], **_kwargs: object) -> None:
+            commands.append(cmd)
+
+        monkeypatch.setattr(
+            "alloconda.cli_helpers.resolve_zig_command",
+            lambda use_pypi_zig=False: ["zig"],
+        )
+        monkeypatch.setattr("alloconda.cli_helpers.subprocess.run", fake_run)
+
+        run_zig_build(
+            release,
+            None,
+            "/tmp/python-include",
+            optimize=optimize,
+        )
+        assert len(commands) == 1
+        return commands[0]
+
+    def test_default_release_uses_fast(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        cmd = self._capture_command(monkeypatch, release=True)
+        assert "-Doptimize=fast" in cmd
+        assert "-Doptimize=ReleaseFast" not in cmd
+        assert "-Dpython-include=/tmp/python-include" in cmd
+
+    @pytest.mark.parametrize(
+        ("optimize", "expected"),
+        [
+            ("debug", "debug"),
+            ("safe", "safe"),
+            ("fast", "fast"),
+            ("small", "small"),
+            ("Debug", "debug"),
+            ("ReleaseSafe", "safe"),
+            ("ReleaseFast", "fast"),
+            ("ReleaseSmall", "small"),
+        ],
+    )
+    def test_explicit_optimize_is_canonicalized(
+        self, monkeypatch: pytest.MonkeyPatch, optimize: str, expected: str
+    ) -> None:
+        cmd = self._capture_command(monkeypatch, release=True, optimize=optimize)
+        assert f"-Doptimize={expected}" in cmd
+
+    def test_non_release_without_optimize_omits_flag(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cmd = self._capture_command(monkeypatch, release=False)
+        assert not any(arg.startswith("-Doptimize=") for arg in cmd)
+
+    def test_invalid_optimize_raises_click_exception(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        with pytest.raises(click.ClickException) as exc_info:
+            self._capture_command(monkeypatch, release=True, optimize="bogus")
+        assert "Use one of: debug, safe, fast, small" in str(exc_info.value)
 
 
 class TestResolvePythonVersionValue:

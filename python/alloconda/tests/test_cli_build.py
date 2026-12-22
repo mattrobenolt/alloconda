@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from alloconda.cli_build import build as build_cmd
@@ -63,3 +64,53 @@ def test_build_uses_configured_build_step(monkeypatch, tmp_path: Path) -> None:
 
     assert result.exit_code == 0, result.output
     assert captured["build_step"] == "lib"
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "expected_optimize"),
+    [
+        (["--optimize", "fast"], "fast"),
+        (["--optimize", "ReleaseFast"], "fast"),
+        (["--optimize", "safe"], "safe"),
+        (["--optimize", "ReleaseSafe"], "safe"),
+        (["--optimize", "small"], "small"),
+        (["--optimize", "ReleaseSmall"], "small"),
+        (["--optimize", "debug"], "debug"),
+        (["--optimize", "Debug"], "debug"),
+        (["--debug"], "debug"),
+        ([], None),
+    ],
+)
+def test_build_passes_normalized_optimize_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    extra_args: list[str],
+    expected_optimize: str | None,
+) -> None:
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "0.0.0"'
+    )
+    captured: dict[str, str | None] = {"optimize": "sentinel"}
+
+    def fake_build_extension(*, optimize: str | None, **_kwargs: object) -> Path:
+        captured["optimize"] = optimize
+        return root / "dummy"
+
+    monkeypatch.setattr("alloconda.cli_build.build_extension", fake_build_extension)
+    monkeypatch.chdir(root)
+
+    result = CliRunner().invoke(build_cmd, extra_args)
+
+    assert result.exit_code == 0, result.output
+    assert captured["optimize"] == expected_optimize
+
+
+def test_build_help_promotes_canonical_optimize_modes() -> None:
+    result = CliRunner().invoke(build_cmd, ["--help"])
+    assert result.exit_code == 0, result.output
+    assert "-Doptimize=fast" in result.output
+    assert "-Doptimize=debug" in result.output
+    assert "debug, safe, fast, small" in result.output
+    assert "ReleaseFast" not in result.output

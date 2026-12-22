@@ -11,6 +11,7 @@ from .cli_helpers import (
     config_list,
     find_project_dir,
     normalize_dist_name,
+    normalize_optimize_mode,
     read_project_metadata,
     read_tool_alloconda,
     resolve_license_file,
@@ -27,8 +28,6 @@ from .wheel_builder import (
     resolve_wheel_tags,
     write_record,
 )
-
-OPTIMIZE_CHOICES = {"ReleaseSafe", "ReleaseFast", "ReleaseSmall"}
 
 
 def build_wheel(
@@ -315,16 +314,11 @@ def _resolve_release(settings: dict[str, Any], default_release: bool) -> bool:
 
 def _resolve_optimize(settings: dict[str, Any], release: bool) -> str | None:
     if not release:
-        return "Debug"
+        return "debug"
     value = _string_setting(settings, "optimize")
     if value is None:
         return None
-    if value not in OPTIMIZE_CHOICES:
-        raise ValueError(
-            f"Unsupported optimize mode: {value}. "
-            f"Use one of: {', '.join(sorted(OPTIMIZE_CHOICES))}"
-        )
-    return value
+    return normalize_optimize_mode(value)
 
 
 def _add_sdist_license(

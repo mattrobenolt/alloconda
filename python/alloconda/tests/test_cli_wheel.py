@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from alloconda.cli_wheel import resolve_python_version, wheel
@@ -76,3 +77,51 @@ def test_wheel_flag_overrides_list_python_version_config(
 
     assert result.exit_code == 0, result.output
     assert captured["python_version"] == "3.13"
+
+
+@pytest.mark.parametrize(
+    ("optimize_flag", "expected_optimize"),
+    [
+        ("fast", "fast"),
+        ("ReleaseFast", "fast"),
+        ("safe", "safe"),
+        ("ReleaseSafe", "safe"),
+        ("small", "small"),
+        ("ReleaseSmall", "small"),
+        ("debug", "debug"),
+        ("Debug", "debug"),
+    ],
+)
+def test_wheel_passes_normalized_optimize_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    optimize_flag: str,
+    expected_optimize: str,
+) -> None:
+    root = tmp_path / "project"
+    write_project(root, "")
+    captured: dict[str, str | None] = {"optimize": None}
+
+    def fake_build_wheel(*, optimize: str | None, **_kwargs: object) -> Path:
+        captured["optimize"] = optimize
+        return root / "demo-0.0.0.whl"
+
+    monkeypatch.setattr("alloconda.cli_wheel.build_wheel", fake_build_wheel)
+
+    runner = CliRunner()
+    result = runner.invoke(
+        wheel,
+        ["--project-dir", str(root), "--optimize", optimize_flag],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert captured["optimize"] == expected_optimize
+
+
+def test_wheel_help_promotes_canonical_optimize_modes() -> None:
+    result = CliRunner().invoke(wheel, ["--help"])
+    assert result.exit_code == 0, result.output
+    assert "-Doptimize=fast" in result.output
+    assert "-Doptimize=debug" in result.output
+    assert "debug, safe, fast, small" in result.output
+    assert "ReleaseFast" not in result.output

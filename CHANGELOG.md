@@ -72,6 +72,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Zig 0.17 optimize modes: the CLI, `[tool.alloconda] optimize`, and PEP 517
+  build backend now use the canonical `debug`, `safe`, `fast`, and `small`
+  names, with `-Doptimize=fast` as the default release build. Legacy `Debug`,
+  `ReleaseSafe`, `ReleaseFast`, and `ReleaseSmall` names are still accepted as
+  aliases.
 - `Object.deinit()` on a borrowed wrapper is now a safe no-op, so
   `defer value.deinit()` works uniformly for borrowed and owned wrappers.
 - Documented `toObject()` as returning a new owned reference without consuming

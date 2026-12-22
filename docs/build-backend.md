@@ -27,8 +27,10 @@ build backend reads `pyproject.toml` metadata and `tool.alloconda` settings.
 For cross-compilation and multi-target builds, prefer the CLI (`wheel` /
 `wheel-all`) so you can control the target matrix directly.
 
-Release builds are the default. Use `--config-settings debug=true` for Debug
-builds, or set `optimize` in `tool.alloconda` to override release optimization.
+Release builds are the default. Use `--config-settings debug=true` for debug
+builds, or set `optimize` in `tool.alloconda` (for example `fast`, `safe`,
+`small`, or `debug`; legacy `Debug`/`Release*` names are also accepted) to
+override release optimization.
 
 ## License metadata
 

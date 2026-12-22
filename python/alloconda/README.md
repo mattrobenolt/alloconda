@@ -35,7 +35,7 @@ uvx alloconda build
 ```
 
 Options:
-- `--release`: use `-Doptimize=ReleaseFast`
+- `--release`: use `-Doptimize=fast`
 - `--module`: override the `PyInit_*` module name
 - `--lib`: path to a prebuilt library
 - `--package-dir`: where to install the extension
@@ -93,7 +93,7 @@ uvx alloconda develop
 ```
 
 Options:
-- `--release`: use `-Doptimize=ReleaseFast`
+- `--release`: use `-Doptimize=fast`
 - `--module`: override the `PyInit_*` module name
 - `--lib`: path to a prebuilt library
 - `--package-dir`: where to install the extension
@@ -203,7 +203,7 @@ Alloconda reads optional defaults from `pyproject.toml`:
 module-name = "_allotest"
 package-dir = "allotest"
 python-version = "3.14"
-optimize = "ReleaseFast"
+optimize = "fast"
 build-step = "lib"
 python-tag = "cp314"
 abi-tag = "cp314"
@@ -214,8 +214,11 @@ exclude = ["tests/*"]
 use-pypi-zig = true
 ```
 
-Release is the default. Use `--debug` to build with `-Doptimize=Debug`; `optimize`
-only affects release builds. CLI flags and PEP 517 `--config-settings` override
+Release is the default. Use `--debug` to build with `-Doptimize=debug`. For
+release builds, `--optimize` (or `optimize` in `[tool.alloconda]`) accepts
+`debug`, `safe`, `fast`, or `small`; `optimize` only affects release builds.
+The legacy `Debug`, `ReleaseSafe`, `ReleaseFast`, and `ReleaseSmall` names are
+still accepted as aliases. CLI flags and PEP 517 `--config-settings` override
 these values. `python-version` may be a list for `wheel-all`; `wheel` accepts a
 single string or one-element list, and otherwise requires `--python-version`
 or `wheel-all`.

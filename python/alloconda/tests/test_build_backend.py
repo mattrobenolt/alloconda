@@ -100,6 +100,95 @@ def test_build_wheel_rejects_invalid_python_version_list(
     assert not called
 
 
+@pytest.mark.parametrize(
+    ("config_value", "expected"),
+    [
+        ("debug", "debug"),
+        ("safe", "safe"),
+        ("fast", "fast"),
+        ("small", "small"),
+        ("Debug", "debug"),
+        ("ReleaseSafe", "safe"),
+        ("ReleaseFast", "fast"),
+        ("ReleaseSmall", "small"),
+    ],
+)
+def test_build_wheel_normalizes_optimize_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    config_value: str,
+    expected: str,
+) -> None:
+    root = tmp_path / "project"
+    write_project(root, f'optimize = "{config_value}"\n')
+    captured: dict[str, object] = {}
+    patch_wheel_builder(monkeypatch, captured)
+
+    build_wheel(str(tmp_path / "dist"), {"project-dir": str(root)})
+
+    assert captured["release"] is True
+    assert captured["optimize"] == expected
+
+
+def test_build_wheel_config_setting_optimize_overrides_config(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    root = tmp_path / "project"
+    write_project(root, 'optimize = "ReleaseFast"\n')
+    captured: dict[str, object] = {}
+    patch_wheel_builder(monkeypatch, captured)
+
+    build_wheel(
+        str(tmp_path / "dist"),
+        {"project-dir": str(root), "optimize": "small"},
+    )
+
+    assert captured["optimize"] == "small"
+
+
+def test_build_wheel_debug_overrides_optimize(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    root = tmp_path / "project"
+    write_project(root, 'optimize = "fast"\n')
+    captured: dict[str, object] = {}
+    patch_wheel_builder(monkeypatch, captured)
+
+    build_wheel(
+        str(tmp_path / "dist"),
+        {"project-dir": str(root), "debug": "true"},
+    )
+
+    assert captured["release"] is False
+    assert captured["optimize"] == "debug"
+
+
+@pytest.mark.parametrize("config_value", ["Release", "releasefast", "bogus"])
+def test_build_wheel_rejects_invalid_optimize_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    config_value: str,
+) -> None:
+    root = tmp_path / "project"
+    write_project(root, f'optimize = "{config_value}"\n')
+    called = False
+
+    def fake_build_wheel_impl(**_kwargs: object) -> Path:
+        nonlocal called
+        called = True
+        raise AssertionError("build_wheel_impl should not be called")
+
+    monkeypatch.setattr("alloconda.build_backend.build_wheel_impl", fake_build_wheel_impl)
+
+    with pytest.raises(ValueError) as exc_info:
+        build_wheel(str(tmp_path / "dist"), {"project-dir": str(root)})
+
+    message = str(exc_info.value)
+    assert "Unsupported optimize mode" in message
+    assert "Use one of: debug, safe, fast, small" in message
+    assert not called
+
+
 def test_build_sdist_excludes_direnv_and_envrc(tmp_path: Path) -> None:
     root = tmp_path / "project"
     write_project(root, 'python-version = ["3.13"]\n')

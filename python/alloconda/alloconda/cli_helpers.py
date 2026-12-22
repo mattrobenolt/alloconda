@@ -17,7 +17,31 @@ import click
 
 from . import cli_output as out
 
-OPTIMIZE_CHOICES = ("ReleaseSafe", "ReleaseFast", "ReleaseSmall")
+OPTIMIZE_CHOICES = ("debug", "safe", "fast", "small")
+LEGACY_ALIASES = {
+    "Debug": "debug",
+    "ReleaseSafe": "safe",
+    "ReleaseFast": "fast",
+    "ReleaseSmall": "small",
+}
+CLICK_OPTIMIZE_CHOICES = (*OPTIMIZE_CHOICES, *LEGACY_ALIASES)
+
+
+def normalize_optimize_mode(value: str) -> str:
+    """Return the canonical Zig 0.17 optimize mode for ``value``.
+
+    Accepts the canonical lowercase modes (``debug``, ``safe``, ``fast``,
+    ``small``) and the legacy ``Debug``/``Release*`` aliases.
+    """
+    if value in OPTIMIZE_CHOICES:
+        return value
+    alias = LEGACY_ALIASES.get(value)
+    if alias is not None:
+        return alias
+    raise ValueError(
+        f"Unsupported optimize mode: {value}. "
+        f"Use one of: {', '.join(OPTIMIZE_CHOICES)}"
+    )
 
 
 def _is_windows_target(target: str | None) -> bool:
@@ -194,9 +218,13 @@ def run_zig_build(
     if build_step:
         cmd.append(build_step)
     if optimize:
+        try:
+            optimize = normalize_optimize_mode(optimize)
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
         cmd.append(f"-Doptimize={optimize}")
     elif release:
-        cmd.append("-Doptimize=ReleaseFast")
+        cmd.append("-Doptimize=fast")
     if zig_target:
         cmd.append(f"-Dtarget={zig_target}")
 
@@ -268,17 +296,14 @@ def resolve_optimize_mode(
     config: dict[str, Any],
 ) -> str | None:
     if not release:
-        return "Debug"
+        return "debug"
     value = optimize_flag or config_value(config, "optimize")
     if value is None:
         return None
-    value = str(value)
-    if value not in OPTIMIZE_CHOICES:
-        raise click.ClickException(
-            f"Unsupported optimize mode: {value}. "
-            f"Use one of: {', '.join(OPTIMIZE_CHOICES)}"
-        )
-    return value
+    try:
+        return normalize_optimize_mode(str(value))
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 def get_so_suffix() -> str:

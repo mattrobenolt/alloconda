@@ -5,7 +5,7 @@ import click
 
 from . import cli_output as out
 from .cli_helpers import (
-    OPTIMIZE_CHOICES,
+    CLICK_OPTIMIZE_CHOICES,
     config_bool,
     config_list,
     config_path,
@@ -37,12 +37,13 @@ def resolve_python_version(
 
 
 @click.command()
-@click.option("--release", is_flag=True, help="Build with -Doptimize=ReleaseFast")
-@click.option("--debug", is_flag=True, help="Build with -Doptimize=Debug")
+@click.option("--release", is_flag=True, help="Build with -Doptimize=fast")
+@click.option("--debug", is_flag=True, help="Build with -Doptimize=debug")
 @click.option(
     "--optimize",
-    type=click.Choice(OPTIMIZE_CHOICES),
-    help="Override release optimization",
+    type=click.Choice(CLICK_OPTIMIZE_CHOICES),
+    metavar="[debug|safe|fast|small]",
+    help="Optimize mode: debug, safe, fast, small",
 )
 @click.option("--module", "module_name", help="Override module name (PyInit_*)")
 @click.option(

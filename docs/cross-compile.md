@@ -90,7 +90,7 @@ Set project defaults in `pyproject.toml` so you don’t have to repeat flags:
 ```toml
 [tool.alloconda]
 python-version = ["3.14"]
-optimize = "ReleaseFast"
+optimize = "fast"
 targets = [
   "macosx_14_0_arm64",
   "macosx_11_0_x86_64",
@@ -99,4 +99,7 @@ targets = [
 ]
 ```
 
-Release builds are the default; use `--debug` when you want `-Doptimize=Debug`.
+Release builds are the default; use `--debug` when you want `-Doptimize=debug`.
+Use `--optimize` (or `optimize` in `[tool.alloconda]`) to select `debug`,
+`safe`, `fast`, or `small` for release builds. Legacy `Debug`, `ReleaseSafe`,
+`ReleaseFast`, and `ReleaseSmall` names are still accepted as aliases.

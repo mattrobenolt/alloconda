@@ -96,10 +96,13 @@ You can set defaults in `pyproject.toml`:
 module-name = "_hello_alloconda"
 package-dir = "python/hello_alloconda"
 python-version = "3.14"
-optimize = "ReleaseFast"
+optimize = "fast"
 ```
 
-Release is the default. Use `--debug` to build with `-Doptimize=Debug`; `optimize`
-only affects release builds. Any CLI flag can override these defaults.
+Release is the default. Use `--debug` to build with `-Doptimize=debug`. For
+release builds, `--optimize` (or `optimize` in `[tool.alloconda]`) accepts
+`debug`, `safe`, `fast`, or `small`; `optimize` only affects release builds.
+The legacy `Debug`, `ReleaseSafe`, `ReleaseFast`, and `ReleaseSmall` names are
+still accepted as aliases. Any CLI flag can override these defaults.
 `python-version` may be a list for `wheel-all`; `wheel` accepts a string or a
 one-element list and otherwise requires `--python-version` or `wheel-all`.
