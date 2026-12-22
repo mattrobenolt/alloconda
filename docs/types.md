@@ -239,6 +239,57 @@ manages the lifetime via `release()`.
 - `py.List.get` / `py.Tuple.get` / `py.Dict.getItem` return borrowed references.
 - `py.DictIter` yields borrowed key/value pairs.
 
+## Class payloads holding Python references
+
+Inline class payloads (`.withPayload(State)`) can hold owned `py.Object`
+references, but the GC needs to see those edges. Opt into payload lifecycle hooks
+by adding public `init`, `deinit`, `traverse`, and/or `clear` functions to the
+payload type:
+
+```zig
+const State = struct {
+    child: ?py.Object = null,
+
+    pub fn init(self: *State) void {
+        self.child = null;
+    }
+
+    pub fn deinit(self: *State) void {
+        if (self.child) |obj| obj.deinit();
+        self.child = null;
+        self.* = undefined;
+    }
+
+    pub fn traverse(self: *State, visit: py.c.visitproc, arg: ?*anyopaque) c_int {
+        if (self.child) |obj| {
+            const visit_fn = visit orelse return 0;
+            return visit_fn(obj.ptr, arg);
+        }
+        return 0;
+    }
+
+    pub fn clear(self: *State) void {
+        if (self.child) |obj| obj.deinit();
+        self.child = null;
+    }
+};
+```
+
+- `init` runs after new payload storage is allocated and zeroed on the `tp_new`
+  path (and in `Class.new()`). `Class.newWithPayload(value)` skips `init` because
+  the value is already initialized.
+- `deinit` runs during `tp_dealloc` after finalizers and instance-dict cleanup.
+  Write it so it is safe on a zero-initialized payload if construction failed
+  before `init` (for example, avoid assuming owned references are non-null).
+- `traverse` and `clear` must be provided together. Their presence makes the
+  type GC-tracked, even on Python 3.11, and they run alongside instance-dict
+  traversal/clearing. `clear` must release the payload's owned references and
+  leave the payload safe for a later `deinit`.
+- Do not store borrowed Python objects in a payload across calls; hold owned
+  references (`.incref()`) and release them in both `clear` and `deinit`.
+- Payloads without hooks keep the existing non-GC behavior with no extra
+  callbacks.
+
 ## Creating containers
 
 Use tuple literals for ergonomic container creation:

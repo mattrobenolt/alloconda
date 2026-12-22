@@ -156,6 +156,25 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
         checkSignalsPropagatesInterrupt,
         .{ .doc = "Set a pending interrupt and let checkSignals propagate KeyboardInterrupt" },
     ),
+
+    // Payload lifecycle hooks
+    .get_lifecycle_init_count = py.function(getLifecycleInitCount, .{ .doc = "Return payload init call count" }),
+    .get_lifecycle_deinit_count = py.function(
+        getLifecycleDeinitCount,
+        .{ .doc = "Return payload deinit call count" },
+    ),
+    .reset_lifecycle_counts = py.function(resetLifecycleCounts, .{ .doc = "Reset payload lifecycle counters" }),
+    .make_lifecycle_new = py.function(makeLifecycleNew, .{ .doc = "Create a LifecycleBox via Class.new" }),
+    .make_lifecycle_with_payload = py.function(
+        makeLifecycleWithPayload,
+        .{ .doc = "Create a LifecycleBox via newWithPayload", .args = &.{"value"} },
+    ),
+
+    // Payload GC hooks
+    .get_gc_init_count = py.function(getGcInitCount, .{ .doc = "Return GC payload init call count" }),
+    .get_gc_clear_count = py.function(getGcClearCount, .{ .doc = "Return GC payload clear call count" }),
+    .get_gc_deinit_count = py.function(getGcDeinitCount, .{ .doc = "Return GC payload deinit call count" }),
+    .reset_gc_counts = py.function(resetGcCounts, .{ .doc = "Reset GC payload counters" }),
 }).withAttrs(.{
     .VERSION = module_version,
     .DEFAULT_SIZE = default_size,
@@ -182,6 +201,9 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .DescriptorBox = DescriptorBox,
     .NewBox = NewBox,
     .DelBox = DelBox,
+    .PropertyBox = PropertyBox,
+    .LifecycleBox = LifecycleBox,
+    .GcBox = GcBox,
 }).withExceptions(.{
     .MyError = my_error,
 });
@@ -885,6 +907,217 @@ fn payloadboxExpect(obj: py.Object) !bool {
 fn payloadboxPayloadFrom(obj: py.Object) !i64 {
     const state = try PayloadBox.payloadFrom(obj);
     return state.value;
+}
+
+// ============================================================================
+// Property descriptors
+// ============================================================================
+
+const PropertyState = struct {
+    value: i64,
+    stored: i64,
+};
+
+// py.BaseClass returns a type; ziglint cannot see through the .withPayload call.
+// ziglint-ignore: Z006
+const PropertyBox: type = py.BaseClass("PropertyBox", "Class with property descriptors.", .{
+    .value = py.property(.{
+        .doc = "Read, write, and delete the current value.",
+        .get = py.method(propertyGetValue, .{}),
+        .set = py.method(propertySetValue, .{}),
+        .del = py.method(propertyDeleteValue, .{}),
+    }),
+    .readonly = py.property(.{
+        .doc = "Read-only value derived from the stored value.",
+        .get = py.method(propertyGetReadonly, .{}),
+    }),
+    .writeonly = py.property(.{
+        .doc = "Write-only value stored separately.",
+        .set = py.method(propertySetWriteonly, .{}),
+    }),
+    .stored = py.property(.{
+        .doc = "Return the value written through writeonly.",
+        .get = py.method(propertyGetStored, .{}),
+    }),
+    .fail = py.property(.{
+        .doc = "Property whose getter always raises ValueError.",
+        .get = py.method(propertyGetFail, .{}),
+    }),
+}).withPayload(PropertyState);
+
+fn propertyGetValue(self: py.Object) !i64 {
+    const state = try PropertyBox.payloadFrom(self);
+    return state.value;
+}
+
+fn propertySetValue(self: py.Object, value: i64) !void {
+    const state = try PropertyBox.payloadFrom(self);
+    state.value = value;
+}
+
+fn propertyDeleteValue(self: py.Object) !void {
+    const state = try PropertyBox.payloadFrom(self);
+    state.value = -1;
+}
+
+fn propertyGetReadonly(self: py.Object) !i64 {
+    const state = try PropertyBox.payloadFrom(self);
+    return state.value * 2;
+}
+
+fn propertySetWriteonly(self: py.Object, value: i64) !void {
+    const state = try PropertyBox.payloadFrom(self);
+    state.stored = value;
+}
+
+fn propertyGetStored(self: py.Object) !i64 {
+    const state = try PropertyBox.payloadFrom(self);
+    return state.stored;
+}
+
+fn propertyGetFail(_: py.Object) !i64 {
+    return py.raise(.ValueError, "property failure");
+}
+
+// ============================================================================
+// Payload lifecycle hooks
+// ============================================================================
+
+var lifecycle_init_count: usize = 0;
+var lifecycle_deinit_count: usize = 0;
+
+const LifecycleState = struct {
+    value: i64,
+
+    pub fn init(self: *LifecycleState) void {
+        self.value = 7;
+        lifecycle_init_count += 1;
+    }
+
+    pub fn deinit(self: *LifecycleState) void {
+        lifecycle_deinit_count += 1;
+        self.* = undefined;
+    }
+};
+
+// py.Class returns a type; ziglint cannot see through the .withPayload call.
+// ziglint-ignore: Z006
+const LifecycleBox: type = py.Class("LifecycleBox", "Class with payload lifecycle hooks.", .{
+    .value = py.property(.{
+        .doc = "Read the lifecycle payload value.",
+        .get = py.method(lifecycleGetValue, .{}),
+    }),
+    .set_value = py.method(lifecycleSetValue, .{ .doc = "Set the lifecycle payload value", .args = &.{"value"} }),
+}).withPayload(LifecycleState);
+
+fn lifecycleGetValue(self: py.Object) !i64 {
+    const state = try LifecycleBox.payloadFrom(self);
+    return state.value;
+}
+
+fn lifecycleSetValue(self: py.Object, value: i64) !void {
+    const state = try LifecycleBox.payloadFrom(self);
+    state.value = value;
+}
+
+fn getLifecycleInitCount() usize {
+    return lifecycle_init_count;
+}
+
+fn getLifecycleDeinitCount() usize {
+    return lifecycle_deinit_count;
+}
+
+fn resetLifecycleCounts() void {
+    lifecycle_init_count = 0;
+    lifecycle_deinit_count = 0;
+}
+
+fn makeLifecycleNew() !py.Object {
+    return LifecycleBox.new();
+}
+
+fn makeLifecycleWithPayload(value: i64) !py.Object {
+    return LifecycleBox.newWithPayload(.{ .value = value });
+}
+
+// ============================================================================
+// Payload GC hooks
+// ============================================================================
+
+var gc_init_count: usize = 0;
+var gc_clear_count: usize = 0;
+var gc_deinit_count: usize = 0;
+
+const GcState = struct {
+    ref: ?py.Object = null,
+
+    pub fn init(self: *GcState) void {
+        self.ref = null;
+        gc_init_count += 1;
+    }
+
+    pub fn deinit(self: *GcState) void {
+        if (self.ref) |obj| {
+            obj.deinit();
+            self.ref = null;
+        }
+        gc_deinit_count += 1;
+        self.* = undefined;
+    }
+
+    pub fn traverse(self: *GcState, visit: py.c.visitproc, arg: ?*anyopaque) c_int {
+        if (self.ref) |obj| {
+            const visit_fn = visit orelse return 0;
+            return visit_fn(obj.ptr, arg);
+        }
+        return 0;
+    }
+
+    pub fn clear(self: *GcState) void {
+        if (self.ref) |obj| {
+            obj.deinit();
+            self.ref = null;
+        }
+        gc_clear_count += 1;
+    }
+};
+
+// py.Class returns a type; ziglint cannot see through the .withPayload call.
+// ziglint-ignore: Z006
+const GcBox: type = py.Class("GcBox", "Class with GC-aware payload references.", .{
+    .set_ref = py.method(gcboxSetRef, .{ .doc = "Store an owned Python reference", .args = &.{"value"} }),
+    .get_ref = py.method(gcboxGetRef, .{ .doc = "Return the stored Python reference or None" }),
+}).withPayload(GcState);
+
+fn gcboxSetRef(self: py.Object, value: py.Object) !void {
+    const state = try GcBox.payloadFrom(self);
+    if (state.ref) |old| old.deinit();
+    state.ref = value.incref();
+}
+
+fn gcboxGetRef(self: py.Object) !?py.Object {
+    const state = try GcBox.payloadFrom(self);
+    if (state.ref) |obj| return obj.incref();
+    return null;
+}
+
+fn getGcInitCount() usize {
+    return gc_init_count;
+}
+
+fn getGcClearCount() usize {
+    return gc_clear_count;
+}
+
+fn getGcDeinitCount() usize {
+    return gc_deinit_count;
+}
+
+fn resetGcCounts() void {
+    gc_init_count = 0;
+    gc_clear_count = 0;
+    gc_deinit_count = 0;
 }
 
 // Class for classmethod/staticmethod testing

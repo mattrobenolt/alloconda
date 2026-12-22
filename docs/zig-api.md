@@ -113,6 +113,120 @@ const state = try Box.payloadFrom(obj);
 state.value = 42;
 ```
 
+Use `Class.newWithPayload(value)` when you already have an initialized payload
+value and want to move it into a new instance:
+
+```zig
+const obj = try Box.newWithPayload(.{ .value = 42 });
+```
+
+### Properties
+
+Define Python properties with `py.property` inside the class methods struct:
+
+```zig
+const WidgetState = struct {
+    value: i64,
+};
+
+const Widget = py.Class("Widget", "Widget with properties.", .{
+    .value = py.property(.{
+        .doc = "Current value.",
+        .get = py.method(widgetGetValue, .{}),
+        .set = py.method(widgetSetValue, .{}),
+        .del = py.method(widgetDeleteValue, .{}),
+    }),
+    .readonly = py.property(.{
+        .doc = "Read-only doubled value.",
+        .get = py.method(widgetGetReadonly, .{}),
+    }),
+}).withPayload(WidgetState);
+
+fn widgetGetValue(self: py.Object) !i64 {
+    return (try Widget.payloadFrom(self)).value;
+}
+
+fn widgetSetValue(self: py.Object, value: i64) !void {
+    (try Widget.payloadFrom(self)).value = value;
+}
+
+fn widgetDeleteValue(self: py.Object) !void {
+    (try Widget.payloadFrom(self)).value = 0;
+}
+
+fn widgetGetReadonly(self: py.Object) !i64 {
+    return (try Widget.payloadFrom(self)).value * 2;
+}
+```
+
+Property handlers must be instance methods created with `py.method`:
+
+- `get`: `fn (self: py.Object) !T` (any supported return type)
+- `set`: `fn (self: py.Object, value: T) !void`
+- `del`: `fn (self: py.Object) !void`
+
+At least one of `get`, `set`, or `del` is required. Get-only and set-only
+properties are supported. Assigning to a property without a setter raises
+CPython's `AttributeError` (or a `TypeError` when only a deleter is defined),
+and deleting a property without a deleter raises `AttributeError`. Property
+specs are excluded from `PyMethodDef` (they are exposed through a
+`Py_tp_getset` descriptor array), and `.doc` becomes the descriptor's
+`__doc__`. Setter conversions and hook errors propagate as Python exceptions.
+Properties work with `py.BaseClass` and are inherited by Python subclasses.
+
+### Payload lifecycle and GC hooks
+
+Payload types can opt into lifecycle hooks by exposing public declarations with
+these signatures:
+
+```zig
+const State = struct {
+    child: ?py.Object = null,
+
+    pub fn init(self: *State) void {
+        self.* = .{};
+    }
+
+    pub fn deinit(self: *State) void {
+        if (self.child) |obj| {
+            obj.deinit();
+            self.child = null;
+        }
+        self.* = undefined;
+    }
+
+    pub fn traverse(self: *State, visit: py.c.visitproc, arg: ?*anyopaque) c_int {
+        if (self.child) |obj| {
+            const visit_fn = visit orelse return 0;
+            return visit_fn(obj.ptr, arg);
+        }
+        return 0;
+    }
+
+    pub fn clear(self: *State) void {
+        if (self.child) |obj| {
+            obj.deinit();
+            self.child = null;
+        }
+    }
+};
+```
+
+- `init` runs after a new instance's payload storage is allocated and zeroed
+  on the `tp_new` path (and in `Class.new()`). It does not run for
+  `Class.newWithPayload`, because the supplied value is already initialized.
+- `deinit` runs in `tp_dealloc` after finalizers and instance-dict cleanup,
+  before the object memory is freed. It must be safe on a zero-initialized
+  payload in case construction failed before `init` ran (for example, check
+  owned references before releasing them).
+- `traverse` and `clear` must be defined together; defining only one is a
+  compile error. When both are present the type is GC-tracked with
+  `tp_traverse`, `tp_clear`, and `tp_free`, including on Python 3.11 where
+  managed-dict GC is unavailable. Traversal and clearing run alongside the
+  type's managed-dict (or inline `__dict__`) handling.
+- Payloads without any hooks keep the existing allocation and deallocation
+  paths with no added GC tracking or callbacks.
+
 ## Custom exceptions
 
 Declare custom exceptions with `py.exception(name, doc, base)` and attach them

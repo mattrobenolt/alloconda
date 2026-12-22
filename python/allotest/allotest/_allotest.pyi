@@ -118,6 +118,19 @@ def baseadder_expect_exact(obj: Any) -> bool: ...
 def payloadbox_expect(obj: Any) -> bool: ...
 def payloadbox_payload_from(obj: Any) -> int: ...
 
+# Payload lifecycle hooks
+def get_lifecycle_init_count() -> int: ...
+def get_lifecycle_deinit_count() -> int: ...
+def reset_lifecycle_counts() -> None: ...
+def make_lifecycle_new() -> LifecycleBox: ...
+def make_lifecycle_with_payload(value: int) -> LifecycleBox: ...
+
+# Payload GC hooks
+def get_gc_init_count() -> int: ...
+def get_gc_clear_count() -> int: ...
+def get_gc_deinit_count() -> int: ...
+def reset_gc_counts() -> None: ...
+
 # Module attributes
 VERSION: str
 DEFAULT_SIZE: int
@@ -151,6 +164,24 @@ class PayloadBox:
     def __init__(self, value: int) -> None: ...
     def get(self) -> int: ...
     def set(self, value: int) -> None: ...
+
+class PropertyBox:
+    value: int
+    readonly: int
+    writeonly: int
+    stored: int
+    fail: int
+    def __init__(self) -> None: ...
+
+class LifecycleBox:
+    value: int
+    def __init__(self) -> None: ...
+    def set_value(self, value: int) -> None: ...
+
+class GcBox:
+    def __init__(self) -> None: ...
+    def set_ref(self, value: Any) -> None: ...
+    def get_ref(self) -> Any: ...
 
 class MethodKinds:
     def __init__(self) -> None: ...
@@ -299,13 +330,16 @@ __all__ = [
     "DelBox",
     "DescriptorBox",
     "DunderBasics",
+    "GcBox",
     "InitBox",
     "IterCounter",
+    "LifecycleBox",
     "MethodKinds",
     "MyError",
     "NewBox",
     "NumberBox",
     "PayloadBox",
+    "PropertyBox",
     "SubscriptBox",
     "add",
     "add3",
@@ -331,6 +365,11 @@ __all__ = [
     "dict_set",
     "divide",
     "get_del_count",
+    "get_gc_clear_count",
+    "get_gc_deinit_count",
+    "get_gc_init_count",
+    "get_lifecycle_deinit_count",
+    "get_lifecycle_init_count",
     "gil_probe_mark",
     "gil_release_probe",
     "gil_restore_then_deinit",
@@ -360,6 +399,8 @@ __all__ = [
     "list_len",
     "list_set",
     "list_sum",
+    "make_lifecycle_new",
+    "make_lifecycle_with_payload",
     "mask_u32",
     "mask_u64",
     "my_error_type",
@@ -392,6 +433,8 @@ __all__ = [
     "raise_value_error",
     "raise_zero_division",
     "reset_del_count",
+    "reset_gc_counts",
+    "reset_lifecycle_counts",
     "tuple_create",
     "tuple_create_manual",
     "tuple_get",

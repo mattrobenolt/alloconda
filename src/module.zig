@@ -324,6 +324,7 @@ const PyClass = struct {
     name: [:0]const u8,
     attr_name: [:0]const u8,
     slots: [*c]const c.PyType_Slot,
+    slot_config: SlotConfig,
     doc: ?[:0]const u8,
     is_basetype: bool = false,
     type_ref: ?*?*c.PyTypeObject = null,
@@ -342,11 +343,16 @@ const PyClass = struct {
 
     /// Attach a Zig payload type stored inline with the Python object.
     pub fn withPayload(comptime self: PyClass, comptime Payload: type) PyClass {
+        const hooks = comptime payloadHooks(Payload);
         var next = self;
         next.payload = .{
             .size = @sizeOf(Payload),
             .alignment = @alignOf(Payload),
+            .has_gc = hooks.gc,
         };
+        if (comptime hooks.init or hooks.deinit or hooks.gc) {
+            next.slots = classSlotsFor(Payload, self.slot_config, self.doc);
+        }
         return next;
     }
 
@@ -397,6 +403,9 @@ const PyClass = struct {
         if (comptime managedDictGcEnabled()) {
             flags |= @intCast(c.Py_TPFLAGS_MANAGED_DICT);
             flags |= @intCast(c.Py_TPFLAGS_HAVE_GC);
+        } else if (self.payload) |payload| {
+            // Payloads with traverse/clear are GC-tracked on Python 3.11 too.
+            if (payload.has_gc) flags |= @intCast(c.Py_TPFLAGS_HAVE_GC);
         }
         return flags;
     }
@@ -426,21 +435,36 @@ fn ClassImpl(comptime Payload: type, comptime base: PyClass) type {
         /// Return a new class wrapper with inline payload storage.
         pub fn withPayload(comptime Next: type) type {
             if (Payload != void) @compileError("withPayload already set for this class");
+            _ = comptime payloadHooks(Next);
             return ClassImpl(Next, base);
         }
 
         /// Create a new instance of this class via PyType_GenericNew.
+        /// Payload `init` hooks run for payloads that define one.
         pub fn new() PyError!Object {
             const type_ptr = type_ref.?;
+            if (comptime Payload != void and payloadHooks(Payload).init) {
+                const obj = PayloadRuntime(Payload).new(type_ptr, null, null) orelse
+                    return error.PythonError;
+                return .owned(obj);
+            }
             return Object.borrowed(@ptrCast(type_ptr)).newInstance(null, null);
         }
 
+        /// Create a new instance directly from an initialized payload.
+        /// Payload `init` hooks are not called because the value is already initialized.
         pub fn newWithPayload(payload: Payload) PyError!Object {
-            var obj = try new();
+            if (Payload == void) @compileError("class has no payload");
+            var obj = try rawNew();
             errdefer obj.deinit();
             const state = try payloadFrom(obj);
             state.* = payload;
             return obj;
+        }
+
+        fn rawNew() PyError!Object {
+            const type_ptr = type_ref.?;
+            return Object.borrowed(@ptrCast(type_ptr)).newInstance(null, null);
         }
 
         /// Return a checked instance wrapper (accepts subclasses).
@@ -475,18 +499,14 @@ fn ClassImpl(comptime Payload: type, comptime base: PyClass) type {
 
         fn payloadPtr(obj: *c.PyObject) *Payload {
             if (Payload == void) @compileError("class has no payload");
-            const info = PayloadInfo{
-                .size = @sizeOf(Payload),
-                .alignment = @alignOf(Payload),
-            };
-            const offset = payloadOffset(info);
-            const base_ptr: [*]u8 = @ptrCast(obj);
-            return @ptrCast(@alignCast(base_ptr + offset));
+            return payloadPtrFor(Payload, obj);
         }
     };
 }
 
 const SlotConfig = struct {
+    methods: ?*anyopaque = null,
+    getset: ?*anyopaque = null,
     call: ?*anyopaque = null,
     init: ?*anyopaque = null,
     new: ?*anyopaque = null,
@@ -890,53 +910,113 @@ fn defineClass(
 ) PyClass {
     const defs = comptime buildMethodDefs(methods);
     const methods_ptr: ?*anyopaque = @ptrCast(@constCast(&defs));
-    const slot_config = comptime buildSlotConfig(methods);
-    const slots = classSlots(methods_ptr, doc, slot_config);
+    const getset_ptr = comptime getSetDefsPointer(methods);
+    var slot_config = comptime buildSlotConfig(methods);
+    slot_config.methods = methods_ptr;
+    slot_config.getset = getset_ptr;
+    const slots = classSlotsFor(void, slot_config, doc);
 
     return .{
         .name = name,
         .attr_name = shortTypeName(name),
         .slots = slots,
+        .slot_config = slot_config,
         .doc = doc,
         .is_basetype = is_basetype,
     };
 }
 
-fn classSlots(
-    comptime methods_ptr: ?*anyopaque,
-    comptime doc: ?[:0]const u8,
+fn getSetDefsPointer(comptime methods: anytype) ?*anyopaque {
+    if (comptime method_mod.propertyCount(methods) == 0) return null;
+    const wrapper = struct {
+        const value = buildGetSetDefs(methods);
+    };
+    return @ptrCast(@constCast(&wrapper.value));
+}
+
+fn buildGetSetDefs(comptime methods: anytype) [method_mod.propertyCount(methods) + 1]c.PyGetSetDef {
+    @setEvalBranchQuota(100000);
+    const info = @typeInfo(@TypeOf(methods));
+    if (info != .@"struct") {
+        @compileError("methods must be a struct literal");
+    }
+
+    const field_names = info.@"struct".field_names;
+    var defs: [method_mod.propertyCount(methods) + 1]c.PyGetSetDef = undefined;
+    var index: usize = 0;
+
+    inline for (field_names) |field_name| {
+        const spec = @field(methods, field_name);
+        if (comptime method_mod.isPropertySpec(spec)) {
+            defs[index] = .{
+                .name = @ptrCast(cstr(field_name).ptr),
+                .get = spec.get,
+                .set = spec.set,
+                .doc = ffi.cPtr(spec.doc),
+                .closure = null,
+            };
+            index += 1;
+        }
+    }
+
+    defs[index] = .{
+        .name = null,
+        .get = null,
+        .set = null,
+        .doc = null,
+        .closure = null,
+    };
+    return defs;
+}
+
+fn classSlotsFor(
+    comptime Payload: type,
     comptime slot_config: SlotConfig,
+    comptime doc: ?[:0]const u8,
 ) [*c]const c.PyType_Slot {
     // For Python 3.12+, use managed dict with GC support.
     // For older Python (3.10, 3.11), use tp_dictoffset for __dict__ support.
-    const use_gc = comptime managedDictGcEnabled();
+    const managed_gc = comptime managedDictGcEnabled();
+    const hooks = comptime payloadHooks(Payload);
+    const has_gc = managed_gc or hooks.gc;
+    const Runtime = PayloadRuntime(Payload);
+
     const new_fn: ?*anyopaque = if (slot_config.new) |custom|
         custom
+    else if (hooks.init)
+        @ptrCast(@constCast(&Runtime.new))
     else
         @ptrCast(@constCast(&allocondaTypeNew));
-    const dealloc_fn: ?*anyopaque = @ptrCast(@constCast(&allocondaTypeDealloc));
-    const traverse_fn: ?*anyopaque = if (use_gc)
-        @ptrCast(@constCast(&allocondaTypeTraverse))
+    const dealloc_fn: ?*anyopaque = if (hooks.deinit)
+        @ptrCast(@constCast(&Runtime.dealloc))
     else
-        null;
-    const clear_fn: ?*anyopaque = if (use_gc)
-        @ptrCast(@constCast(&allocondaTypeClear))
+        @ptrCast(@constCast(&allocondaTypeDealloc));
+    const traverse_fn: ?*anyopaque = if (!has_gc)
+        null
+    else if (hooks.gc)
+        @ptrCast(@constCast(&Runtime.traverse))
     else
-        null;
-    const free_fn: ?*anyopaque = if (use_gc)
+        @ptrCast(@constCast(&allocondaTypeTraverse));
+    const clear_fn: ?*anyopaque = if (!has_gc)
+        null
+    else if (hooks.gc)
+        @ptrCast(@constCast(&Runtime.clear))
+    else
+        @ptrCast(@constCast(&allocondaTypeClear));
+    const free_fn: ?*anyopaque = if (has_gc)
         @ptrCast(@constCast(&PyGc.del))
     else
         null;
 
-    // For non-GC types (Python <3.12), we use Py_tp_members with a __dict__ member
-    // to enable attribute storage on instances.
+    // For non-managed-dict types (Python <3.12), we use Py_tp_members with a
+    // __dict__ member to enable attribute storage on instances.
     const members_ptr: ?*anyopaque = @ptrCast(@constCast(&dict_member_def));
 
     const slot_array = buildSlotArray(
-        methods_ptr,
-        doc,
         slot_config,
-        use_gc,
+        doc,
+        managed_gc,
+        has_gc,
         new_fn,
         dealloc_fn,
         traverse_fn,
@@ -953,10 +1033,12 @@ fn classSlots(
 fn slotCount(
     comptime slot_config: SlotConfig,
     comptime doc: ?[:0]const u8,
-    comptime use_gc: bool,
+    comptime managed_gc: bool,
+    comptime has_gc: bool,
 ) usize {
     var count: usize = 0;
     count += 1; // Py_tp_methods
+    if (slot_config.getset != null) count += 1;
     if (slot_config.call != null) count += 1;
     if (slot_config.init != null) count += 1;
     if (slot_config.del != null) count += 1;
@@ -1018,33 +1100,35 @@ fn slotCount(
     if (slot_config.nb_inplace_matrix_multiply != null) count += 1;
 
     count += 2; // Py_tp_new + Py_tp_dealloc
-    if (use_gc) {
-        count += 3; // traverse/clear/free
-    } else {
-        count += 1; // Py_tp_members
-    }
-    if (use_gc and doc != null) count += 1;
+    if (has_gc) count += 3; // traverse/clear/free
+    if (!managed_gc) count += 1; // Py_tp_members
+    if (managed_gc and doc != null) count += 1;
     count += 1; // sentinel
     return count;
 }
 
 fn buildSlotArray(
-    comptime methods_ptr: ?*anyopaque,
-    comptime doc: ?[:0]const u8,
     comptime slot_config: SlotConfig,
-    comptime use_gc: bool,
+    comptime doc: ?[:0]const u8,
+    comptime managed_gc: bool,
+    comptime has_gc: bool,
     comptime new_fn: ?*anyopaque,
     comptime dealloc_fn: ?*anyopaque,
     comptime traverse_fn: ?*anyopaque,
     comptime clear_fn: ?*anyopaque,
     comptime free_fn: ?*anyopaque,
     comptime members_ptr: ?*anyopaque,
-) [slotCount(slot_config, doc, use_gc)]c.PyType_Slot {
-    var slots: [slotCount(slot_config, doc, use_gc)]c.PyType_Slot = undefined;
+) [slotCount(slot_config, doc, managed_gc, has_gc)]c.PyType_Slot {
+    var slots: [slotCount(slot_config, doc, managed_gc, has_gc)]c.PyType_Slot = undefined;
     var i: usize = 0;
 
-    slots[i] = .{ .slot = c.Py_tp_methods, .pfunc = methods_ptr };
+    slots[i] = .{ .slot = c.Py_tp_methods, .pfunc = slot_config.methods };
     i += 1;
+
+    if (slot_config.getset) |getset_fn| {
+        slots[i] = .{ .slot = c.Py_tp_getset, .pfunc = getset_fn };
+        i += 1;
+    }
 
     if (slot_config.call) |call_fn| {
         slots[i] = .{ .slot = c.Py_tp_call, .pfunc = call_fn };
@@ -1288,21 +1372,24 @@ fn buildSlotArray(
     slots[i] = .{ .slot = c.Py_tp_dealloc, .pfunc = dealloc_fn };
     i += 1;
 
-    if (use_gc) {
+    if (has_gc) {
         slots[i] = .{ .slot = c.Py_tp_traverse, .pfunc = traverse_fn };
         i += 1;
         slots[i] = .{ .slot = c.Py_tp_clear, .pfunc = clear_fn };
         i += 1;
         slots[i] = .{ .slot = c.Py_tp_free, .pfunc = free_fn };
         i += 1;
+    }
+    if (managed_gc) {
         if (doc) |doc_text| {
             slots[i] = .{ .slot = c.Py_tp_doc, .pfunc = @ptrCast(@constCast(doc_text.ptr)) };
             i += 1;
         }
     } else {
-        // Non-GC types (Python <3.12): use Py_tp_members with __dict__ for attribute support.
-        // NOTE: We intentionally omit Py_tp_doc for non-GC types because Python
-        // tries to free() the tp_doc string on heap types, which crashes with static strings.
+        // Non-managed-dict types (Python <3.12): use Py_tp_members with __dict__
+        // for attribute support. NOTE: We intentionally omit Py_tp_doc for
+        // non-managed-dict types because Python tries to free() the tp_doc
+        // string on heap types, which crashes with static strings.
         slots[i] = .{ .slot = c.Py_tp_members, .pfunc = members_ptr };
         i += 1;
     }
@@ -1332,10 +1419,53 @@ fn findCallSlot(comptime methods: anytype) ?*anyopaque {
 const PayloadInfo = struct {
     size: usize,
     alignment: usize,
+    has_gc: bool = false,
 };
+
+const PayloadHooks = struct {
+    init: bool = false,
+    deinit: bool = false,
+    gc: bool = false,
+};
+
+fn payloadHooks(comptime Payload: type) PayloadHooks {
+    if (Payload == void) return .{};
+
+    const has_init = @hasDecl(Payload, "init");
+    const has_deinit = @hasDecl(Payload, "deinit");
+    const has_traverse = @hasDecl(Payload, "traverse");
+    const has_clear = @hasDecl(Payload, "clear");
+    if (has_traverse and !has_clear) {
+        @compileError(fmt.comptimePrint(
+            "payload type {s} defines traverse without clear; define both together",
+            .{@typeName(Payload)},
+        ));
+    }
+    if (has_clear and !has_traverse) {
+        @compileError(fmt.comptimePrint(
+            "payload type {s} defines clear without traverse; define both together",
+            .{@typeName(Payload)},
+        ));
+    }
+    return .{
+        .init = has_init,
+        .deinit = has_deinit,
+        .gc = has_traverse and has_clear,
+    };
+}
 
 fn payloadOffset(info: PayloadInfo) usize {
     return mem.alignForward(usize, ffi.classBaseSize(), info.alignment);
+}
+
+fn payloadPtrFor(comptime Payload: type, obj: *c.PyObject) *Payload {
+    const info: PayloadInfo = .{
+        .size = @sizeOf(Payload),
+        .alignment = @alignOf(Payload),
+    };
+    const offset = comptime payloadOffset(info);
+    const base_ptr: [*]u8 = @ptrCast(obj);
+    return @ptrCast(@alignCast(base_ptr + offset));
 }
 
 fn classBasicSize(payload_info: ?PayloadInfo) usize {
@@ -1347,43 +1477,30 @@ fn classBasicSize(payload_info: ?PayloadInfo) usize {
 // Type lifecycle functions
 // ============================================================================
 
+fn inlineDictSlot(obj: *c.PyObject) *?*c.PyObject {
+    const offset: usize = @intCast(default_dict_offset);
+    const base: [*]u8 = @ptrCast(obj);
+    return @ptrCast(@alignCast(base + offset));
+}
+
 fn allocondaTypeNew(
     type_obj: ?*c.PyTypeObject,
     args: ?*c.PyObject,
     kwargs: ?*c.PyObject,
 ) callconv(.c) ?*c.PyObject {
     const obj = PyType.genericNew(type_obj, args, kwargs) catch return null;
-    // For non-GC types (Python <3.12), initialize the dict slot with an empty dict.
-    // On 3.12+, MANAGED_DICT handles this automatically.
+    // For non-managed-dict types (Python <3.12), initialize the dict slot with
+    // an empty dict. On 3.12+, MANAGED_DICT handles this automatically.
     // We need a real dict (not NULL) because T_OBJECT_EX raises AttributeError for NULL.
     if (comptime !managedDictGcEnabled()) {
-        const offset: usize = @intCast(default_dict_offset);
-        const base: [*]u8 = @ptrCast(@constCast(obj));
-        const slot: *?*c.PyObject = @ptrCast(@alignCast(base + offset));
+        const slot = inlineDictSlot(obj);
         slot.* = PyDict.new() catch return null;
     }
     return obj;
 }
 
-// GC traverse/clear helpers - use comptime selection to avoid referencing
-// symbols that don't exist on older Python versions.
-fn allocondaTypeTraverse(
-    self: ?*c.PyObject,
-    visit: c.visitproc,
-    arg: ?*anyopaque,
-) callconv(.c) c_int {
-    const obj = self orelse return 0;
-    return PyManagedDict.visit(obj, visit, arg);
-}
-
-fn allocondaTypeClear(self: ?*c.PyObject) callconv(.c) c_int {
-    const obj = self orelse return 0;
-    PyManagedDict.clear(obj);
-    return 0;
-}
-
-fn allocondaTypeDealloc(self: ?*c.PyObject) callconv(.c) void {
-    const obj = self orelse return;
+fn deallocObject(obj_opt: ?*c.PyObject, comptime Payload: type) void {
+    const obj = obj_opt orelse return;
 
     // Run finalizers before touching instance state.
     if (c.PyObject_CallFinalizerFromDealloc(obj) < 0) {
@@ -1403,15 +1520,23 @@ fn allocondaTypeDealloc(self: ?*c.PyObject) callconv(.c) void {
         PyGc.untrack(obj);
     }
 
-    // Clear the inline dict storage used before Python 3.12 managed dicts.
-    if (comptime !managedDictGcEnabled()) {
-        const offset: usize = @intCast(default_dict_offset);
-        const base: [*]u8 = @ptrCast(obj);
-        const slot: *?*c.PyObject = @ptrCast(@alignCast(base + offset));
+    // Clear the instance dict before freeing the object. On Python 3.12+ this
+    // uses the managed-dict helpers; older versions store the dict inline.
+    if (comptime managedDictGcEnabled()) {
+        PyManagedDict.clear(obj);
+    } else {
+        const slot = inlineDictSlot(obj);
         if (slot.*) |dict| {
             PyObject.decRef(dict);
             slot.* = null;
         }
+    }
+
+    // Run payload deinit after finalizer and dict cleanup, before freeing memory.
+    // The payload must tolerate zero-initialized state if construction failed.
+    const hooks = comptime payloadHooks(Payload);
+    if (comptime hooks.deinit) {
+        payloadPtrFor(Payload, obj).deinit();
     }
 
     // Free the object memory using the type's tp_free slot.
@@ -1419,6 +1544,102 @@ fn allocondaTypeDealloc(self: ?*c.PyObject) callconv(.c) void {
     // - For non-GC types: tp_free = PyObject_Free
     // - For GC types: tp_free = PyObject_GC_Del
     if (type_obj.tp_free) |free_fn| free_fn(obj);
+}
+
+fn traverseObject(
+    comptime Payload: type,
+    self: ?*c.PyObject,
+    visit: c.visitproc,
+    arg: ?*anyopaque,
+) c_int {
+    const obj = self orelse return 0;
+    const hooks = comptime payloadHooks(Payload);
+
+    if (comptime managedDictGcEnabled()) {
+        const rc = PyManagedDict.visit(obj, visit, arg);
+        if (rc != 0) return rc;
+    } else if (comptime hooks.gc) {
+        // Python <3.12 stores the instance dict inline in the object.
+        if (inlineDictSlot(obj).*) |dict| {
+            const visit_fn = visit orelse return 0;
+            const rc = visit_fn(dict, arg);
+            if (rc != 0) return rc;
+        }
+    }
+
+    if (comptime hooks.gc) {
+        return payloadPtrFor(Payload, obj).traverse(visit, arg);
+    }
+    return 0;
+}
+
+fn clearObject(comptime Payload: type, self: ?*c.PyObject) c_int {
+    const obj = self orelse return 0;
+    const hooks = comptime payloadHooks(Payload);
+
+    if (comptime managedDictGcEnabled()) {
+        PyManagedDict.clear(obj);
+    } else if (comptime hooks.gc) {
+        const slot = inlineDictSlot(obj);
+        if (slot.*) |dict| {
+            slot.* = null;
+            PyObject.decRef(dict);
+        }
+    }
+
+    if (comptime hooks.gc) {
+        payloadPtrFor(Payload, obj).clear();
+    }
+    return 0;
+}
+
+fn PayloadRuntime(comptime Payload: type) type {
+    const hooks = payloadHooks(Payload);
+    return struct {
+        fn new(
+            type_obj: ?*c.PyTypeObject,
+            args: ?*c.PyObject,
+            kwargs: ?*c.PyObject,
+        ) callconv(.c) ?*c.PyObject {
+            const obj = allocondaTypeNew(type_obj, args, kwargs) orelse return null;
+            if (comptime hooks.init) {
+                payloadPtrFor(Payload, obj).init();
+            }
+            return obj;
+        }
+
+        fn dealloc(obj: ?*c.PyObject) callconv(.c) void {
+            deallocObject(obj, Payload);
+        }
+
+        fn traverse(
+            self: ?*c.PyObject,
+            visit: c.visitproc,
+            arg: ?*anyopaque,
+        ) callconv(.c) c_int {
+            return traverseObject(Payload, self, visit, arg);
+        }
+
+        fn clear(self: ?*c.PyObject) callconv(.c) c_int {
+            return clearObject(Payload, self);
+        }
+    };
+}
+
+fn allocondaTypeTraverse(
+    self: ?*c.PyObject,
+    visit: c.visitproc,
+    arg: ?*anyopaque,
+) callconv(.c) c_int {
+    return traverseObject(void, self, visit, arg);
+}
+
+fn allocondaTypeClear(self: ?*c.PyObject) callconv(.c) c_int {
+    return clearObject(void, self);
+}
+
+fn allocondaTypeDealloc(obj: ?*c.PyObject) callconv(.c) void {
+    deallocObject(obj, void);
 }
 
 // ============================================================================
@@ -1476,15 +1697,9 @@ fn qualifyClass(comptime module_name: []const u8, comptime class_def: PyClass) P
         break :blk class_def.name;
     } else fmt.comptimePrint("{s}.{s}", .{ module_name, raw_name });
 
-    return .{
-        .name = full_name,
-        .attr_name = class_def.attr_name,
-        .slots = class_def.slots,
-        .doc = class_def.doc,
-        .is_basetype = class_def.is_basetype,
-        .type_ref = class_def.type_ref,
-        .payload = class_def.payload,
-    };
+    var result = class_def;
+    result.name = full_name;
+    return result;
 }
 
 fn shortTypeName(comptime name: [:0]const u8) [:0]const u8 {

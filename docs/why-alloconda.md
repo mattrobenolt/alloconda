@@ -101,9 +101,11 @@ The binding library covers the common shape of a CPython extension:
 - Classes with `py.Class` and subclassable `py.BaseClass`, including `__init__`,
   `__new__`, `__del__`, `__repr__`, `__str__`, `__hash__`, attribute access
   hooks, descriptors, comparisons, numeric and in-place operators, container
-  protocol slots, iteration, context managers, and `__call__`.
+  protocol slots, iteration, context managers, `__call__`, and `py.property`
+  getset descriptors.
 - Inline payload storage for per-instance Zig state, with typed `payloadFrom`
-  accessors.
+  accessors and optional `init`/`deinit`/`traverse`/`clear` lifecycle and GC
+  hooks.
 - Conversions for booleans, integers, floats, optional types, strings
   (`[]const u8`), and wrapper types for `py.Object`, `py.Bytes`, `py.BytesView`,
   `py.List`, `py.Dict`, `py.Tuple`, and `py.Buffer`.
@@ -137,11 +139,6 @@ dataclass encode/decode layer that requires the native extension.
 Alloconda is alpha software, and the binding API is still filling in. The
 notable gaps, with the relevant issues:
 
-- `@property` getters and setters are not supported yet
-  ([#5](https://github.com/mattrobenolt/alloconda/issues/5)).
-- Payload-backed classes do not yet have lifecycle hooks (`init`/`deinit`/
-  `traverse`/`clear`) for resources or Python references stored in payloads
-  ([#42](https://github.com/mattrobenolt/alloconda/issues/42)).
 - Method definitions do not yet support default argument values
   ([#3](https://github.com/mattrobenolt/alloconda/issues/3)) or `*args`/`**kwargs`
   capture ([#4](https://github.com/mattrobenolt/alloconda/issues/4)).

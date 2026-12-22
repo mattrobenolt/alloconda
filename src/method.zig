@@ -101,7 +101,148 @@ fn MethodSpec(comptime Func: type, comptime method_kind: MethodKind) type {
     };
 }
 
+/// Property descriptor specification created with `property`.
+pub const PropertySpec = struct {
+    pub const is_property_spec = true;
+
+    doc: ?[:0]const u8 = null,
+    get: c.getter = null,
+    set: c.setter = null,
+};
+
+/// Define a Python property (getset descriptor) for a class methods struct.
+///
+/// At least one of `get`, `set`, or `del` must be provided. All handlers must
+/// be instance methods created with `py.method`.
+pub fn property(comptime options: anytype) PropertySpec {
+    const Options = @TypeOf(options);
+    const info = @typeInfo(Options);
+    if (info != .@"struct") {
+        @compileError("property options must be a struct literal");
+    }
+
+    inline for (info.@"struct".field_names) |field_name| {
+        if (!mem.eql(u8, field_name, "doc") and
+            !mem.eql(u8, field_name, "get") and
+            !mem.eql(u8, field_name, "set") and
+            !mem.eql(u8, field_name, "del"))
+        {
+            @compileError(fmt.comptimePrint(
+                "unknown property option '{s}'",
+                .{field_name},
+            ));
+        }
+    }
+
+    const OptionsSpecs = struct {
+        pub const get = if (@hasField(Options, "get")) options.get else null;
+        pub const set = if (@hasField(Options, "set")) options.set else null;
+        pub const del = if (@hasField(Options, "del")) options.del else null;
+    };
+
+    const has_get = comptime !isNullOption(OptionsSpecs.get);
+    const has_set = comptime !isNullOption(OptionsSpecs.set);
+    const has_del = comptime !isNullOption(OptionsSpecs.del);
+    if (!has_get and !has_set and !has_del) {
+        @compileError("property requires at least one of get, set, or del");
+    }
+
+    var spec: PropertySpec = .{};
+    if (@hasField(Options, "doc")) {
+        spec.doc = options.doc;
+    }
+    if (has_get) {
+        spec.get = propertyGetterFromSpec(OptionsSpecs.get, "<property get>");
+    }
+    if (has_set or has_del) {
+        spec.set = propertySetterFromSpecs(OptionsSpecs);
+    }
+    return spec;
+}
+
+fn isNullOption(comptime value: anytype) bool {
+    return switch (@typeInfo(@TypeOf(value))) {
+        .null => true,
+        .optional => value == null,
+        else => false,
+    };
+}
+
+fn propertyGetterFromSpec(comptime spec: anytype, comptime name: []const u8) c.getter {
+    if (!hasSpec(spec)) {
+        @compileError(fmt.comptimePrint("{s} must be defined with alloconda.method", .{name}));
+    }
+    const Func = @TypeOf(spec.func);
+    const kind = @TypeOf(spec).kind;
+    validateUnarySpec(Func, kind, spec, name);
+
+    const Wrapper = struct {
+        fn call(self: ?*c.PyObject, _: ?*anyopaque) callconv(.c) ?*c.PyObject {
+            return callSlotUnary(spec.func, self) catch |err| {
+                errors.setPythonError(err);
+                return null;
+            };
+        }
+    };
+    return @ptrCast(&Wrapper.call);
+}
+
+fn propertySetterFromSpecs(comptime Specs: type) c.setter {
+    const has_set = comptime !isNullOption(Specs.set);
+    const has_del = comptime !isNullOption(Specs.del);
+
+    if (has_set) {
+        if (!comptime hasSpec(Specs.set)) {
+            @compileError("property set must be defined with alloconda.method");
+        }
+        const spec = Specs.set;
+        validateBinarySpec(@TypeOf(spec.func), @TypeOf(spec).kind, spec, "<property set>");
+    }
+    if (has_del) {
+        if (!comptime hasSpec(Specs.del)) {
+            @compileError("property del must be defined with alloconda.method");
+        }
+        const spec = Specs.del;
+        validateUnarySpec(@TypeOf(spec.func), @TypeOf(spec).kind, spec, "<property del>");
+    }
+
+    const Wrapper = struct {
+        fn call(
+            self: ?*c.PyObject,
+            value: ?*c.PyObject,
+            _: ?*anyopaque,
+        ) callconv(.c) c_int {
+            if (value == null) {
+                if (comptime has_del) {
+                    const result = callSlotUnary(Specs.del.func, self) catch |err| {
+                        errors.setPythonError(err);
+                        return -1;
+                    };
+                    if (result) |obj| PyObject.decRef(obj);
+                    return 0;
+                }
+                errors.setError(.AttributeError, "attribute cannot be deleted");
+                return -1;
+            }
+
+            if (comptime has_set) {
+                const result = callSlotBinary(Specs.set.func, self, value) catch |err| {
+                    errors.setPythonError(err);
+                    return -1;
+                };
+                if (result) |obj| PyObject.decRef(obj);
+                return 0;
+            }
+
+            errors.setError(.TypeError, "attribute is not writable");
+            return -1;
+        }
+    };
+    return @ptrCast(&Wrapper.call);
+}
+
 /// Build an array of PyMethodDef from a struct of methods.
+/// Property specs in the struct are skipped; they are emitted as getset slots.
 pub fn buildMethodDefs(comptime methods: anytype) [methodCount(methods) + 1]c.PyMethodDef {
     @setEvalBranchQuota(100000);
     const info = @typeInfo(@TypeOf(methods));
@@ -110,17 +251,40 @@ pub fn buildMethodDefs(comptime methods: anytype) [methodCount(methods) + 1]c.Py
     }
 
     const field_names = info.@"struct".field_names;
-    var defs: [field_names.len + 1]c.PyMethodDef = undefined;
+    var defs: [methodCount(methods) + 1]c.PyMethodDef = undefined;
+    var index: usize = 0;
 
-    inline for (field_names, 0..) |field_name, i| {
+    inline for (field_names) |field_name| {
         const spec = @field(methods, field_name);
+        if (comptime isPropertySpec(spec)) continue;
         const Func = @TypeOf(spec.func);
         const kind = @TypeOf(spec).kind;
-        defs[i] = buildMethodDef(Func, field_name, kind, spec);
+        defs[index] = buildMethodDef(Func, field_name, kind, spec);
+        index += 1;
     }
 
-    defs[field_names.len] = .{ .ml_name = null, .ml_meth = null, .ml_flags = 0, .ml_doc = null };
+    defs[index] = .{ .ml_name = null, .ml_meth = null, .ml_flags = 0, .ml_doc = null };
     return defs;
+}
+
+/// Return true if a methods-struct field is a property spec.
+pub fn isPropertySpec(comptime value: anytype) bool {
+    const info = @typeInfo(@TypeOf(value));
+    return info == .@"struct" and @hasDecl(@TypeOf(value), "is_property_spec");
+}
+
+/// Return the number of property specs in a methods struct.
+pub fn propertyCount(comptime methods: anytype) usize {
+    const info = @typeInfo(@TypeOf(methods));
+    if (info != .@"struct") {
+        @compileError("methods must be a struct literal");
+    }
+    var count: usize = 0;
+    inline for (info.@"struct".field_names) |field_name| {
+        const spec = @field(methods, field_name);
+        if (comptime isPropertySpec(spec)) count += 1;
+    }
+    return count;
 }
 
 /// Build a tp_call slot for a __call__ method spec.
@@ -1923,7 +2087,13 @@ pub fn methodCount(comptime methods: anytype) usize {
     if (info != .@"struct") {
         @compileError("methods must be a struct literal");
     }
-    return info.@"struct".field_names.len;
+    var count: usize = 0;
+    inline for (info.@"struct".field_names) |field_name| {
+        const spec = @field(methods, field_name);
+        if (comptime isPropertySpec(spec)) continue;
+        count += 1;
+    }
+    return count;
 }
 
 // ============================================================================

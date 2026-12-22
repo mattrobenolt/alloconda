@@ -19,6 +19,99 @@ fn hello(_: py.Object, name: []const u8) []const u8 {
 }
 ```
 
+## Property descriptors
+
+Use `py.property` in the class methods struct for Python `@property`-style
+attributes. Handlers are ordinary instance `py.method` specs:
+
+```zig
+const PointState = struct {
+    x: i64,
+};
+
+const Point = py.Class("Point", "A point with a property.", .{
+    .x = py.property(.{
+        .doc = "X coordinate.",
+        .get = py.method(pointGetX, .{}),
+        .set = py.method(pointSetX, .{}),
+        .del = py.method(pointDeleteX, .{}),
+    }),
+    .magnitude = py.property(.{
+        .doc = "Read-only Manhattan magnitude.",
+        .get = py.method(pointMagnitude, .{}),
+    }),
+}).withPayload(PointState);
+
+fn pointGetX(self: py.Object) !i64 {
+    return (try Point.payloadFrom(self)).x;
+}
+
+fn pointSetX(self: py.Object, value: i64) !void {
+    (try Point.payloadFrom(self)).x = value;
+}
+
+fn pointDeleteX(self: py.Object) !void {
+    (try Point.payloadFrom(self)).x = 0;
+}
+
+fn pointMagnitude(self: py.Object) !i64 {
+    const x = (try Point.payloadFrom(self)).x;
+    return if (x < 0) -x else x;
+}
+```
+
+Getter, setter, and deleter are validated at comptime and must be instance
+methods with signatures `(self)`, `(self, value)`, and `(self)`. At least one
+is required; get-only and set-only are allowed. The property field name becomes
+the Python attribute name, and `.doc` is exposed as the descriptor `__doc__`.
+Assigning to a get-only property or deleting one without a deleter raises
+`AttributeError`.
+
+## Payload resources and reference cycles
+
+Payload types can manage native resources and owned Python references with
+optional public hooks. Define both `traverse` and `clear` whenever the payload
+holds a Python reference so the GC can see and break cycles:
+
+```zig
+const State = struct {
+    stream: ?py.IoWriter = null,
+    owner: ?py.Object = null,
+
+    pub fn init(self: *State) void {
+        self.* = .{};
+    }
+
+    pub fn deinit(self: *State) void {
+        if (self.stream) |*writer| writer.deinit();
+        if (self.owner) |obj| obj.deinit();
+        self.* = undefined;
+    }
+
+    pub fn traverse(self: *State, visit: py.c.visitproc, arg: ?*anyopaque) c_int {
+        if (self.owner) |obj| {
+            const visit_fn = visit orelse return 0;
+            return visit_fn(obj.ptr, arg);
+        }
+        return 0;
+    }
+
+    pub fn clear(self: *State) void {
+        if (self.owner) |obj| obj.deinit();
+        self.owner = null;
+    }
+};
+```
+
+`init` runs after the payload is allocated and zeroed on the `tp_new` path
+(and `Class.new()`), but not from `Class.newWithPayload`, which installs an
+already-initialized value. `deinit` runs in `tp_dealloc` after finalizers and
+dict cleanup; make it safe for zero-initialized state because construction can
+fail before `init`. If `traverse`/`clear` are present the class is GC-tracked
+on every supported Python version, including 3.11, and participates in cycles
+alongside `__dict__` attributes. `clear` should release owned references and
+leave the payload safe for a later `deinit`.
+
 ## Error handling patterns
 
 Use error unions for fallible functions and raise Python exceptions explicitly:
