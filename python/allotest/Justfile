@@ -13,7 +13,6 @@ lint:
     uv run --all-packages --all-groups --all-extras ty check
 
 build:
-    zig fetch --save ../../
     uv run --all-packages --all-groups --all-extras alloconda build
 
 wheel:

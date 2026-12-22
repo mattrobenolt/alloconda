@@ -79,6 +79,7 @@ release-check:
 clean:
     fd -HI .wheeltest -t d -x rm -r
     fd -HI zig-out -t d -x rm -r
+    fd -HI zig-pkg -t d -x rm -r
     fd -HI .zig-cache -t d -x rm -r
     fd -HI dist -t d -x rm -r
     rm -rf .venv/
