@@ -9,7 +9,8 @@ import subprocess
 import sys
 import sysconfig
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from email.headerregistry import Address
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
@@ -111,6 +112,12 @@ class ProjectMetadata:
     license_expression: str | None = None
     license_files: list[str] | None = None
     project_root: Path | None = None
+    authors: list[dict[str, str]] = field(default_factory=list)
+    maintainers: list[dict[str, str]] = field(default_factory=list)
+    keywords: list[str] = field(default_factory=list)
+    urls: dict[str, str] = field(default_factory=dict)
+    description: str | None = None
+    description_content_type: str | None = None
 
 
 def read_tool_alloconda(
@@ -806,6 +813,255 @@ def _read_license_files(
     return matched_sorted
 
 
+def format_contact_address(name: str, email: str) -> str:
+    """Format a contact as ``[quoted] name <email>`` for Core Metadata."""
+    try:
+        return str(Address(display_name=name, addr_spec=email))
+    except Exception as exc:
+        raise ValueError(
+            f"Invalid contact address {name!r} <{email!r}>: {exc}"
+        ) from exc
+
+
+def _read_contacts(project: dict[str, Any], key: str) -> list[dict[str, str]]:
+    if key not in project:
+        return []
+    raw = project[key]
+    if not isinstance(raw, list):
+        raise ValueError(  # noqa: TRY004 - backend callers expect ValueError
+            f"project.{key} must be an array of tables with 'name' and/or 'email'"
+        )
+    contacts: list[dict[str, str]] = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise ValueError(  # noqa: TRY004 - backend callers expect ValueError
+                f"project.{key} entry {index} must be a table with 'name' and/or "
+                f"'email', got {type(item).__name__}"
+            )
+        unsupported = sorted(
+            str(item_key) for item_key in item if item_key not in {"name", "email"}
+        )
+        if unsupported:
+            raise ValueError(
+                f"project.{key} entry {index} has unsupported key(s): "
+                f"{', '.join(unsupported)}"
+            )
+        name_value = item.get("name")
+        email_value = item.get("email")
+        if name_value is not None:
+            if not isinstance(name_value, str):
+                raise ValueError(f"project.{key} entry {index} 'name' must be a string")
+            name_value = name_value.strip()
+            if not name_value:
+                raise ValueError(
+                    f"project.{key} entry {index} 'name' must not be empty"
+                )
+            if "," in name_value or "\n" in name_value or "\r" in name_value:
+                raise ValueError(
+                    f"project.{key} entry {index} 'name' must not contain commas "
+                    "or newlines"
+                )
+        if email_value is not None:
+            if not isinstance(email_value, str):
+                raise ValueError(
+                    f"project.{key} entry {index} 'email' must be a string"
+                )
+            email_value = email_value.strip()
+            if not email_value:
+                raise ValueError(
+                    f"project.{key} entry {index} 'email' must not be empty"
+                )
+        if name_value is None and email_value is None:
+            raise ValueError(
+                f"project.{key} entry {index} must specify at least one of "
+                "'name' or 'email'"
+            )
+        if email_value is not None:
+            try:
+                format_contact_address(name_value or "", email_value)
+            except ValueError as exc:
+                raise ValueError(
+                    f"project.{key} entry {index} has an invalid 'email' address: "
+                    f"{email_value!r}"
+                ) from exc
+        contact: dict[str, str] = {}
+        if name_value is not None:
+            contact["name"] = name_value
+        if email_value is not None:
+            contact["email"] = email_value
+        contacts.append(contact)
+    return contacts
+
+
+def _read_keywords(project: dict[str, Any]) -> list[str]:
+    if "keywords" not in project:
+        return []
+    raw = project["keywords"]
+    if not isinstance(raw, list):
+        raise ValueError(  # noqa: TRY004 - backend callers expect ValueError
+            "project.keywords must be an array of strings"
+        )
+    keywords: list[str] = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, str):
+            raise ValueError(  # noqa: TRY004 - backend callers expect ValueError
+                f"project.keywords entry {index} must be a string, "
+                f"got {type(item).__name__}"
+            )
+        keyword = item.strip()
+        if not keyword:
+            raise ValueError(f"project.keywords entry {index} must not be empty")
+        keywords.append(keyword)
+    return keywords
+
+
+def _read_project_urls(project: dict[str, Any]) -> dict[str, str]:
+    if "urls" not in project:
+        return {}
+    raw = project["urls"]
+    if not isinstance(raw, dict):
+        raise ValueError(  # noqa: TRY004 - backend callers expect ValueError
+            "project.urls must be a table of label to URL strings"
+        )
+    urls: dict[str, str] = {}
+    for label, value in raw.items():
+        if not isinstance(label, str):
+            raise ValueError(  # noqa: TRY004 - backend callers expect ValueError
+                "project.urls labels must be strings"
+            )
+        if not isinstance(value, str):
+            raise ValueError(  # noqa: TRY004 - backend callers expect ValueError
+                f"project.urls[{label!r}] must be a string"
+            )
+        label_text = label.strip()
+        if not label_text:
+            raise ValueError("project.urls labels must not be empty")
+        url_text = value.strip()
+        if not url_text:
+            raise ValueError(f"project.urls[{label!r}] must not be empty")
+        urls[label_text] = url_text
+    return urls
+
+
+def _infer_readme_content_type(path: str | Path) -> str:
+    suffix = Path(path).suffix.lower()
+    if suffix in {".md", ".markdown"}:
+        return "text/markdown"
+    if suffix == ".rst":
+        return "text/x-rst"
+    return "text/plain"
+
+
+def resolve_readme_file(project_root: Path, rel_path: str) -> Path:
+    """Resolve a README path relative to the project root.
+
+    Raises a clear ``ValueError`` when the path is empty or absolute, the file
+    is missing, resolves outside the project root, or is not a regular file.
+    """
+    if not rel_path:
+        raise ValueError("project.readme file path must not be empty")
+    if Path(rel_path).is_absolute() or PureWindowsPath(rel_path).is_absolute():
+        raise ValueError(
+            f"README file {rel_path!r} specified by project.readme must be "
+            "relative to the project root"
+        )
+    root = project_root.resolve()
+    candidate = root / rel_path
+    try:
+        resolved = candidate.resolve(strict=True)
+    except FileNotFoundError as exc:
+        raise ValueError(
+            f"README file {rel_path!r} specified by project.readme is missing: "
+            f"{candidate}"
+        ) from exc
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(
+            f"Could not resolve README file {rel_path!r} specified by "
+            f"project.readme: {candidate}: {exc}"
+        ) from exc
+    if not _is_within_root(resolved, root):
+        raise ValueError(
+            f"README file {rel_path!r} specified by project.readme resolves "
+            f"outside the project root: {resolved}"
+        )
+    if not resolved.is_file():
+        raise ValueError(
+            f"README file {rel_path!r} specified by project.readme is not a "
+            f"regular file: {candidate}"
+        )
+    return resolved
+
+
+def _read_readme_file(project_root: Path, rel_path: str) -> str:
+    resolved = resolve_readme_file(project_root, rel_path)
+    try:
+        return resolved.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            f"README file {rel_path!r} specified by project.readme is not valid "
+            f"UTF-8: {exc}"
+        ) from exc
+    except OSError as exc:
+        raise ValueError(
+            f"Could not read README file {rel_path!r} specified by project.readme: "
+            f"{exc}"
+        ) from exc
+
+
+def _read_readme(
+    project: dict[str, Any], project_root: Path
+) -> tuple[str | None, str | None]:
+    if "readme" not in project:
+        return None, None
+    raw = project["readme"]
+    if isinstance(raw, str):
+        if not raw:
+            raise ValueError("project.readme file path must not be empty")
+        return _read_readme_file(project_root, raw), _infer_readme_content_type(raw)
+    if not isinstance(raw, dict):
+        raise ValueError(  # noqa: TRY004 - backend callers expect ValueError
+            "project.readme must be a file path string or a table with 'file' or 'text'"
+        )
+    unsupported = sorted(
+        str(key) for key in raw if key not in {"file", "text", "content-type"}
+    )
+    if unsupported:
+        raise ValueError(
+            f"project.readme has unsupported key(s): {', '.join(unsupported)}"
+        )
+    has_file = "file" in raw
+    has_text = "text" in raw
+    if has_file and has_text:
+        raise ValueError(
+            "project.readme must specify either 'file' or 'text', not both"
+        )
+    if not has_file and not has_text:
+        raise ValueError("project.readme table must specify 'file' or 'text'")
+    content_type_value = raw.get("content-type")
+    content_type: str | None = None
+    if content_type_value is not None:
+        if not isinstance(content_type_value, str):
+            raise ValueError("project.readme 'content-type' must be a string")
+        content_type = content_type_value.strip()
+        if not content_type:
+            raise ValueError("project.readme 'content-type' must not be empty")
+    if has_file:
+        file_value = raw["file"]
+        if not isinstance(file_value, str):
+            raise ValueError("project.readme 'file' must be a string")
+        if not file_value:
+            raise ValueError("project.readme 'file' must not be empty")
+        content = _read_readme_file(project_root, file_value)
+        inferred = _infer_readme_content_type(file_value)
+    else:
+        text_value = raw["text"]
+        if not isinstance(text_value, str):
+            raise ValueError("project.readme 'text' must be a string")
+        content = text_value
+        inferred = "text/plain"
+    return content, content_type or inferred
+
+
 def read_project_metadata(
     project_dir: Path | None, package_dir: Path | None
 ) -> ProjectMetadata:
@@ -853,6 +1109,11 @@ def read_project_metadata(
             "'text' or 'file'"
         )
     license_files = _read_license_files(project, project_root)
+    authors = _read_contacts(project, "authors")
+    maintainers = _read_contacts(project, "maintainers")
+    keywords = _read_keywords(project)
+    urls = _read_project_urls(project)
+    description, description_content_type = _read_readme(project, project_root)
     requires_python = project.get("requires-python")
     dependencies = list(project.get("dependencies", []))
     classifiers = project.get("classifiers", [])
@@ -870,6 +1131,12 @@ def read_project_metadata(
         license_expression=license_expression,
         license_files=license_files,
         project_root=project_root,
+        authors=authors,
+        maintainers=maintainers,
+        keywords=keywords,
+        urls=urls,
+        description=description,
+        description_content_type=description_content_type,
     )
 
 

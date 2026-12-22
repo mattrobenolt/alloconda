@@ -13,6 +13,7 @@ from .cli_helpers import (
     ProjectMetadata,
     detect_module_name,
     find_project_dir,
+    format_contact_address,
     lib_suffix_for_target,
     normalize_dist_name,
     read_project_metadata,
@@ -291,6 +292,22 @@ def copy_license_files(metadata: ProjectMetadata, dist_info: Path) -> None:
             ) from exc
 
 
+def _format_contact_fields(
+    contacts: list[dict[str, str]], name_field: str, email_field: str
+) -> list[str]:
+    lines: list[str] = []
+    for contact in contacts:
+        name = contact.get("name")
+        email = contact.get("email")
+        if name and email:
+            lines.append(f"{email_field}: {format_contact_address(name, email)}")
+        elif name:
+            lines.append(f"{name_field}: {name}")
+        elif email:
+            lines.append(f"{email_field}: {email}")
+    return lines
+
+
 def format_metadata(metadata: ProjectMetadata) -> str:
     metadata_version = (
         "2.4"
@@ -304,6 +321,14 @@ def format_metadata(metadata: ProjectMetadata) -> str:
     ]
     if metadata.summary:
         lines.append(f"Summary: {metadata.summary}")
+    if metadata.description_content_type:
+        lines.append(f"Description-Content-Type: {metadata.description_content_type}")
+    if metadata.keywords:
+        lines.append(f"Keywords: {','.join(metadata.keywords)}")
+    lines.extend(_format_contact_fields(metadata.authors, "Author", "Author-email"))
+    lines.extend(
+        _format_contact_fields(metadata.maintainers, "Maintainer", "Maintainer-email")
+    )
     if metadata.license_expression:
         lines.append(f"License-Expression: {metadata.license_expression}")
     elif metadata.license:
@@ -317,7 +342,15 @@ def format_metadata(metadata: ProjectMetadata) -> str:
         lines.append(f"Requires-Python: {metadata.requires_python}")
     for dep in metadata.dependencies:
         lines.append(f"Requires-Dist: {dep}")
-    return "\n".join(lines) + "\n"
+    for label, url in metadata.urls.items():
+        lines.append(f"Project-URL: {label}, {url}")
+    header = "\n".join(lines)
+    if metadata.description is not None:
+        body = metadata.description.rstrip("\r\n")
+        if body:
+            return f"{header}\n\n{body}\n"
+        return f"{header}\n\n"
+    return header + "\n"
 
 
 def format_wheel(opts: WheelOptions) -> str:

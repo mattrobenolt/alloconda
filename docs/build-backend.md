@@ -32,6 +32,29 @@ builds, or set `optimize` in `tool.alloconda` (for example `fast`, `safe`,
 `small`, or `debug`; legacy `Debug`/`Release*` names are also accepted) to
 override release optimization.
 
+## Project metadata
+
+The backend reads standard PEP 621 fields from `[project]` and writes them to
+`METADATA`:
+
+- `authors` and `maintainers`: arrays of `{ name = "...", email = "..." }`
+tables. Each entry produces an `Author` or `Author-email` field (and
+`Maintainer` or `Maintainer-email` for maintainers) using `Name <email>`,
+`Name`, or the bare email address as appropriate. Invalid tables or email
+addresses raise a clear error.
+- `keywords`: an array of strings emitted as a single comma-separated
+`Keywords` field.
+- `[project.urls]`: a table of label to URL strings emitted as one
+`Project-URL: label, url` field per entry in declaration order.
+- `readme`: a path relative to the project root, or a table with `file` or
+`text` and an optional `content-type`. README files are read as UTF-8 and
+included as the `METADATA` body after a blank line. `Description-Content-Type`
+uses an explicit `content-type` when present; otherwise it is inferred as
+`text/markdown` for `.md`/`.markdown`, `text/x-rst` for `.rst`, and
+`text/plain` for all other extensions. Inline `text` defaults to
+`text/plain`. Missing, unreadable, or non-UTF-8 README files raise a clear
+error.
+
 ## License metadata
 
 The build backend supports PEP 639 license metadata.

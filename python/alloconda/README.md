@@ -174,6 +174,16 @@ requires = ["alloconda"]
 build-backend = "alloconda.build_backend"
 ```
 
+The backend maps standard PEP 621 metadata to wheel `METADATA`. `authors` and
+`maintainers` become `Author`/`Author-email` and `Maintainer`/`Maintainer-email`
+fields, `keywords` becomes a single comma-separated `Keywords` field, and
+`[project.urls]` becomes `Project-URL` entries in declaration order. `readme`
+accepts a UTF-8 file path or a `{ file = ... }` / `{ text = ... }` table; its
+contents are included as the `METADATA` body with `Description-Content-Type`
+inferred from the extension (`.md`/`.markdown` -> `text/markdown`, `.rst` ->
+`text/x-rst`, otherwise `text/plain`) unless an explicit `content-type` is
+given. Missing or unreadable README files raise a clear error.
+
 The backend supports PEP 639 license metadata. A string `[project] license`
 (for example `license = "BSD-3-Clause AND Apache-2.0"`) writes
 `License-Expression` with `Metadata-Version: 2.4`. The `[project] license-files`
