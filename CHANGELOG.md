@@ -75,6 +75,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Ergonomic API updates: expanded automatic Zig-to-Python error mappings, debug
   checks for object ownership misuse, and `anytype` inference for common object
   and container calls.
+- Clarified ownership documentation: helper methods never consume wrapper
+  arguments, and `List.init(n)` preallocates `n` NULL slots for fixed-size
+  construction while `List.init(0)`, `List.fromSlice`, and `List.from` build
+  lists by appending or from values.
 
 ### Removed
 
@@ -89,6 +93,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Fixed `alloconda wheel` crashing when `[tool.alloconda] python-version` is a
+  list. A single-element list is accepted as the wheel's version; a
+  multi-element list raises a clear error pointing to `--python-version` or
+  `alloconda wheel-all`
+  ([#53](https://github.com/mattrobenolt/alloconda/issues/53)).
+- Made helper methods non-consuming for owned wrapper arguments: passing a
+  `py.Object`, `py.List`, `py.Tuple`, `py.Dict`, or `py.Bytes` to `setAttr`,
+  `append`, `set`, `setItem`, or `call` now takes its own reference and leaves
+  the caller's wrapper valid, including on error. Fixed the related
+  double-decrefs on failed list/tuple `set` calls and made `Object.from` always
+  create a new reference
+  ([#52](https://github.com/mattrobenolt/alloconda/issues/52)).
 - Exposed a `__dict__` getset descriptor backed by
   `PyObject_GenericGetDict`/`PyObject_GenericSetDict` for managed-dict classes
   on Python 3.12+, so stateful class instances restore attributes through

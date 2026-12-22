@@ -76,8 +76,8 @@ Zig has no runtime or garbage collector. Alloconda follows that model:
 - Class payload storage is inline bytes with typed accessors
   (`withPayload` / `payloadFrom`), not a Python dict or a separate allocation.
 - Wrapper types make reference ownership explicit: `py.Object` is borrowed or
-  owned, containers document whether operations steal or increment references,
-  and `py.Buffer` releases its view explicitly.
+  owned, container helpers take their own references without consuming caller
+  wrappers, and `py.Buffer` releases its view explicitly.
 - Extensions link against the Python C API directly; there is no async runtime
   or background thread pool built in. Async protocol slots expose the CPython
   `__await__`/`__aiter__`/`__anext__` surface without hiding an event loop;

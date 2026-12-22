@@ -59,12 +59,28 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .list_create = py.function(listCreate, .{ .doc = "Create a new list with given values" }),
     .list_append = py.function(listAppend, .{ .doc = "Append value to list and return it" }),
     .list_set = py.function(listSet, .{ .doc = "Set item in list by index" }),
+    .list_owned_append = py.function(
+        listOwnedAppend,
+        .{ .doc = "Append an owned wrapper twice, reuse it, and release it" },
+    ),
+    .list_owned_set = py.function(
+        listOwnedSet,
+        .{ .doc = "Fill preallocated list slots with an owned wrapper and verify reuse" },
+    ),
+    .list_owned_set_error = py.function(
+        listOwnedSetError,
+        .{ .doc = "Out-of-range list set preserves the owned wrapper and list" },
+    ),
 
     // Dict operations
     .dict_len = py.function(dictLen, .{ .doc = "Return length of dict" }),
     .dict_get = py.function(dictGet, .{ .doc = "Get item from dict by key" }),
     .dict_create = py.function(dictCreate, .{ .doc = "Create a new dict with one key-value pair" }),
     .dict_set = py.function(dictSet, .{ .doc = "Set item in dict by key" }),
+    .dict_owned_set_item = py.function(
+        dictOwnedSetItem,
+        .{ .doc = "Set owned key/value wrappers and verify reuse" },
+    ),
     .dict_keys = py.function(dictKeys, .{ .doc = "Return list of dict keys via iteration" }),
 
     // Tuple operations
@@ -72,6 +88,10 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .tuple_get = py.function(tupleGet, .{ .doc = "Get item from tuple by index" }),
     .tuple_create = py.function(tupleCreate, .{ .doc = "Create a tuple from values" }),
     .tuple_create_manual = py.function(tupleCreateManual, .{ .doc = "Create a tuple via Tuple.init/set" }),
+    .tuple_owned_set = py.function(
+        tupleOwnedSet,
+        .{ .doc = "Fill tuple slots with an owned wrapper and verify reuse" },
+    ),
 
     // Object operations
     .obj_call0 = py.function(objCall0, .{ .doc = "Call object with no args" }),
@@ -79,6 +99,14 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .obj_call2 = py.function(objCall2, .{ .doc = "Call object with two args" }),
     .obj_getattr = py.function(objGetattr, .{ .doc = "Get attribute from object" }),
     .obj_setattr = py.function(objSetattr, .{ .doc = "Set attribute on object" }),
+    .obj_setattr_owned = py.function(
+        objSetattrOwned,
+        .{ .doc = "Set attribute with an owned wrapper without consuming it", .args = &.{"obj"} },
+    ),
+    .object_from_owned = py.function(
+        objectFromOwned,
+        .{ .doc = "Convert an owned wrapper with Object.from without consuming it" },
+    ),
     .obj_callmethod0 = py.function(objCallmethod0, .{ .doc = "Call method with no args" }),
     .obj_callmethod1 = py.function(objCallmethod1, .{ .doc = "Call method with one arg" }),
     .obj_is_callable = py.function(objIsCallable, .{ .doc = "Check if object is callable" }),
@@ -476,6 +504,68 @@ fn listSet(list: py.List, index: i64, value: i64) !py.List {
     return list;
 }
 
+fn listOwnedAppend() !py.List {
+    var list: py.List = try .init(0);
+    errdefer list.deinit();
+    const value: py.Object = try .from(@as(i64, 1_000_003));
+    defer value.deinit();
+    try list.append(value);
+    try list.append(value);
+    const preserved = try value.as(i64);
+    if (preserved != 1_000_003) {
+        return py.raise(.RuntimeError, "owned wrapper corrupted after append");
+    }
+    return list;
+}
+
+fn listOwnedSet() !py.List {
+    var list: py.List = try .init(2);
+    errdefer list.deinit();
+    const preallocated_len = try list.len();
+    if (preallocated_len != 2) {
+        return py.raise(.RuntimeError, "List.init(n) did not preallocate n slots");
+    }
+    const value: py.Object = try .from(@as(i64, 1_000_004));
+    defer value.deinit();
+    try list.set(0, value);
+    try list.set(1, value);
+    const preserved = try value.as(i64);
+    if (preserved != 1_000_004) {
+        return py.raise(.RuntimeError, "owned wrapper corrupted after set");
+    }
+    return list;
+}
+
+fn listOwnedSetError() !i64 {
+    var list: py.List = try .init(1);
+    defer list.deinit();
+    const initial: py.Object = try .from(@as(i64, 1));
+    defer initial.deinit();
+    try list.set(0, initial);
+
+    const value: py.Object = try .from(@as(i64, 1_000_005));
+    defer value.deinit();
+
+    var failed = false;
+    list.set(5, value) catch |err| {
+        if (err != error.PythonError) return err;
+        failed = true;
+        py.ffi.PyErr.clear();
+    };
+    if (!failed) return py.raise(.RuntimeError, "out-of-range list set did not fail");
+
+    const preserved = try value.as(i64);
+    if (preserved != 1_000_005) {
+        return py.raise(.RuntimeError, "owned wrapper corrupted after failed set");
+    }
+    const item = try list.get(0);
+    const existing = try item.as(i64);
+    if (existing != 1) {
+        return py.raise(.RuntimeError, "list corrupted after failed set");
+    }
+    return preserved;
+}
+
 // ============================================================================
 // Dict Operations
 // ============================================================================
@@ -503,6 +593,26 @@ fn dictSet(dict: py.Dict, key: []const u8, value: i64) !py.Dict {
     return dict;
 }
 
+fn dictOwnedSetItem() !py.Dict {
+    var dict: py.Dict = try .init();
+    errdefer dict.deinit();
+    const key: py.Object = try .from("owned_dict_key");
+    defer key.deinit();
+    const value: py.Object = try .from(@as(i64, 1_000_006));
+    defer value.deinit();
+    try dict.setItem(key, value);
+    try dict.setItem(key, value);
+    const key_slice = try key.unicodeSlice();
+    if (!std.mem.eql(u8, key_slice, "owned_dict_key")) {
+        return py.raise(.RuntimeError, "owned key corrupted after setItem");
+    }
+    const preserved = try value.as(i64);
+    if (preserved != 1_000_006) {
+        return py.raise(.RuntimeError, "owned value corrupted after setItem");
+    }
+    return dict;
+}
+
 fn dictKeys(dict: py.Dict) !py.List {
     const size = try dict.len();
     var list: py.List = try .init(size);
@@ -510,7 +620,7 @@ fn dictKeys(dict: py.Dict) !py.List {
     var iter: py.DictIter = try .fromObject(dict.obj);
     var i: usize = 0;
     while (iter.next()) |entry| {
-        try list.set(i, entry.key.incref());
+        try list.set(i, entry.key);
         i += 1;
     }
     return list;
@@ -544,6 +654,20 @@ fn tupleCreateManual(a: i64, b: i64) !py.Object {
     return tuple.obj;
 }
 
+fn tupleOwnedSet() !py.Tuple {
+    var tuple: py.Tuple = try .init(2);
+    errdefer tuple.deinit();
+    const value: py.Object = try .from(@as(i64, 1_000_007));
+    defer value.deinit();
+    try tuple.set(0, value);
+    try tuple.set(1, value);
+    const preserved = try value.as(i64);
+    if (preserved != 1_000_007) {
+        return py.raise(.RuntimeError, "owned wrapper corrupted after tuple set");
+    }
+    return tuple;
+}
+
 // ============================================================================
 // Object Operations
 // ============================================================================
@@ -567,6 +691,30 @@ fn objGetattr(obj: py.Object, name: [:0]const u8) !py.Object {
 fn objSetattr(obj: py.Object, name: [:0]const u8, value: py.Object) !bool {
     try obj.setAttr(name, value);
     return true;
+}
+
+fn objSetattrOwned(obj: py.Object) !i64 {
+    const value: py.Object = try .from(@as(i64, 1_000_008));
+    defer value.deinit();
+    try obj.setAttr("owned_value", value);
+    const preserved = try value.as(i64);
+    if (preserved != 1_000_008) {
+        return py.raise(.RuntimeError, "owned wrapper corrupted after setAttr");
+    }
+    return preserved;
+}
+
+fn objectFromOwned() !i64 {
+    const original: py.Object = try .from(@as(i64, 1_000_009));
+    defer original.deinit();
+    const copy: py.Object = try py.Object.from(original);
+    defer copy.deinit();
+    const first = try original.as(i64);
+    const second = try copy.as(i64);
+    if (first != 1_000_009 or second != 1_000_009) {
+        return py.raise(.RuntimeError, "Object.from corrupted its owned wrapper");
+    }
+    return first + second;
 }
 
 fn objCallmethod0(obj: py.Object, name: [:0]const u8) !py.Object {
@@ -878,6 +1026,7 @@ const Counter = py.Class("Counter", "Counter class with mutable state.", .{
 fn counterGet(self: py.Object) !i64 {
     const count_obj = try self.getAttrOrNull("_count") orelse {
         const zero: py.Object = try .from(@as(i64, 0));
+        defer zero.deinit();
         try self.setAttr("_count", zero);
         return 0;
     };
@@ -889,6 +1038,7 @@ fn counterIncrement(self: py.Object) !i64 {
     const current = counterGet(self) catch return error.PythonError;
     const new_val = current + 1;
     const new_obj: py.Object = try .from(new_val);
+    defer new_obj.deinit();
     try self.setAttr("_count", new_obj);
     return new_val;
 }
@@ -897,12 +1047,14 @@ fn counterAdd(self: py.Object, value: i64) !i64 {
     const current = counterGet(self) catch return error.PythonError;
     const new_val = current + value;
     const new_obj: py.Object = try .from(new_val);
+    defer new_obj.deinit();
     try self.setAttr("_count", new_obj);
     return new_val;
 }
 
 fn counterReset(self: py.Object) !void {
     const zero: py.Object = try .from(@as(i64, 0));
+    defer zero.deinit();
     try self.setAttr("_count", zero);
 }
 
@@ -1329,8 +1481,7 @@ fn subscriptSet(self: py.Object, key: []const u8, value: i64) !void {
     const store_obj = try self.getAttrOrNull("_store") orelse {
         var dict: py.Dict = try .init();
         defer dict.deinit();
-        const dict_ref = dict.obj.incref();
-        try self.setAttr("_store", dict_ref);
+        try self.setAttr("_store", dict.obj);
         return dict.setItem(key, value);
     };
     defer store_obj.deinit();

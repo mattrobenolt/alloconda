@@ -116,7 +116,7 @@ fn decodeFieldInner(allocator: Allocator, info: FieldInfo, field: Field, kwargs:
         try decodeRepeatedField(allocator, info, field, kwargs);
     } else {
         const value = try decodeSingleValue(allocator, info, field);
-        errdefer value.deinit();
+        defer value.deinit();
         try kwargs.setItem(info.name, value);
     }
 }
@@ -127,8 +127,11 @@ fn decodeRepeatedField(allocator: Allocator, info: FieldInfo, field: Field, kwar
             break :blk try .fromObject(existing);
         }
         const new_list: py.List = try .init(0);
+        errdefer new_list.deinit();
         try kwargs.setItem(info.name, new_list.obj);
-        break :blk new_list;
+        const borrowed: py.List = try .fromObject(new_list.obj);
+        new_list.deinit();
+        break :blk borrowed;
     };
 
     const elem_type = try info.getListElementType() orelse {
@@ -144,13 +147,13 @@ fn decodeRepeatedField(allocator: Allocator, info: FieldInfo, field: Field, kwar
                 try decodePackedRepeated(allocator, &elem_info, len_field, &list);
             } else {
                 const value = try decodeLenValue(allocator, &elem_info, len_field);
-                errdefer value.deinit();
+                defer value.deinit();
                 try list.append(value);
             }
         },
         else => {
             const value = try decodeSingleValue(allocator, elem_info, field);
-            errdefer value.deinit();
+            defer value.deinit();
             try list.append(value);
         },
     }

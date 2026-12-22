@@ -288,10 +288,19 @@ boilerplate. These are the common patterns:
 
 - `py.Object.borrowed` does not change refcounts; `py.Object.owned` wraps a
   reference you already own.
-- `toPyObject()` returns an owned reference (increments if borrowed).
-- `toObject()` returns an owned wrapper.
+- `py.Object.from(value)` creates a new owned reference and never consumes an
+  owned wrapper argument. `toPyObject()` returns a raw pointer for returning to
+  Python (transferring an owned wrapper's reference, or incref'ing a borrowed
+  one), and `toObject()` returns a new owned wrapper that increments the
+  refcount.
 - `fromObject(...)` for `py.Bytes`/`py.List`/`py.Dict`/`py.Tuple` returns a
   borrowed wrapper.
+- Helper methods (`setAttr`, `call`, `List.set`, `List.append`, `Dict.setItem`,
+  `Tuple.set`, and similar) never consume wrapper arguments. They take their own
+  reference, so you can keep using and `deinit()` an owned wrapper afterwards,
+  even if the helper fails.
+- Returning an owned wrapper from a Python-bound function is the one transfer to
+  Python: don't `deinit()` it after returning.
 
 Borrowed views (like `py.Bytes.slice`) are only valid while the backing Python
 object is alive.
@@ -323,6 +332,11 @@ fn listToSlice(list: py.List, gpa: std.mem.Allocator) py.PyError![]u8 {
 ```
 
 `toSlice` allocates; the caller must free the buffer.
+
+`List.init(n)` preallocates `n` NULL slots for fixed-size construction; fill
+every slot with `set` before exposing the list. To build a list by appending,
+use `List.init(0)` with `append`, or `List.fromSlice` / `List.from`.
+`Tuple.init(n)` similarly preallocates `n` NULL slots for `set`.
 
 ## Iterating dicts
 

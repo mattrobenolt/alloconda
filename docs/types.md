@@ -118,42 +118,56 @@ arguments and return values.
 
 ### The toPy/fromPy contract
 
-When you pass an `Object` or wrapper type to `setAttr`, `call`, or similar
-APIs, alloconda uses `toPy` internally. The critical invariant:
+There are two separate ownership rules depending on where a value goes.
 
-- **Owned objects**: the reference is transferred (no refcount change)
-- **Borrowed objects**: the refcount is incremented (caller keeps their ref)
-
-This means you can safely do:
+**Helper arguments are never consumed.** Passing an owned wrapper (`py.Object`,
+`py.List`, `py.Tuple`, `py.Dict`, `py.Bytes`, etc.) to `setAttr`, `call`,
+`List.set`, `List.append`, `Dict.setItem`, `Tuple.set`, or any other helper
+keeps your wrapper valid. The helper takes its own reference, even if the
+operation fails. You still own and must release your wrapper:
 
 ```zig
 const new_obj = try py.Object.from(value);
+defer new_obj.deinit();
 try self.setAttr("x", new_obj);
-// new_obj ownership transferred - don't call deinit()
+// setAttr kept its own reference; new_obj is still valid until deinit().
 ```
 
-With a borrowed reference (no `deinit()` needed):
+Borrowed wrappers work the same way without needing `deinit()`: helpers
+increment the refcount for their own reference and leave the borrower alone.
 
 ```zig
 const item = try list.get(0);  // Borrowed from list
 try self.setAttr("copy", item);
-// setAttr incremented the refcount; list still owns the original
-// Don't call deinit() on borrowed references
+// setAttr took its own reference; list still owns the original.
+// Don't call deinit() on borrowed references.
 ```
 
-If you want to keep your own reference while also setting an attribute:
+**Returning to Python transfers ownership.** When a Zig function bound to Python
+returns a value, the return conversion (`toPy`) hands an owned wrapper's
+reference to Python, and increments a borrowed wrapper's refcount. Do not
+`deinit()` an owned wrapper that you return:
 
 ```zig
-const other = try self.getAttr("other");  // Owned
-defer other.deinit();  // We want to keep our reference
-
-const copy = other.incref();  // Get another owned reference
-try self.setAttr("copy", copy);
-// copy's ownership transferred to Python - don't deinit it
+fn compute(self: py.Object) !py.Object {
+    const result: py.Object = try .from(42);
+    // Don't defer - returning result transfers its reference to Python.
+    return result;
+}
 ```
 
-**Important:** After passing an owned `Object` to `setAttr`, `call`, or similar
-APIs, treat it as moved. Do not call `deinit()` on it.
+`py.Object.from(value)` always creates a new owned reference, even when `value`
+is an owned wrapper; it never consumes its argument. `py.Object.owned(ptr)`
+wraps a raw pointer you already own, while `py.Object.borrowed(ptr)` wraps one
+you do not own. `toPyObject()` returns a raw pointer for return conversion
+(transferring an owned wrapper's reference, or incref'ing a borrowed one), and
+`toObject()` on container and bytes wrappers returns a new owned wrapper that
+increments the refcount.
+
+**Important:** Helper methods never consume wrapper arguments. After passing an
+owned `Object` to `setAttr`, `append`, `set`, `setItem`, or `call`, you still
+own it and must call `deinit()` yourself. Only returning an owned wrapper from a
+Python-bound function transfers ownership to Python.
 
 ## Releasing the GIL
 
@@ -232,12 +246,23 @@ manages the lifetime via `release()`.
 
 ## Container element ownership
 
-- `py.List.set` / `py.Tuple.set` transfer ownership into the container
-  (the container steals the reference).
-- `py.List.append` does not steal; it increments the refcount.
-- `py.Dict.setItem` does not steal; it increments refcounts for key and value.
+Container helpers never consume the caller's wrappers:
+
+- `py.List.set`, `py.Tuple.set`, and `py.List.append` convert the value and
+  store their own reference. The caller's wrapper remains valid (and must be
+  released if owned), even when `set` fails.
+- `py.Dict.setItem` takes its own references for key and value; `py.Dict.getItem`
+  only borrows the key.
+- `py.List.fromSlice`, `py.List.from`, `py.Tuple.fromSlice`, `py.Tuple.from`, and
+  `py.Dict.fromEntries` follow the same rule for wrapper elements.
 - `py.List.get` / `py.Tuple.get` / `py.Dict.getItem` return borrowed references.
 - `py.DictIter` yields borrowed key/value pairs.
+
+`py.List.init(n)` preallocates `n` NULL slots for fixed-size construction: fill
+every slot with `set` before exposing the list to Python. To build a list by
+appending, start with `py.List.init(0)` and call `append`, or construct it in
+one step with `py.List.fromSlice` / `py.List.from`. `py.Tuple.init(n)` similarly
+preallocates `n` NULL slots for `set`.
 
 ## Class payloads holding Python references
 
@@ -317,16 +342,36 @@ Use tuple literals for ergonomic container creation:
 const list = try py.List.from(.{1, 2, 3});
 defer list.deinit();
 
+// Create a list from a slice
+const from_slice = try py.List.fromSlice(i64, &.{4, 5, 6});
+defer from_slice.deinit();
+
 // Create a tuple from values
 const tuple = try py.Tuple.from(.{"hello", 42, true});
 defer tuple.deinit();
+```
 
-// Or build incrementally
+For incremental construction, start with `List.init(0)` and append:
+
+```zig
+// Build incrementally: init(0) creates an empty list.
 var list = try py.List.init(0);
 errdefer list.deinit();
 try list.append(1);
 try list.append(2);
 try list.append(3);
+```
+
+`List.init(n)` / `Tuple.init(n)` with `n > 0` preallocate `n` NULL slots for
+fixed-size construction; fill every slot with `set` before returning the
+container to Python:
+
+```zig
+// Fixed-size construction: init(n) already has length n.
+var fixed = try py.List.init(2);
+errdefer fixed.deinit();
+try fixed.set(0, "left");
+try fixed.set(1, "right");
 ```
 
 ## Calling Python objects

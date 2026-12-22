@@ -206,7 +206,9 @@ use-pypi-zig = true
 
 Release is the default. Use `--debug` to build with `-Doptimize=Debug`; `optimize`
 only affects release builds. CLI flags and PEP 517 `--config-settings` override
-these values.
+these values. `python-version` may be a list for `wheel-all`; `wheel` accepts a
+single string or one-element list, and otherwise requires `--python-version`
+or `wheel-all`.
 
 Use `build-step` to run a specific Zig build step (e.g. `lib` runs `zig build lib`).
 

@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Any
 
 import click
 
@@ -15,6 +16,37 @@ from .cli_helpers import (
     resolve_release_mode,
 )
 from .wheel_builder import build_wheel
+
+
+def resolve_python_version(
+    cli_value: str | None,
+    config: dict[str, Any],
+) -> str | None:
+    """Resolve the single Python version for ``alloconda wheel``.
+
+    ``[tool.alloconda] python-version`` is a list for ``wheel-all``; a single
+    wheel accepts a string or a one-element list.
+    """
+    if cli_value:
+        return cli_value
+    value = config_value(config, "python-version")
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list) and len(value) == 1 and isinstance(value[0], str):
+        return value[0]
+    if isinstance(value, list):
+        raise click.ClickException(
+            "[tool.alloconda] python-version is a list. Pass --python-version "
+            "to `alloconda wheel` to build a single wheel, or use "
+            "`alloconda wheel-all` to build multiple versions."
+        )
+    raise click.ClickException(
+        "[tool.alloconda] python-version must be a string. Pass "
+        "--python-version to `alloconda wheel` to build a single wheel, or use "
+        "`alloconda wheel-all` to build multiple versions."
+    )
 
 
 @click.command()
@@ -104,10 +136,11 @@ def wheel(
     out.verbose_detail("project root", project_root or "(not found)")
     config = read_tool_alloconda(project_root, package_dir)
 
+    python_version = resolve_python_version(python_version, config)
+
     module_name = module_name or config_value(config, "module-name")
     lib_path = lib_path or config_path(config, project_root, "lib")
     package_dir = package_dir or config_path(config, project_root, "package-dir")
-    python_version = python_version or config_value(config, "python-version")
     pbs_target = pbs_target or config_value(config, "pbs-target")
     python_cache = python_cache or config_path(config, project_root, "python-cache")
     project_dir = project_dir or config_path(config, project_root, "project-dir")

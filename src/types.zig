@@ -62,12 +62,18 @@ pub const Object = struct {
     }
 
     /// Convert a Zig value into a new Python object.
+    ///
+    /// Always returns a new reference; an owned wrapper argument is not
+    /// consumed.
     pub fn from(value: anytype) PyError!Object {
-        const obj = try toPy(@TypeOf(value), value);
+        const obj = try toPyNewRef(@TypeOf(value), value);
         return .owned(obj);
     }
 
-    /// Return an owned reference (increments if this is borrowed).
+    /// Return a raw pointer for returning this object to Python.
+    ///
+    /// Owned wrappers transfer their reference; borrowed wrappers are incref'd.
+    /// For a new owned wrapper that leaves this one untouched, use `incref()`.
     pub fn toPyObject(self: Object) PyError!*c.PyObject {
         if (!self.owns_ref) PyObject.incRef(self.ptr);
         return self.ptr;
@@ -172,10 +178,9 @@ pub const Object = struct {
         const tuple = try PyTuple.new(field_names.len);
         defer PyObject.decRef(tuple);
         inline for (field_names, field_types, 0..) |field_name, field_type, i| {
-            var obj: ?*c.PyObject = try toPyNewRef(field_type, @field(args, field_name));
-            errdefer if (obj) |o| PyObject.decRef(o);
-            try PyTuple.setItem(tuple, i, obj.?);
-            obj = null;
+            const obj = try toPyNewRef(field_type, @field(args, field_name));
+            // PyTuple_SetItem steals the reference, including on error.
+            try PyTuple.setItem(tuple, i, obj);
         }
         return .owned(try PyObject.callObject(self.ptr, tuple));
     }
@@ -204,9 +209,9 @@ pub const Object = struct {
         };
     }
 
-    /// Set an attribute by name.
+    /// Set an attribute by name without consuming `value`.
     pub fn setAttr(self: Object, name: [:0]const u8, value: anytype) PyError!void {
-        const value_obj = try toPy(@TypeOf(value), value);
+        const value_obj = try toPyNewRef(@TypeOf(value), value);
         defer PyObject.decRef(value_obj);
         try PyObject.setAttrString(self.ptr, name, value_obj);
     }
@@ -263,10 +268,9 @@ pub const Bytes = struct {
         return self.obj.toPyObject();
     }
 
-    /// Return an owned Object (increments if needed).
+    /// Return a new owned Object referencing the same bytes object.
     pub fn toObject(self: Bytes) PyError!Object {
-        const obj = try self.toPyObject();
-        return .owned(obj);
+        return self.obj.incref();
     }
 
     /// Borrow a bytes object without changing refcount.
@@ -758,10 +762,9 @@ pub const List = struct {
         return self.obj.toPyObject();
     }
 
-    /// Return an owned Object (increments if needed).
+    /// Return a new owned Object referencing the same list.
     pub fn toObject(self: List) PyError!Object {
-        const obj = try self.toPyObject();
-        return .owned(obj);
+        return self.obj.incref();
     }
 
     /// Own a list reference.
@@ -769,13 +772,18 @@ pub const List = struct {
         return .{ .obj = .owned(ptr) };
     }
 
-    /// Create a new list with the given size.
+    /// Create a new list with `size` preallocated NULL slots.
+    ///
+    /// This is fixed-size construction: fill every slot with `set` before the
+    /// list is visible to Python. To build a list by appending, use `init(0)`
+    /// with `append`, or use `fromSlice`/`from`.
     pub fn init(size: usize) PyError!List {
         const list_obj = try PyList.new(size);
         return .owned(list_obj);
     }
 
-    /// Create a new list by converting each element; the list owns the references.
+    /// Create a new list by converting each element; the list takes its own
+    /// references and caller wrappers are not consumed.
     pub fn fromSlice(comptime T: type, values: []const T) PyError!List {
         var list: List = try .init(values.len);
         errdefer list.deinit();
@@ -815,16 +823,17 @@ pub const List = struct {
         return .borrowed(item);
     }
 
-    /// Set the item at the given index; transfers ownership of the new reference.
+    /// Set the item at the given index without consuming `value`.
+    /// The list takes its own reference, even when `set` fails.
     pub fn set(self: List, index: usize, value: anytype) PyError!void {
-        const value_obj = try toPy(@TypeOf(value), value);
-        errdefer PyObject.decRef(value_obj);
+        const value_obj = try toPyNewRef(@TypeOf(value), value);
+        // PyList_SetItem steals value_obj even when it fails (e.g. out of range).
         try PyList.setItem(self.obj.ptr, index, value_obj);
     }
 
-    /// Append an item to the list.
+    /// Append an item without consuming `value`.
     pub fn append(self: List, value: anytype) PyError!void {
-        const value_obj = try toPy(@TypeOf(value), value);
+        const value_obj = try toPyNewRef(@TypeOf(value), value);
         defer PyObject.decRef(value_obj);
         try PyList.append(self.obj.ptr, value_obj);
     }
@@ -862,10 +871,9 @@ pub const Dict = struct {
         return self.obj.toPyObject();
     }
 
-    /// Return an owned Object (increments if needed).
+    /// Return a new owned Object referencing the same dict.
     pub fn toObject(self: Dict) PyError!Object {
-        const obj = try self.toPyObject();
-        return .owned(obj);
+        return self.obj.incref();
     }
 
     /// Own a dict reference.
@@ -903,20 +911,20 @@ pub const Dict = struct {
         return PyDict.size(self.obj.ptr);
     }
 
-    /// Borrow a value by key.
+    /// Borrow a value by key without consuming `key`.
     pub fn getItem(self: Dict, key: anytype) PyError!?Object {
-        const key_obj = try toPy(@TypeOf(key), key);
+        const key_obj = try toPyNewRef(@TypeOf(key), key);
         defer PyObject.decRef(key_obj);
         const item = try PyDict.getItemWithError(self.obj.ptr, key_obj);
         if (item == null) return null;
         return .borrowed(item.?);
     }
 
-    /// Set a key to a value.
+    /// Set a key to a value without consuming `key` or `value`.
     pub fn setItem(self: Dict, key: anytype, value: anytype) PyError!void {
-        const key_obj = try toPy(@TypeOf(key), key);
+        const key_obj = try toPyNewRef(@TypeOf(key), key);
         defer PyObject.decRef(key_obj);
-        const value_obj = try toPy(@TypeOf(value), value);
+        const value_obj = try toPyNewRef(@TypeOf(value), value);
         defer PyObject.decRef(value_obj);
         try PyDict.setItem(self.obj.ptr, key_obj, value_obj);
     }
@@ -1006,10 +1014,9 @@ pub const Tuple = struct {
         return self.obj.toPyObject();
     }
 
-    /// Return an owned Object (increments if needed).
+    /// Return a new owned Object referencing the same tuple.
     pub fn toObject(self: Tuple) PyError!Object {
-        const obj = try self.toPyObject();
-        return .owned(obj);
+        return self.obj.incref();
     }
 
     /// Own a tuple reference.
@@ -1017,21 +1024,21 @@ pub const Tuple = struct {
         return .{ .obj = .owned(ptr) };
     }
 
-    /// Create a new tuple with the given size.
+    /// Create a new tuple with `size` preallocated NULL slots for `set`.
     pub fn init(size: usize) PyError!Tuple {
         const tuple_obj = try PyTuple.new(size);
         return .owned(tuple_obj);
     }
 
-    /// Create a new tuple by converting each element; the tuple owns the references.
+    /// Create a new tuple by converting each element; the tuple takes its own
+    /// references and caller wrappers are not consumed.
     pub fn fromSlice(comptime T: type, values: []const T) PyError!Tuple {
         const tuple_obj = try PyTuple.new(values.len);
         errdefer PyObject.decRef(tuple_obj);
         for (values, 0..) |v, i| {
-            var item_obj: ?*c.PyObject = try toPy(T, v);
-            errdefer if (item_obj) |obj| PyObject.decRef(obj);
-            try PyTuple.setItem(tuple_obj, i, item_obj.?);
-            item_obj = null;
+            const item_obj = try toPyNewRef(T, v);
+            // PyTuple_SetItem steals the reference, including on error.
+            try PyTuple.setItem(tuple_obj, i, item_obj);
         }
         return .owned(tuple_obj);
     }
@@ -1048,10 +1055,9 @@ pub const Tuple = struct {
         const tuple_obj = try PyTuple.new(field_names.len);
         errdefer PyObject.decRef(tuple_obj);
         inline for (field_names, field_types, 0..) |field_name, field_type, i| {
-            var item_obj: ?*c.PyObject = try toPy(field_type, @field(values, field_name));
-            errdefer if (item_obj) |obj| PyObject.decRef(obj);
-            try PyTuple.setItem(tuple_obj, i, item_obj.?);
-            item_obj = null;
+            const item_obj = try toPyNewRef(field_type, @field(values, field_name));
+            // PyTuple_SetItem steals the reference, including on error.
+            try PyTuple.setItem(tuple_obj, i, item_obj);
         }
         return .owned(tuple_obj);
     }
@@ -1072,10 +1078,12 @@ pub const Tuple = struct {
         return .borrowed(item);
     }
 
-    /// Set the item at the given index; transfers ownership of the new reference.
+    /// Set the item at the given index without consuming `value`.
+    /// Intended for tuples created with `Tuple.init`; the tuple takes its own
+    /// reference, even when `set` fails.
     pub fn set(self: Tuple, index: usize, value: anytype) PyError!void {
-        const value_obj = try toPy(@TypeOf(value), value);
-        errdefer PyObject.decRef(value_obj);
+        const value_obj = try toPyNewRef(@TypeOf(value), value);
+        // PyTuple_SetItem steals value_obj even when it fails (e.g. out of range).
         try PyTuple.setItem(self.obj.ptr, index, value_obj);
     }
 
@@ -1466,7 +1474,11 @@ pub fn fromPy(comptime T: type, obj: ?*c.PyObject) PyError!T {
     };
 }
 
-/// Convert a Zig value to a Python object.
+/// Convert a Zig value to a Python object for returning it to Python.
+///
+/// Owned wrapper types transfer their reference; borrowed wrappers are incref'd.
+/// Raw `*c.PyObject` values pass through as owned references. Helpers that keep
+/// a reference should use `toPyNewRef` so the caller's wrapper is not consumed.
 pub fn toPy(comptime T: type, value: T) PyError!*c.PyObject {
     // Handle optional: null -> None, otherwise unwrap.
     if (comptime isOptionalType(T)) {
@@ -1516,25 +1528,38 @@ pub fn toPy(comptime T: type, value: T) PyError!*c.PyObject {
 }
 
 /// Convert a Zig value to a PyObject, always creating a NEW reference.
-/// This is useful when the returned reference will be stolen (e.g., tuple setItem).
+///
+/// Never consumes the caller's wrapper: owned wrapper arguments are incref'd.
+/// This is intended for helpers that hand a temporary reference to CPython
+/// APIs that steal it (such as `PyList_SetItem`).
 pub fn toPyNewRef(comptime T: type, value: T) PyError!*c.PyObject {
-    // For wrapper types that might transfer ownership, we need special handling.
-    switch (T) {
-        Object => {
-            // Always incref to create a new reference
-            PyObject.incRef(value.ptr);
-            return value.ptr;
-        },
-        Bytes, List, Tuple, Dict => {
-            // These wrap Object, so incref their underlying ptr
-            PyObject.incRef(value.obj.ptr);
-            return value.obj.ptr;
-        },
-        else => {
-            // For other types, toPy already creates a new reference
-            return toPy(T, value);
-        },
+    // Handle optional: null -> None, otherwise unwrap recursively so optional
+    // owned wrappers also get a fresh reference.
+    if (comptime isOptionalType(T)) {
+        if (value) |v| {
+            const Child = @typeInfo(T).optional.child;
+            return toPyNewRef(Child, v);
+        }
+        PyObject.incRef(ffi.pyNone());
+        return ffi.pyNone();
     }
+
+    return switch (T) {
+        // Raw pointers are shared with a new reference so callers keep theirs.
+        *c.PyObject => blk: {
+            PyObject.incRef(value);
+            break :blk value;
+        },
+        Object => blk: {
+            PyObject.incRef(value.ptr);
+            break :blk value.ptr;
+        },
+        Bytes, List, Tuple, Dict => blk: {
+            PyObject.incRef(value.obj.ptr);
+            break :blk value.obj.ptr;
+        },
+        else => toPy(T, value),
+    };
 }
 
 /// Borrow Python None as an Object.

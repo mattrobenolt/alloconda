@@ -293,7 +293,7 @@ pub const PyList = struct {
         return objectOrError(c.PyList_GetItem(obj, @intCast(index)));
     }
 
-    /// Steals a reference to `item` on success.
+    /// Steals a reference to `item`, including when it fails.
     pub inline fn setItem(obj: *c.PyObject, index: usize, item: *c.PyObject) !void {
         return voidOrError(c.PyList_SetItem(obj, @intCast(index), item));
     }
@@ -320,7 +320,7 @@ pub const PyTuple = struct {
         return objectOrError(c.PyTuple_GetItem(obj, @intCast(index)));
     }
 
-    /// Steals a reference to `item` on success.
+    /// Steals a reference to `item`, including when it fails.
     pub inline fn setItem(obj: *c.PyObject, index: usize, item: *c.PyObject) !void {
         return voidOrError(c.PyTuple_SetItem(obj, @intCast(index), item));
     }

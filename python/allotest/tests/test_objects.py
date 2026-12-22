@@ -108,6 +108,21 @@ class TestObjAttributes:
         assert obj.b == "two"  # ty: ignore[missing-attribute]
         assert obj.c == [3]  # ty: ignore[missing-attribute]
 
+    def test_setattr_owned_wrapper_reuse(self) -> None:
+        class Obj:
+            pass
+
+        obj = Obj()
+        assert allotest.obj_setattr_owned(obj) == 1000008
+        assert obj.owned_value == 1000008  # ty: ignore[missing-attribute]
+
+    def test_setattr_owned_wrapper_error(self) -> None:
+        with pytest.raises(AttributeError):
+            allotest.obj_setattr_owned(object())
+
+    def test_object_from_owned_wrapper_is_not_consumed(self) -> None:
+        assert allotest.object_from_owned() == 2000018
+
 
 class TestObjMethods:
     """Test calling methods on objects."""

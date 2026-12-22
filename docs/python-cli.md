@@ -101,3 +101,5 @@ optimize = "ReleaseFast"
 
 Release is the default. Use `--debug` to build with `-Doptimize=Debug`; `optimize`
 only affects release builds. Any CLI flag can override these defaults.
+`python-version` may be a list for `wheel-all`; `wheel` accepts a string or a
+one-element list and otherwise requires `--python-version` or `wheel-all`.

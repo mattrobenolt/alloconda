@@ -198,6 +198,25 @@ class TestList:
         assert lst[2] == 300
 
 
+class TestHelperOwnership:
+    """Passing owned wrappers to helpers must not consume them."""
+
+    def test_list_owned_append_reuse(self) -> None:
+        assert allotest.list_owned_append() == [1000003, 1000003]
+
+    def test_list_owned_set_reuse(self) -> None:
+        assert allotest.list_owned_set() == [1000004, 1000004]
+
+    def test_list_owned_set_error_preserves_wrapper_and_list(self) -> None:
+        assert allotest.list_owned_set_error() == 1000005
+
+    def test_dict_owned_set_item_reuse(self) -> None:
+        assert allotest.dict_owned_set_item() == {"owned_dict_key": 1000006}
+
+    def test_tuple_owned_set_reuse(self) -> None:
+        assert allotest.tuple_owned_set() == (1000007, 1000007)
+
+
 class TestDict:
     """Test dict operations."""
 

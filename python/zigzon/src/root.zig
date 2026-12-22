@@ -246,6 +246,7 @@ fn arrayToPy(gpa: Allocator, zoir: *const Zoir, range: Zoir.Node.Index.Range) an
     var i: u32 = 0;
     while (i < range.len) : (i += 1) {
         const item = try zoirToPy(gpa, zoir, range.at(i));
+        defer item.deinit();
         try list.set(@intCast(i), item);
     }
     return list.obj;
@@ -258,6 +259,7 @@ fn structToPy(gpa: Allocator, zoir: *const Zoir, fields: anytype) anyerror!py.Ob
     while (i < fields.names.len) : (i += 1) {
         const name = fields.names[i].get(zoir);
         const value = try zoirToPy(gpa, zoir, fields.vals.at(@intCast(i)));
+        defer value.deinit();
         try dict.setItem(name, value);
     }
     return dict.obj;
