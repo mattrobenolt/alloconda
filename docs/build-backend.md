@@ -36,8 +36,10 @@ uvx alloconda wheel
 Or use standard PEP 517 tooling, such as `uv build --package your-project` in a
 workspace (or `uv build` from the project root). The build backend reads
 `pyproject.toml` metadata and `tool.alloconda` settings. `uv build --wheel`
-builds only a wheel, and `uv build --sdist` builds an sdist; see
-[Publishing wheels](publish.md#build-and-verify-wheels) for sdist details.
+builds only a wheel, and `uv build --sdist` builds an sdist; `alloconda sdist`
+builds the same sdist through the CLI. See
+[Source distributions](#source-distributions) and
+[Publishing wheels](publish.md#build-and-verify-wheels) for details.
 
 `[tool.alloconda] python-version` accepts a list because `alloconda wheel-all`
 builds a matrix. `alloconda wheel` and `uv build` build a single wheel, so they
@@ -54,6 +56,27 @@ Release builds are the default. Use `--config-settings debug=true` for debug
 builds, or set `optimize` in `tool.alloconda` (for example `fast`, `safe`,
 `small`, or `debug`; legacy `Debug`/`Release*` names are also accepted) to
 override release optimization.
+
+## Source distributions
+
+`alloconda sdist` and `uv build --sdist` share the PEP 517 `build_sdist`
+builder. The archive is rooted at `<normalized-name>-<version>/` and contains
+`PKG-INFO` formatted from the same Core Metadata as wheel `METADATA`, including
+PEP 621 and PEP 639 fields, followed by the project's metadata files, source
+trees, README, and license files.
+
+Required files are always included: `pyproject.toml`, `build.zig`,
+`build.zig.zon`, the README file referenced by `[project] readme` (if any), the
+legacy license file referenced by `[project] license` (if any), conventional
+root license/notice files, and every file matched by `project.license-files`.
+The `src/` tree and the Python package directory are retained even when
+`[tool.alloconda] include` is narrow, while `exclude` still filters files inside
+them. `include`/`exclude` filter optional files elsewhere. Generated, VCS,
+direnv, virtualenv, `zig-pkg`, and cache artifacts (for example `.git`,
+`.zig-cache`, `zig-out`, `zig-pkg`, `.venv`, `venv`, `.direnv`, `.envrc`,
+`dist`, `build`, `__pycache__`, `*.egg-info`, and tool caches) are skipped,
+and symlinks are never archived. `build_sdist` accepts `project-dir`,
+`package-dir`, `include`, and `exclude` config settings like wheel builds.
 
 ## Python versions for building and testing
 
@@ -235,7 +258,8 @@ error.
 
 ## License metadata
 
-The build backend supports PEP 639 license metadata.
+The build backend supports PEP 639 license metadata. The same fields are written
+to sdist `PKG-INFO` as wheel `METADATA`.
 
 Set `[project] license` to an SPDX license expression string:
 

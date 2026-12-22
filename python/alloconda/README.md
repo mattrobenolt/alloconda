@@ -99,6 +99,28 @@ Options:
 - `--no-fetch` to disable automatic header downloads
 - `--dry-run` to print the matrix
 
+### `alloconda sdist`
+
+Build a source distribution (`.tar.gz`) for the current project.
+
+```bash
+uvx alloconda sdist
+```
+
+Options:
+- `--project-dir`: project root containing `pyproject.toml`
+- `--out-dir`: output directory for the sdist (default: `dist/`, or
+  `[tool.alloconda] out-dir`)
+
+The archive is rooted at `<dist>-<version>/` and contains a `PKG-INFO` file
+formatted from the same Core Metadata as wheel `METADATA`, including PEP 621
+and PEP 639 fields. It includes `pyproject.toml`, `build.zig`, `build.zig.zon`,
+the Zig and Python source trees, README, and license files; `include` and
+`exclude` in `[tool.alloconda]` filter optional files while required project
+files, source trees, and license files are retained. Generated, VCS, direnv,
+virtualenv, `zig-pkg`, and cache directories are skipped, and symlinks are not
+archived. `uv build --sdist` uses the same PEP 517 backend path.
+
 ### `alloconda develop`
 
 Build and install the project in editable mode via `pip install -e .` (or `uv pip`).
@@ -144,6 +166,22 @@ If `--alloconda-path` is omitted, alloconda is fetched from GitHub and pinned in
 `build.zig.zon`.
 
 If `pyproject.toml` exists, the build backend stanza is added automatically.
+For released installs, `build-system.requires` uses `alloconda` (or
+`alloconda[zig]` when no system Zig is on `PATH`) from PyPI. When `alloconda`
+is running from a source or git checkout (detected through PEP 610
+`direct_url.json` or the source tree), `alloconda init` pins the requirement to
+the running revision, for example:
+
+```toml
+[build-system]
+requires = ["alloconda[zig] @ git+https://github.com/mattrobenolt/alloconda@<commit>#subdirectory=python/alloconda"]
+build-backend = "alloconda.build_backend"
+```
+
+If the local checkout's git remote or revision cannot be determined, `init`
+emits a warning that PyPI may be behind the running source and keeps the plain
+requirement. `--alloconda-path` continues to control only the Zig dependency in
+`build.zig.zon`.
 
 ### `alloconda inspect`
 
@@ -236,15 +274,21 @@ included in sdists even when exclude patterns match them. Legacy license tables
 (`{ text = ... }` / `{ file = ... }`) still write `License` with
 `Metadata-Version: 2.1` unless `license-files` is declared.
 
+`sdist` archives write the same Core Metadata to `<dist>-<version>/PKG-INFO`, so
+the sdist metadata matches the wheel `METADATA` and works with `twine check`.
+`uv build --sdist` and `alloconda sdist` share the same builder; `build_sdist`
+accepts the same `project-dir`, `package-dir`, `include`, and `exclude` config
+settings as wheel builds.
+
 ## Publishing
 
-Alloconda does not include a publish command or a separate sdist command. Build
-wheels with `alloconda wheel` or `alloconda wheel-all`, and build an sdist with
-`uv build --sdist` through the PEP 517 backend. Verify distributions with
-`twine check --strict dist/*`, then upload with `twine` or CI using PyPI trusted
-publishing. The repository's release workflow publishes the `alloconda` package
-itself from version tags;
-extensions built with alloconda use their own `twine` upload or CI. See the
+Alloconda does not include a publish command. Build wheels with `alloconda
+wheel` or `alloconda wheel-all`, and build a source distribution with `alloconda
+sdist` or `uv build --sdist` through the PEP 517 backend. Verify distributions
+with `twine check --strict dist/*`, then upload with `twine` or CI using PyPI
+trusted publishing. The repository's release workflow publishes the `alloconda`
+package itself from version tags; extensions built with alloconda use their own
+`twine` upload or CI. See the
 [publishing guide](https://alloconda.withmatt.com/publish.html) for
 authentication and GitHub Actions examples.
 
@@ -265,6 +309,7 @@ manylinux = "2_28"
 arch = "x86_64"
 include = ["*.pyi"]
 exclude = ["tests/*"]
+out-dir = "dist"
 use-pypi-zig = true
 ```
 
@@ -279,6 +324,10 @@ otherwise require `--python-version` or `wheel-all`. A multi-version list raises
 an error pointing to those options.
 
 Use `build-step` to run a specific Zig build step (e.g. `lib` runs `zig build lib`).
+`out-dir` sets the default wheel and sdist output directory. For sdists,
+`include`/`exclude` filter optional project files; required metadata files
+(`pyproject.toml`, `build.zig`, `build.zig.zon`, README, license files),
+`src/`, and the package directory are retained even when `include` is narrow.
 
 ## Using the ziglang PyPI package
 

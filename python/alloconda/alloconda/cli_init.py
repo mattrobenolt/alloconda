@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import importlib.metadata
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 import click
 import tomlkit
@@ -16,6 +21,7 @@ from . import cli_output as out
 from .cli_helpers import resolve_zig_command
 
 DEFAULT_ALLOCONDA_URL = "git+https://github.com/mattrobenolt/alloconda?ref=main"
+ALLOCONDA_DIST_NAME = "alloconda"
 FINGERPRINT_RE = re.compile(r"use this value: (0x[0-9a-fA-F]+)")
 ZON_VERSION = "0.0.1"
 MINIMUM_ZIG_VERSION = "0.17.0"
@@ -108,7 +114,270 @@ def render_template(name: str, context: dict[str, str]) -> str:
     return TEMPLATE_ENV.get_template(name).render(**context)
 
 
-def update_pyproject(pyproject_path: Path, package_dir: str) -> bool:
+@dataclass(frozen=True)
+class BuildRequirement:
+    """Resolved ``build-system.requires`` entry for a generated project."""
+
+    requirement: str
+    pinned_revision: str | None = None
+    warning: str | None = None
+
+
+def _alloconda_requirement_name(use_zig_extra: bool) -> str:
+    return "alloconda[zig]" if use_zig_extra else "alloconda"
+
+
+def _read_alloconda_direct_url() -> tuple[bool, dict[str, Any] | None]:
+    """Return ``(installed, direct_url)`` for the running alloconda dist.
+
+    ``direct_url`` is ``None`` for an index (PyPI) install and a parsed PEP 610
+    dictionary for a source/VCS/local install.
+    """
+    try:
+        dist = importlib.metadata.distribution(ALLOCONDA_DIST_NAME)
+    except importlib.metadata.PackageNotFoundError:
+        return False, None
+    except Exception:  # noqa: BLE001 - metadata backends vary
+        return False, None
+    if dist is None:
+        return False, None
+    try:
+        raw = dist.read_text("direct_url.json")
+    except Exception:  # noqa: BLE001 - metadata backends vary
+        raw = None
+    if not raw:
+        return True, None
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return True, {}
+    if not isinstance(data, dict):
+        return True, {}
+    return True, data
+
+
+def _source_tree_dir() -> Path | None:
+    package_dir = Path(__file__).resolve().parent
+    if any(part in {"site-packages", "dist-packages"} for part in package_dir.parts):
+        return None
+    project_dir = package_dir.parent
+    if (project_dir / "pyproject.toml").is_file():
+        return project_dir
+    if (package_dir / "pyproject.toml").is_file():
+        return package_dir
+    return None
+
+
+def _normalize_git_url(value: str) -> str | None:
+    text = value.strip()
+    if not text:
+        return None
+    text = text.removeprefix("git+")
+    if text.startswith("git@") and ":" in text:
+        host_part, path_part = text.split(":", 1)
+        host = host_part.split("@", 1)[1]
+        text = f"https://{host}/{path_part.lstrip('/')}"
+    elif text.startswith("ssh://"):
+        parsed = urlsplit(text)
+        if not parsed.hostname:
+            return None
+        text = f"https://{parsed.hostname}/{parsed.path.lstrip('/')}"
+    parsed = urlsplit(text)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return None
+    path = parsed.path.rstrip("/")
+    if not path.strip("/"):
+        return None
+    path = path.removesuffix(".git")
+    return urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
+
+
+def _normalize_subdirectory(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip().replace("\\", "/").strip("/")
+    if not text or text == ".":
+        return None
+    parts = [part for part in text.split("/") if part not in {"", "."}]
+    if not parts or any(part == ".." for part in parts):
+        return None
+    return quote("/".join(parts), safe="/")
+
+
+def _valid_revision(value: str) -> bool:
+    text = value.strip()
+    return bool(text) and not any(char.isspace() or char in "@#" for char in text)
+
+
+def _pinned_requirement(
+    name: str,
+    git_url: str,
+    revision: str,
+    subdirectory: str | None,
+) -> BuildRequirement:
+    url = f"git+{git_url}@{revision}"
+    if subdirectory:
+        url = f"{url}#subdirectory={subdirectory}"
+    return BuildRequirement(
+        requirement=f"{name} @ {url}",
+        pinned_revision=revision,
+    )
+
+
+def _source_warning(detail: str) -> str:
+    return (
+        f"{detail}. PyPI may be behind the running alloconda source, so the "
+        "generated build-system.requires can resolve an older release."
+    )
+
+
+def _file_url_to_path(value: str) -> Path | None:
+    parsed = urlsplit(value)
+    if parsed.scheme != "file" or parsed.netloc not in {"", "localhost"}:
+        return None
+    path = unquote(parsed.path)
+    return Path(path) if path else None
+
+
+def _find_git_root(path: Path) -> Path | None:
+    current = path if path.is_dir() else path.parent
+    for candidate in (current, *current.parents):
+        if (candidate / ".git").exists():
+            return candidate
+    return None
+
+
+def _git_output(git_root: Path, *args: str) -> str | None:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(git_root), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError, subprocess.SubprocessError:
+        return None
+    if result.returncode != 0:
+        return None
+    output = result.stdout.strip()
+    return output or None
+
+
+def _requirement_from_local_checkout(source_path: Path, name: str) -> BuildRequirement:
+    try:
+        resolved = source_path.expanduser().resolve()
+    except OSError:
+        resolved = source_path
+    checkout_dir = resolved if resolved.is_dir() else resolved.parent
+    git_root = _find_git_root(checkout_dir)
+    if git_root is None:
+        return BuildRequirement(
+            requirement=name,
+            warning=_source_warning(
+                f"alloconda is running from a local source checkout at {resolved} "
+                "without a usable git remote"
+            ),
+        )
+
+    revision = _git_output(git_root, "rev-parse", "HEAD")
+    remote = _git_output(git_root, "remote", "get-url", "origin")
+    if remote is None:
+        remote = _git_output(git_root, "config", "--get", "remote.origin.url")
+    git_url = _normalize_git_url(remote) if remote else None
+    if git_url is None or revision is None or not _valid_revision(revision):
+        return BuildRequirement(
+            requirement=name,
+            warning=_source_warning(
+                f"alloconda is running from a local source checkout at {resolved} "
+                "but its git revision or remote could not be determined"
+            ),
+        )
+
+    try:
+        relative = resolved.relative_to(git_root)
+    except ValueError:
+        relative = Path(".")
+    subdirectory = _normalize_subdirectory(relative.as_posix())
+    return _pinned_requirement(name, git_url, revision.strip(), subdirectory)
+
+
+def _requirement_from_direct_url(data: dict[str, Any], name: str) -> BuildRequirement:
+    vcs_info = data.get("vcs_info")
+    if isinstance(vcs_info, dict):
+        vcs = vcs_info.get("vcs")
+        revision = vcs_info.get("commit_id") or vcs_info.get("requested_revision")
+        url = data.get("url")
+        if (
+            vcs == "git"
+            and isinstance(url, str)
+            and isinstance(revision, str)
+            and _valid_revision(revision)
+        ):
+            git_url = _normalize_git_url(url)
+            if git_url is not None:
+                return _pinned_requirement(
+                    name,
+                    git_url,
+                    revision.strip(),
+                    _normalize_subdirectory(data.get("subdirectory")),
+                )
+        return BuildRequirement(
+            requirement=name,
+            warning=_source_warning(
+                "alloconda is installed from a git source checkout but its "
+                "revision or URL could not be determined"
+            ),
+        )
+
+    url = data.get("url")
+    if isinstance(url, str) and url.startswith("file:"):
+        source_path = _file_url_to_path(url)
+        if source_path is not None:
+            subdirectory = data.get("subdirectory")
+            if isinstance(subdirectory, str) and subdirectory:
+                candidate = source_path / subdirectory
+                if candidate.exists():
+                    source_path = candidate
+            return _requirement_from_local_checkout(source_path, name)
+        return BuildRequirement(
+            requirement=name,
+            warning=_source_warning(
+                "alloconda is running from a local source checkout with an "
+                "invalid file URL"
+            ),
+        )
+
+    return BuildRequirement(
+        requirement=name,
+        warning=_source_warning("alloconda is installed from a direct source URL"),
+    )
+
+
+def resolve_alloconda_requirement(use_zig_extra: bool) -> BuildRequirement:
+    """Resolve the build-system requirement for the running alloconda.
+
+    Released index installs keep the plain ``alloconda`` (or
+    ``alloconda[zig]``) requirement. Source/VCS installs are pinned to the
+    running git revision, or carry a warning when no revision can be derived.
+    """
+    name = _alloconda_requirement_name(use_zig_extra)
+    installed, direct_url = _read_alloconda_direct_url()
+    if installed:
+        if direct_url is None:
+            return BuildRequirement(requirement=name)
+        return _requirement_from_direct_url(direct_url, name)
+    source_dir = _source_tree_dir()
+    if source_dir is None:
+        return BuildRequirement(requirement=name)
+    return _requirement_from_local_checkout(source_dir, name)
+
+
+def update_pyproject(
+    pyproject_path: Path,
+    package_dir: str,
+    *,
+    build_requires: list[str] | None = None,
+) -> bool:
     if not pyproject_path.is_file():
         doc = tomlkit.document()
         updated = True  # Creating new file
@@ -128,9 +397,14 @@ def update_pyproject(pyproject_path: Path, package_dir: str) -> bool:
         doc = tomlkit.parse(pyproject_path.read_text())
         updated = False
 
+    if build_requires is None:
+        build_requires = [
+            resolve_alloconda_requirement(
+                use_zig_extra=shutil.which("zig") is None
+            ).requirement
+        ]
     build_system = tomlkit.table()
-    requires = "alloconda[zig]" if not shutil.which("zig") else "alloconda"
-    build_system.add("requires", [requires])
+    build_system.add("requires", list(build_requires))
     build_system.add("build-backend", "alloconda.build_backend")
     if doc.get("build-system") != dict(build_system):
         doc["build-system"] = build_system
@@ -205,7 +479,7 @@ def init(
     force: bool,
     use_pypi_zig: bool,
 ) -> None:
-    """Scaffold build.zig and a minimal root module."""
+    """Scaffold build.zig, build.zig.zon, src/root.zig, and a Python package."""
     dest_dir = dest_dir.resolve()
     inferred_name = project_name or read_project_name(dest_dir) or dest_dir.name
     package_name = normalize_name(inferred_name)
@@ -215,6 +489,18 @@ def init(
     out.verbose_detail("package name", package_name)
     out.verbose_detail("module name", module_name)
     out.verbose_detail("destination", dest_dir)
+
+    build_requirement = resolve_alloconda_requirement(
+        use_zig_extra=shutil.which("zig") is None
+    )
+    if build_requirement.warning:
+        out.warning(build_requirement.warning)
+    elif build_requirement.pinned_revision:
+        out.info(
+            "Pinned alloconda build requirement to source revision "
+            f"{build_requirement.pinned_revision[:12]}"
+        )
+    out.verbose_detail("build requirement", build_requirement.requirement)
 
     alloconda_dep = ""
     needs_fetch = False
@@ -256,7 +542,11 @@ def init(
 
     pyproject_path = dest_dir / "pyproject.toml"
     updated_pyproject = False
-    if update_pyproject(pyproject_path, f"python/{package_name}"):
+    if update_pyproject(
+        pyproject_path,
+        f"python/{package_name}",
+        build_requires=[build_requirement.requirement],
+    ):
         updated_pyproject = True
     if updated_pyproject:
         out.success(f"Updated {out.path_style('pyproject.toml')}")

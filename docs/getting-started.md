@@ -38,7 +38,10 @@ uvx alloconda init
 
 If you want to use a local alloconda checkout during development, pass
 `--alloconda-path ../alloconda`. Otherwise `alloconda init` will pin the
-dependency via `zig fetch`.
+Zig dependency via `zig fetch`. When `alloconda init` itself is running from a
+source or git checkout, it also pins `build-system.requires` to the running
+revision (or warns that PyPI may be behind if no revision can be determined);
+released installs keep the plain PyPI `alloconda` requirement.
 
 `alloconda init` writes:
 

@@ -8,6 +8,7 @@ from .cli_develop import develop
 from .cli_init import init
 from .cli_inspect import inspect, inspect_lib
 from .cli_python import python
+from .cli_sdist import sdist
 from .cli_wheel import wheel
 from .cli_wheel_all import wheel_all
 
@@ -38,6 +39,7 @@ main.add_command(init)
 main.add_command(inspect)
 main.add_command(inspect_lib)
 main.add_command(python)
+main.add_command(sdist)
 main.add_command(wheel)
 main.add_command(wheel_all)
 

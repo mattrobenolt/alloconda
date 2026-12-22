@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import tarfile
 import tempfile
 import zipfile
 from pathlib import Path
@@ -14,11 +13,10 @@ from .cli_helpers import (
     normalize_optimize_mode,
     read_project_metadata,
     read_tool_alloconda,
-    resolve_license_file,
     resolve_package_dir,
     resolve_python_version_value,
-    should_include_path,
 )
+from .sdist_builder import build_sdist as build_sdist_archive
 from .wheel_builder import (
     build_wheel as build_wheel_impl,
 )
@@ -148,39 +146,19 @@ def build_sdist(
 ) -> str:
     settings = _normalize_config_settings(config_settings)
     project_dir = _resolve_project_dir(settings.get("project-dir"))
+    if not (project_dir / "pyproject.toml").is_file():
+        raise ValueError(
+            f"pyproject.toml not found in project directory: {project_dir}"
+        )
     tool_config = read_tool_alloconda(project_dir)
     settings = _merge_config(tool_config, settings)
-    metadata = read_project_metadata(project_dir, None)
-    dist_name = normalize_dist_name(metadata.name)
-    archive_name = f"{dist_name}-{metadata.version}.tar.gz"
-    archive_path = Path(sdist_directory) / archive_name
-    root = project_dir
-    include = config_list(settings, "include")
-    exclude = config_list(settings, "exclude")
-    license_files = metadata.license_files or []
-    license_file_set = set(license_files)
-    added_license_files: set[str] = set()
-
-    with tarfile.open(archive_path, "w:gz") as tf:
-        for path in sorted(root.rglob("*")):
-            rel_path = path.relative_to(root)
-            rel = rel_path.as_posix()
-            if rel in license_file_set:
-                _add_sdist_license(tf, root, rel, dist_name, metadata.version)
-                added_license_files.add(rel)
-                continue
-            if _is_sdist_ignored(rel_path):
-                continue
-            if path.is_symlink() or not path.is_file():
-                continue
-            if not should_include_path(rel, include, exclude):
-                continue
-            tf.add(path, arcname=f"{dist_name}-{metadata.version}/{rel}")
-        for rel in license_files:
-            if rel in added_license_files:
-                continue
-            _add_sdist_license(tf, root, rel, dist_name, metadata.version)
-
+    archive_path = build_sdist_archive(
+        out_dir=Path(sdist_directory),
+        project_dir=project_dir,
+        package_dir=_path_setting(settings, "package-dir"),
+        include=config_list(settings, "include"),
+        exclude=config_list(settings, "exclude"),
+    )
     return archive_path.name
 
 
@@ -319,32 +297,3 @@ def _resolve_optimize(settings: dict[str, Any], release: bool) -> str | None:
     if value is None:
         return None
     return normalize_optimize_mode(value)
-
-
-def _add_sdist_license(
-    tf: tarfile.TarFile,
-    root: Path,
-    rel_path: str,
-    dist_name: str,
-    version: str,
-) -> None:
-    source = resolve_license_file(root, rel_path)
-    tf.add(source, arcname=f"{dist_name}-{version}/{rel_path}")
-
-
-def _is_sdist_ignored(path: Path) -> bool:
-    parts = set(path.parts)
-    ignored = {
-        ".git",
-        ".zig-cache",
-        "zig-out",
-        ".venv",
-        ".direnv",
-        ".envrc",
-        "dist",
-        "__pycache__",
-        ".pytest_cache",
-        ".ruff_cache",
-        ".mypy_cache",
-    }
-    return bool(parts & ignored)

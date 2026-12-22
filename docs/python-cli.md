@@ -29,6 +29,16 @@ uvx alloconda init --name hello_alloconda
 exists, it adds the `build-system` block automatically.
 Pass `--alloconda-path` to use a local alloconda checkout instead of fetching.
 
+For a released alloconda install, the generated `[build-system] requires` is
+`alloconda` (or `alloconda[zig]` when no system Zig is on `PATH`). When
+`alloconda init` runs from a source/git checkout, detected through PEP 610
+`direct_url.json` or the source tree, the requirement is pinned to the running
+revision, for example
+`alloconda[zig] @ git+https://github.com/mattrobenolt/alloconda@<commit>#subdirectory=python/alloconda`.
+If the checkout has no usable git remote or revision, `alloconda init` warns
+that PyPI may be behind the running source and keeps the plain requirement.
+`--alloconda-path` only controls the Zig dependency recorded in `build.zig.zon`.
+
 ## Build
 
 ```bash
@@ -88,6 +98,26 @@ feature: you can target manylinux, musllinux, and macOS from one host. Windows
 is not supported. Missing headers are fetched automatically; use `--no-fetch` to
 disable.
 
+## Source distributions
+
+```bash
+uvx alloconda sdist
+```
+
+`alloconda sdist` builds a `<dist>-<version>.tar.gz` using the same builder as
+the PEP 517 `build_sdist` backend (`uv build --sdist` also works). Use
+`--project-dir` to point at a project root and `--out-dir` to choose the output
+directory (default `dist/`; `[tool.alloconda] out-dir` sets the default).
+
+The archive contains `<dist>-<version>/PKG-INFO` generated from the same Core
+Metadata as wheel `METADATA`, including PEP 621 and PEP 639 fields, plus
+`pyproject.toml`, `build.zig`, `build.zig.zon`, the `src/` and package source
+trees, README, and license files. Generated/VCS/direnv/venv/`zig-pkg`/cache
+artifacts and symlinks are skipped. `include` and `exclude` under
+`[tool.alloconda]` filter optional files while required project files, source
+trees, and license files are retained; `license-files` matches are always
+included.
+
 ## Inspect
 
 ```bash
@@ -138,6 +168,7 @@ release builds, `--optimize` (or `optimize` in `[tool.alloconda]`) accepts
 `debug`, `safe`, `fast`, or `small`; `optimize` only affects release builds.
 The legacy `Debug`, `ReleaseSafe`, `ReleaseFast`, and `ReleaseSmall` names are
 still accepted as aliases. Any CLI flag can override these defaults.
+`out-dir` sets the default output directory for `wheel` and `sdist`.
 `python-version` may be a list for `wheel-all`; `wheel` and the build backend
 (`uv build`) accept a string or a one-element list and otherwise require
 `--python-version` or `wheel-all`. A multi-version list raises an error pointing

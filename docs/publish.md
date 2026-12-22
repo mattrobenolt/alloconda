@@ -30,11 +30,21 @@ Or use standard PEP 517 tooling from the project root (or
 uv build
 ```
 
-`uv build --sdist` builds an sdist through the PEP 517 backend; alloconda does
-not provide a separate `alloconda sdist` command. `uv build` and `alloconda
-wheel` build one wheel at a time, so `[tool.alloconda] python-version` must be a
-string or a one-element list. A list with multiple versions raises an error
-pointing to `--python-version` or `alloconda wheel-all`.
+To build a source distribution with the alloconda CLI:
+
+```bash
+uvx alloconda sdist
+```
+
+`alloconda sdist` writes `<name>-<version>.tar.gz` to `dist/` by default (use
+`--out-dir` or `[tool.alloconda] out-dir` to change it). The archive contains a
+`PKG-INFO` file generated from the same Core Metadata as wheel `METADATA`,
+including PEP 621 and PEP 639 fields, so it is ready for `twine check --strict`.
+`uv build --sdist` builds the same archive through the PEP 517 backend.
+`uv build` and `alloconda wheel` build one wheel at a time, so
+`[tool.alloconda] python-version` must be a string or a one-element list. A
+list with multiple versions raises an error pointing to `--python-version` or
+`alloconda wheel-all`.
 
 To build a cross-compiled matrix for macOS, manylinux, and musllinux from one
 machine:

@@ -124,8 +124,8 @@ The binding library covers the common shape of a CPython extension:
 
 The toolchain covers the full local build and wheel path:
 
-- `alloconda init`, `build`, `develop`, `wheel`, `wheel-all`, `inspect`,
-  `inspect-lib`, `python fetch`, and `cache`.
+- `alloconda init`, `build`, `develop`, `wheel`, `wheel-all`, `sdist`,
+  `inspect`, `inspect-lib`, `python fetch`, and `cache`.
 - A PEP 517 build backend for standard `uv build` and `pip` flows.
 - Python header fetching and caching from python-build-standalone.
 - Wheel targets for macOS, manylinux, and musllinux, across Python 3.11–3.15
@@ -181,7 +181,7 @@ the latest PyO3 or maturin releases.
 | Concern | PyO3 + maturin | alloconda today |
 | --- | --- | --- |
 | Binding mechanism | Rust attribute macros and traits | Zig comptime declarations and wrapper types |
-| Build and packaging | maturin CLI, PEP 517 backend, wheel/sdist/publish workflows | alloconda CLI, PEP 517 backend; init/build/develop/wheel/wheel-all/inspect; publishing via `twine` or CI |
+| Build and packaging | maturin CLI, PEP 517 backend, wheel/sdist/publish workflows | alloconda CLI, PEP 517 backend; init/build/develop/wheel/wheel-all/sdist/inspect; publishing via `twine` or CI |
 | Cross-compilation | Supported through maturin workflows and external toolchains, including Zig via `--zig` | Built into the build path with Zig targets, translated Python headers, and fetched python-build-standalone headers |
 | Automatic type conversions | Broad built-in conversions plus ecosystem crates | Primitives, strings, optionals, and explicit wrapper types; richer conversions in [#7](https://github.com/mattrobenolt/alloconda/issues/7) |
 | Async/await | Available through PyO3 async integrations | Protocol slots only; no async runtime or `am_send` ([#26](https://github.com/mattrobenolt/alloconda/issues/26)) |

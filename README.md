@@ -37,7 +37,10 @@ published PyPI release predates the Zig 0.17/Python 3.15 tree and its automatic
 `ziglang` resolution. On `main`, Zig 0.17 is used from `PATH` when present;
 otherwise the CLI falls back to the `ziglang` PyPI package (or
 `uvx --from ziglang python-zig`), and `alloconda init` adds `alloconda[zig]` to
-`build-system.requires` when no system Zig is found.
+`build-system.requires` when no system Zig is found. When `alloconda init` is
+run from a source or git checkout, it pins `build-system.requires` to the
+running revision so build isolation matches the CLI; if the revision cannot be
+determined, it warns that PyPI may be behind.
 
 ```bash
 mkdir hello_alloconda
@@ -62,7 +65,9 @@ uvx alloconda wheel-all --python-version 3.15 --include-musllinux
 This builds a multi-platform wheel matrix in `dist/`, fetching
 python-build-standalone headers on demand. Use `--dry-run` to inspect the
 matrix, `--target` to override targets, or `uvx alloconda wheel` for a single
-wheel. See
+wheel. Build a source distribution with `uvx alloconda sdist` (or `uv build
+--sdist`), which writes a `PKG-INFO`-equipped `.tar.gz` to `dist/` by default.
+See
 [Cross-compiling wheels](https://alloconda.withmatt.com/cross-compile.html).
 
 ## Examples

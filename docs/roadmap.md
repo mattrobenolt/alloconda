@@ -30,7 +30,8 @@ complete:
   Asyncio integration stays explicit via normal Python calls; `am_send` / async
   generators remain open.
 - The CLI covers scaffolding, builds, editable installs, single wheels,
-  cross-compiled wheel matrices, inspection, and Python header caching.
+  cross-compiled wheel matrices, source distributions, inspection, and Python
+  header caching.
 - `ziglang` PyPI resolution and a `uvx` fallback make it possible to build
   without a system Zig install.
 - Windows support has been removed; the toolkit targets macOS and Linux only.
