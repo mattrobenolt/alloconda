@@ -8,8 +8,31 @@ from alloconda.cli_helpers import (
     resolve_arch,
     resolve_pbs_target,
     resolve_platform_tag,
+    resolve_python_version_value,
     resolve_zig_target,
 )
+
+
+class TestResolvePythonVersionValue:
+    """Tests for resolve_python_version_value."""
+
+    def test_none(self) -> None:
+        assert resolve_python_version_value(None) is None
+
+    def test_string(self) -> None:
+        assert resolve_python_version_value("3.13") == "3.13"
+
+    def test_single_element_list(self) -> None:
+        assert resolve_python_version_value(["3.13"]) == "3.13"
+
+    @pytest.mark.parametrize("value", [["3.11", "3.12"], [], [3.13], 3.13])
+    def test_rejects_invalid_value(self, value: object) -> None:
+        with pytest.raises(ValueError) as exc_info:
+            resolve_python_version_value(value)
+        message = str(exc_info.value)
+        assert "python-version" in message
+        assert "--python-version" in message
+        assert "wheel-all" in message
 
 
 class TestResolveArch:

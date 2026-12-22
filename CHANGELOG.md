@@ -109,6 +109,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Fixed PEP 517 `build_wheel` (for example `uv build`) crashing when
+  `[tool.alloconda] python-version` is a list. It now uses the same
+  normalization as the CLI: a string or one-element list is accepted, while a
+  multi-element or invalid list raises a clear error pointing to
+  `--python-version` or `alloconda wheel-all`.
+- Fixed `zig build --cache-poison=disallowed` panicking while resolving Python
+  headers from `ALLOCONDA_PYTHON_INCLUDE` or `python3-config --includes`; the
+  configure cache is still poisoned for normal builds but not when poisoning is
+  disallowed.
+- Fixed `build_sdist` (and `uv build` sdists) including `.direnv` directories
+  and `.envrc` files, which could package absolute symlinks from direnv
+  environments; sdist creation also skips symlinks instead of following them
+  outside the project tree.
 - Removed the debug-build panic when `deinit()` is called on a borrowed
   `py.Object`; borrowed wrappers now release nothing.
 - Fixed `alloconda wheel` crashing when `[tool.alloconda] python-version` is a

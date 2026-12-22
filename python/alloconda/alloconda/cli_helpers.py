@@ -214,6 +214,31 @@ def run_zig_build(
     subprocess.run(cmd, check=True, cwd=workdir, env=env)
 
 
+def resolve_python_version_value(value: Any) -> str | None:
+    """Normalize a ``python-version`` setting to a single version string.
+
+    ``[tool.alloconda] python-version`` is a list for ``wheel-all``; a single
+    wheel accepts a string or a one-element list.
+    """
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list) and len(value) == 1 and isinstance(value[0], str):
+        return value[0]
+    if isinstance(value, list):
+        raise ValueError(  # noqa: TRY004 - backend callers expect ValueError
+            "[tool.alloconda] python-version is a list. Pass --python-version "
+            "to `alloconda wheel` to build a single wheel, or use "
+            "`alloconda wheel-all` to build multiple versions."
+        )
+    raise ValueError(
+        "[tool.alloconda] python-version must be a string. Pass "
+        "--python-version to `alloconda wheel` to build a single wheel, or use "
+        "`alloconda wheel-all` to build multiple versions."
+    )
+
+
 def resolve_release_mode(
     *,
     release_flag: bool,

@@ -14,6 +14,7 @@ from .cli_helpers import (
     read_project_metadata,
     read_tool_alloconda,
     resolve_package_dir,
+    resolve_python_version_value,
     should_include_path,
 )
 from .wheel_builder import (
@@ -45,7 +46,7 @@ def build_wheel(
         lib_path=_path_setting(settings, "lib"),
         module_name=settings.get("module-name"),
         package_dir=_path_setting(settings, "package-dir"),
-        python_version=settings.get("python-version"),
+        python_version=resolve_python_version_value(settings.get("python-version")),
         pbs_target=settings.get("pbs-target"),
         python_cache=_path_setting(settings, "python-cache"),
         ext_suffix=settings.get("ext-suffix"),
@@ -157,11 +158,12 @@ def build_sdist(
 
     with tarfile.open(archive_path, "w:gz") as tf:
         for path in sorted(root.rglob("*")):
-            if not path.is_file():
+            rel_path = path.relative_to(root)
+            if _is_sdist_ignored(rel_path):
                 continue
-            rel = path.relative_to(root).as_posix()
-            if _is_sdist_ignored(path):
+            if path.is_symlink() or not path.is_file():
                 continue
+            rel = rel_path.as_posix()
             if not should_include_path(rel, include, exclude):
                 continue
             tf.add(path, arcname=f"{dist_name}-{metadata.version}/{rel}")
@@ -317,6 +319,8 @@ def _is_sdist_ignored(path: Path) -> bool:
         ".zig-cache",
         "zig-out",
         ".venv",
+        ".direnv",
+        ".envrc",
         "dist",
         "__pycache__",
         ".pytest_cache",

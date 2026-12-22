@@ -149,6 +149,15 @@ pub fn addPythonLibrary(b: *std.Build, options: LibraryOptions) *std.Build.Step.
     return lib;
 }
 
+/// The configure-time Python include lookup depends on the host environment.
+/// Poison the configure cache unless `--cache-poison=disallowed` explicitly
+/// opts out (poisoning would otherwise panic under that flag).
+fn poisonPythonIncludeCache(b: *std.Build) void {
+    if (b.graph.cache_poison != .disallowed) {
+        b.graph.poisonCache();
+    }
+}
+
 pub fn pythonOptions(b: *std.Build, options: struct {
     include_path: ?[]const u8 = null,
 }) Options {
@@ -173,7 +182,7 @@ pub fn pythonOptions(b: *std.Build, options: struct {
     if (b.graph.environ_map.get("ALLOCONDA_PYTHON_INCLUDE")) |path| {
         if (path.len != 0) {
             // The resolve depends on the configure-time environment.
-            b.graph.poisonCache();
+            poisonPythonIncludeCache(b);
             return .{
                 .include_path = .{ .cwd_relative = path },
             };
@@ -194,7 +203,7 @@ pub fn pythonOptions(b: *std.Build, options: struct {
         const end = std.mem.findScalar(u8, rest, ' ') orelse rest.len;
         const path = rest[0..end];
         // The resolve depends on the configure-time host environment.
-        b.graph.poisonCache();
+        poisonPythonIncludeCache(b);
         return .{
             .include_path = .{ .cwd_relative = path },
         };

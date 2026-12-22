@@ -13,6 +13,7 @@ from .cli_helpers import (
     find_project_dir,
     read_tool_alloconda,
     resolve_optimize_mode,
+    resolve_python_version_value,
     resolve_release_mode,
 )
 from .wheel_builder import build_wheel
@@ -29,24 +30,10 @@ def resolve_python_version(
     """
     if cli_value:
         return cli_value
-    value = config_value(config, "python-version")
-    if value is None:
-        return None
-    if isinstance(value, str):
-        return value
-    if isinstance(value, list) and len(value) == 1 and isinstance(value[0], str):
-        return value[0]
-    if isinstance(value, list):
-        raise click.ClickException(
-            "[tool.alloconda] python-version is a list. Pass --python-version "
-            "to `alloconda wheel` to build a single wheel, or use "
-            "`alloconda wheel-all` to build multiple versions."
-        )
-    raise click.ClickException(
-        "[tool.alloconda] python-version must be a string. Pass "
-        "--python-version to `alloconda wheel` to build a single wheel, or use "
-        "`alloconda wheel-all` to build multiple versions."
-    )
+    try:
+        return resolve_python_version_value(config_value(config, "python-version"))
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 @click.command()
