@@ -33,6 +33,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   now accept regular `[]const u8` slices safely, including non-NUL-terminated
   dynamic slices. New `py.raiseFmt` and `ExceptionDef.raiseFmt` helpers format
   runtime messages without fixed truncation.
+- PEP 621 project metadata in the build backend: `authors` and `maintainers`
+  emit `Author`/`Author-email` and `Maintainer`/`Maintainer-email` fields,
+  `keywords` emits a comma-separated `Keywords` field, `[project.urls]` emits
+  `Project-URL` entries in declaration order, and `readme` files or inline text
+  become the `METADATA` body with an explicit or inferred
+  `Description-Content-Type`.
 - PEP 639 license metadata in the build backend: a string `[project] license`
   value emits `License-Expression` with `Metadata-Version: 2.4`, and
   `[project] license-files` glob patterns emit `License-File` fields. Matched
@@ -122,6 +128,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `ziglint`.
 - Updated the example projects (`allotest`, `zigzon`, `fastproto`), `wheeltest`,
   and their tests for the Zig 0.17/Python 3.15 toolchain and renamed APIs.
+- Documented the Python version split between the 3.14+ CLI/build backend and
+  the 3.11–3.15 extension targets, including a build-with-3.15 and
+  test-from-wheels GitHub Actions example, `python-version` list handling for
+  single-wheel builds, `uv build --sdist` as the sdist path, and `package-dir` /
+  `__init__.py` behavior.
 - Refreshed documentation for ownership, error handling, type conversions, and
   class/module examples, and aligned README and CLI documentation with the
   current project layout.
@@ -146,6 +157,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `run_zig_build` now reports a failed `zig build` with a concise `zig build
+  failed (exit code N)` CLI error instead of letting a `CalledProcessError`
+  traceback escape; compiler output still streams to stderr.
+- Direct `zig build` Python header detection now queries `python3` for
+  `sysconfig.get_path('include')`, validates that the directory exists, and
+  falls back to `python3-config --includes` before panicking with an install
+  hint. This avoids nonexistent header paths from `python3-config` in Nix
+  shells.
 - Fixed PEP 517 `build_wheel` (for example `uv build`) crashing when
   `[tool.alloconda] python-version` is a list. It now uses the same
   normalization as the CLI: a string or one-element list is accepted, while a

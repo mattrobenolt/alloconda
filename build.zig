@@ -158,6 +158,46 @@ fn poisonPythonIncludeCache(b: *std.Build) void {
     }
 }
 
+fn queryPythonInclude(b: *std.Build, argv: []const []const u8) ?[]const u8 {
+    const result = std.process.run(b.allocator, b.graph.io, .{
+        .argv = argv,
+    }) catch return null;
+    if (!result.term.success()) return null;
+    const output = std.mem.trim(u8, result.stdout, " \t\r\n");
+    if (output.len == 0) return null;
+    return output;
+}
+
+fn pythonIncludeDirExists(b: *std.Build, path: []const u8) bool {
+    const io = b.graph.io;
+    const dir = if (std.Io.Dir.path.isAbsolute(path))
+        std.Io.Dir.openDirAbsolute(io, path, .{}) catch return false
+    else
+        std.Io.Dir.cwd().openDir(io, path, .{}) catch return false;
+    dir.close(io);
+    return true;
+}
+
+fn resolvePythonInclude(b: *std.Build) ?[]const u8 {
+    // Prefer sysconfig from the active interpreter: Nix shells can expose a
+    // python3-config whose -I path points at a store path that is not present.
+    if (queryPythonInclude(b, &.{
+        "python3",
+        "-c",
+        "import sysconfig; print(sysconfig.get_path('include'))",
+    })) |path| {
+        if (pythonIncludeDirExists(b, path)) return path;
+    }
+
+    const includes = queryPythonInclude(b, &.{ "python3-config", "--includes" }) orelse return null;
+    if (!std.mem.startsWith(u8, includes, "-I")) return null;
+    const rest = includes[2..];
+    const end = std.mem.findScalar(u8, rest, ' ') orelse rest.len;
+    const path = rest[0..end];
+    if (path.len == 0 or !pythonIncludeDirExists(b, path)) return null;
+    return path;
+}
+
 pub fn pythonOptions(b: *std.Build, options: struct {
     include_path: ?[]const u8 = null,
 }) Options {
@@ -189,19 +229,7 @@ pub fn pythonOptions(b: *std.Build, options: struct {
         }
     }
 
-    const result = std.process.run(b.allocator, b.graph.io, .{
-        .argv = &.{ "python3-config", "--includes" },
-    }) catch @panic("Failed to run python3-config. Install Python dev headers or use -Dpython-include=<path>");
-
-    if (!result.term.success()) {
-        @panic("python3-config failed. Use -Dpython-include=<path>");
-    }
-
-    const output = std.mem.trimEnd(u8, result.stdout, " \n");
-    if (std.mem.startsWith(u8, output, "-I")) {
-        const rest = output[2..];
-        const end = std.mem.findScalar(u8, rest, ' ') orelse rest.len;
-        const path = rest[0..end];
+    if (resolvePythonInclude(b)) |path| {
         // The resolve depends on the configure-time host environment.
         poisonPythonIncludeCache(b);
         return .{
@@ -209,5 +237,5 @@ pub fn pythonOptions(b: *std.Build, options: struct {
         };
     }
 
-    @panic("Could not parse python3-config output");
+    @panic("Could not find Python include headers. Install Python development headers or pass -Dpython-include=<path>");
 }

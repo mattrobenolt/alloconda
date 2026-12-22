@@ -52,7 +52,11 @@ The default module name is `_<project_name>` (so `_hello_alloconda` here).
 
 `alloconda init` creates `python/<project_name>/__init__.py` so the CLI can
 locate the package directory. If you prefer a different layout, move the
-package and set `tool.alloconda.package-dir` in `pyproject.toml`.
+package and set `tool.alloconda.package-dir` in `pyproject.toml`; the value is
+the package directory itself, so a package kept at the project root uses
+`package-dir = "<project_name>"` rather than `python/<project_name>`. See
+[Packaging](build-backend.md#package-directory-and-__init__py) for how
+`__init__.py` is handled when it already exists.
 
 ## 4) Build and import
 
@@ -99,3 +103,10 @@ uvx alloconda wheel-all --python-version 3.15 --include-musllinux
 
 Windows is not supported; the matrix covers macOS and Linux targets. For
 detailed targeting and configuration, see the cross-compilation chapter.
+
+Build wheels with Python 3.15 and Zig, then install and test each built wheel
+under its target Python 3.11–3.15. Running `uv sync` or building under Python
+3.11–3.13 can fail during build isolation because the `alloconda` build backend
+requires Python 3.14+. See
+[Packaging](build-backend.md#python-versions-for-building-and-testing) for a
+GitHub Actions test matrix example.

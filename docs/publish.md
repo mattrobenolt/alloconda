@@ -30,16 +30,29 @@ Or use standard PEP 517 tooling from the project root (or
 uv build
 ```
 
+`uv build --sdist` builds an sdist through the PEP 517 backend; alloconda does
+not provide a separate `alloconda sdist` command. `uv build` and `alloconda
+wheel` build one wheel at a time, so `[tool.alloconda] python-version` must be a
+string or a one-element list. A list with multiple versions raises an error
+pointing to `--python-version` or `alloconda wheel-all`.
+
 To build a cross-compiled matrix for macOS, manylinux, and musllinux from one
 machine:
 
 ```bash
-uvx alloconda wheel-all --python-version 3.15 --include-musllinux
+uvx --python 3.15 alloconda wheel-all --python-version 3.15 --include-musllinux
 ```
 
 Wheels are written to `dist/` by default. You can set default Python versions
 and targets under `[tool.alloconda]` in `pyproject.toml`; see
 [Cross-compiling wheels](cross-compile.md) and [Packaging](build-backend.md).
+
+The `alloconda` CLI and build backend require Python 3.14+ (3.15 is
+recommended), while extension wheels target Python 3.11–3.15. Build wheels with
+Python 3.15 and Zig, then install and test each built wheel under its target
+Python rather than building under Python 3.11–3.13. See [Python versions for
+building and testing](build-backend.md#python-versions-for-building-and-testing)
+for a GitHub Actions test matrix example.
 
 Verify distribution metadata and README rendering before uploading:
 
@@ -154,7 +167,7 @@ jobs:
         with:
           version: 0.17.1
       - name: Build wheels
-        run: uvx alloconda wheel-all --python-version 3.15 --include-musllinux
+        run: uvx --python 3.15 alloconda wheel-all --python-version 3.15 --include-musllinux
       - name: Check distributions
         run: uvx twine check --strict dist/*
       - uses: actions/upload-artifact@v7.0.2

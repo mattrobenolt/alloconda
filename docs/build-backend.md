@@ -21,8 +21,19 @@ You can either use the alloconda CLI via `uvx`:
 uvx alloconda wheel
 ```
 
-Or use standard PEP 517 tooling, such as `uv build --package your-project`. The
-build backend reads `pyproject.toml` metadata and `tool.alloconda` settings.
+Or use standard PEP 517 tooling, such as `uv build --package your-project` in a
+workspace (or `uv build` from the project root). The build backend reads
+`pyproject.toml` metadata and `tool.alloconda` settings. `uv build --wheel`
+builds only a wheel, and `uv build --sdist` builds an sdist; see
+[Publishing wheels](publish.md#build-and-verify-wheels) for sdist details.
+
+`[tool.alloconda] python-version` accepts a list because `alloconda wheel-all`
+builds a matrix. `alloconda wheel` and `uv build` build a single wheel, so they
+accept a single version string or a one-element list (for example
+`python-version = "3.15"` or `python-version = ["3.15"]`). A list with multiple
+versions raises an error pointing to `--python-version` or
+`alloconda wheel-all`; pass `--python-version` to build one target version at a
+time.
 
 For cross-compilation and multi-target builds, prefer the CLI (`wheel` /
 `wheel-all`) so you can control the target matrix directly.
@@ -31,6 +42,111 @@ Release builds are the default. Use `--config-settings debug=true` for debug
 builds, or set `optimize` in `tool.alloconda` (for example `fast`, `safe`,
 `small`, or `debug`; legacy `Debug`/`Release*` names are also accepted) to
 override release optimization.
+
+## Python versions for building and testing
+
+The Python version used to run the build tooling is separate from the Python
+versions your wheels support:
+
+- The `alloconda` CLI and build backend require Python 3.14 or newer.
+- Extensions and wheels target Python 3.11 through 3.15.
+
+Because the build backend requires Python 3.14+, running `uv sync`, `uv run`, or
+`pip install` under Python 3.11–3.13 can fail while resolving or building
+`alloconda` during build isolation. Use Python 3.14+ (3.15 is recommended) for
+the project environment and for building wheels.
+
+Wheel targets are selected independently of the interpreter running the build.
+Build wheels once with Python 3.15 and Zig, targeting each supported version:
+
+```bash
+uvx alloconda wheel --python-version 3.11
+uvx alloconda wheel --python-version 3.12
+# ... up to 3.15, or use `alloconda wheel-all` for a full matrix
+```
+
+Then install the wheel built for each target version into a Python 3.11–3.15
+environment and run the tests there instead of rebuilding the extension under
+the older interpreter.
+
+A minimal GitHub Actions workflow that builds a wheel for each target and tests
+it under the matching Python version:
+
+```yaml
+name: Test
+
+on:
+  push:
+    branches: ['main']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.12', '3.13', '3.14', '3.15']
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: baskingspot/gh-actions/actions/setup-zig@v0.15.1
+        with:
+          version: 0.17.1
+      - name: Build wheel for target Python
+        run: |
+          uv python install 3.15
+          uv python install ${{ matrix.python-version }}
+          uvx --python 3.15 alloconda wheel --python-version ${{ matrix.python-version }}
+      - name: Install and test wheel
+        run: |
+          uv venv --python ${{ matrix.python-version }} .venv
+          uv pip install --python .venv/bin/python --no-deps dist/*.whl
+          uv pip install --python .venv/bin/python pytest
+          .venv/bin/python -m pytest
+```
+
+Notes:
+
+- `uvx --python 3.15` runs the alloconda CLI with Python 3.15 even though the
+  test environment uses the matrix target version.
+- Each matrix job builds one wheel for its target version; a release workflow
+  can build the full matrix once and share `dist/` as an artifact instead.
+- The example installs the wheel with `--no-deps`. Adjust the install step for
+  your project's runtime and test dependencies.
+
+## Package directory and `__init__.py`
+
+`tool.alloconda.package-dir` (or `--package-dir`) names the Python package
+directory itself, not the directory that contains it. It can point at a
+top-level package directory such as `package-dir = "sourcemap"` instead of
+`package-dir = "python/sourcemap"`; the directory name becomes the installed
+package name. When `package-dir` is unset, the CLI and backend search the
+project root, `src/`, `python/`, and `python/src/` for a directory matching the
+project name or containing `__init__.py`.
+
+The backend and CLI manage `__init__.py` the same way:
+
+- If `__init__.py` is missing or empty, alloconda writes a generated
+  `__init__.py` that re-exports the extension module.
+- If `__init__.py` contains user code, alloconda leaves it unchanged by default.
+  Set `force-init = true` (or pass `--force-init`) to overwrite it.
+- An `__init__.py` previously generated by alloconda is rewritten so its
+  imports match the current module name.
+- Set `no-init = true` (or pass `--no-init`) to skip `__init__.py` handling
+  entirely. If both `no-init` and `force-init` are enabled, `no-init` wins.
+
+For `alloconda build`, `alloconda develop`, and PEP 517 editable builds, these
+changes happen in the source package directory. For `alloconda wheel` and the
+PEP 517 wheel backend, `__init__.py` is generated or skipped in a temporary
+staging copy, so the source tree is not modified. `no-init` and `force-init` can
+be set in `[tool.alloconda]` or passed as PEP 517 config settings (for example
+`uv build -C no-init=true`).
 
 ## Project metadata
 

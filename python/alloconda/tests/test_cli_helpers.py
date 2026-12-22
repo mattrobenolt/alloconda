@@ -1,7 +1,10 @@
 """Tests for cli_helpers module."""
 
+import subprocess
+
 import click
 import pytest
+from click.testing import CliRunner
 
 from alloconda.cli_helpers import (
     CLICK_OPTIMIZE_CHOICES,
@@ -197,6 +200,45 @@ class TestRunZigBuild:
         with pytest.raises(click.ClickException) as exc_info:
             self._capture_command(monkeypatch, release=True, optimize="bogus")
         assert "Use one of: debug, safe, fast, small" in str(exc_info.value)
+
+    def test_zig_build_failure_raises_click_exception(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fake_run(cmd: list[str], **_kwargs: object) -> None:
+            raise subprocess.CalledProcessError(returncode=2, cmd=cmd)
+
+        monkeypatch.setattr(
+            "alloconda.cli_helpers.resolve_zig_command",
+            lambda use_pypi_zig=False: ["zig"],
+        )
+        monkeypatch.setattr("alloconda.cli_helpers.subprocess.run", fake_run)
+
+        with pytest.raises(click.ClickException) as exc_info:
+            run_zig_build(release=True, zig_target=None, python_include="/tmp/inc")
+
+        assert str(exc_info.value) == "zig build failed (exit code 2)"
+
+    def test_zig_build_failure_exits_cleanly(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fake_run(cmd: list[str], **_kwargs: object) -> None:
+            raise subprocess.CalledProcessError(returncode=1, cmd=cmd)
+
+        monkeypatch.setattr(
+            "alloconda.cli_helpers.resolve_zig_command",
+            lambda use_pypi_zig=False: ["zig"],
+        )
+        monkeypatch.setattr("alloconda.cli_helpers.subprocess.run", fake_run)
+
+        @click.command()
+        def build_cmd() -> None:
+            run_zig_build(release=True, zig_target=None, python_include="/tmp/inc")
+
+        result = CliRunner().invoke(build_cmd, [])
+
+        assert result.exit_code == 1
+        assert "Error: zig build failed (exit code 1)" in result.output
+        assert "Traceback" not in result.output
 
 
 class TestResolvePythonVersionValue:

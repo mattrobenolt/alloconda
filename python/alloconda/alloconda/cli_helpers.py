@@ -249,7 +249,12 @@ def run_zig_build(
     if env and "ALLOCONDA_PYTHON_INCLUDE" in env:
         out.verbose_detail("ALLOCONDA_PYTHON_INCLUDE", env["ALLOCONDA_PYTHON_INCLUDE"])
 
-    subprocess.run(cmd, check=True, cwd=workdir, env=env)
+    try:
+        subprocess.run(cmd, check=True, cwd=workdir, env=env)
+    except subprocess.CalledProcessError as exc:
+        raise click.ClickException(
+            f"zig build failed (exit code {exc.returncode})"
+        ) from exc
 
 
 def resolve_python_version_value(value: Any) -> str | None:

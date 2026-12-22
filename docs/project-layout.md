@@ -24,7 +24,10 @@ Notes:
 - `pyproject.toml` provides Python metadata and build backend configuration.
 
 If you keep Python sources outside `python/`, pass `--package-dir` to the CLI or
-set `tool.alloconda.package-dir` in `pyproject.toml`.
+set `tool.alloconda.package-dir` in `pyproject.toml`. `package-dir` names the
+package directory itself, so a package kept at the project root sets it to
+`"hello_alloconda"` instead of `"python/hello_alloconda"`. The directory name
+becomes the installed package name.
 
 If you prefer a different Zig source layout, update `build.zig` to point at
 your new `root.zig` path.
