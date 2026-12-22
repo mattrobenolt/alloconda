@@ -53,6 +53,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Switched the development environment to the `baskingspot/nix` flake-parts
   modules; the Zig toolchain is selected from `build.zig.zon` and the dev shell
   uses Python 3.15.
+- Replaced Zig's built-in API reference with
+  [baskingspot docgen](https://github.com/baskingspot/docgen); `just docs` runs
+  `docgen` and then mdBook, and the `zig build docs` step was removed.
 - CI runs through `nix develop --command just ci`, and workspace Justfiles run
   tools through `uv run --all-packages --all-groups --all-extras`; linting uses
   `ziglint`.

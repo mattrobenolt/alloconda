@@ -24,8 +24,8 @@ If you prefer to avoid direnv:
 nix develop
 ```
 
-The dev shell provides Zig 0.17, Python 3.15, uv, mdBook, wrangler, and other
-tools used in this repo.
+The dev shell provides Zig 0.17, Python 3.15, uv, mdBook, docgen, wrangler, and
+other tools used in this repo.
 
 ## Workspace setup
 
@@ -79,9 +79,10 @@ Docs are built with mdBook. The output directory is configured as `book/`.
 Page navigation lives in `docs/SUMMARY.md`; add new chapters there so mdBook
 includes them.
 
-Zig API docs are generated via the build system and copied into `docs/zig-docs`.
-`just docs` runs both Zig docgen and mdBook. If Python headers are not detected
-automatically, set `ALLOCONDA_PYTHON_INCLUDE`.
+Zig API docs are generated with
+[baskingspot docgen](https://github.com/baskingspot/docgen) into `docs/zig-docs`.
+`just docs` runs docgen and then mdBook, which copies the reference into the
+built book at `book/zig-docs/`.
 
 ```bash
 just docs

@@ -13,10 +13,12 @@
   outputs =
     inputs@{ flake-parts, ... }:
     flake-parts.lib.mkFlake { inherit inputs; } {
-      # imports and inputsFrom below mirror each other. The Zig toolchain is
-      # read from build.zig.zon: minimum_zig_version selects the release line.
+      # The Zig toolchain is read from build.zig.zon: minimum_zig_version
+      # selects the release line. The docs module only contributes docgen to
+      # the default shell, since it pins a different wrangler.
       imports = with inputs.baskingspot.flakeModules; [
         base
+        docs
         (zig.fromBuildZon ./build.zig.zon)
       ];
 
@@ -35,14 +37,17 @@
               config.devShells.zig
             ];
 
-            packages = with pkgs; [
+            packages = [
+              config.packages.docgen
+            ]
+            ++ (with pkgs; [
               bun
               mdbook
               pkg-config
               python315
               uv
               wrangler
-            ];
+            ]);
 
             env = {
               UV_PYTHON = "${pkgs.python315}/bin/python3";

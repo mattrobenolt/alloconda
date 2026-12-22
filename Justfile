@@ -60,10 +60,9 @@ test-all:
     cd python/fastproto && just build test
 
 docs:
-    zig build docs -p docs {{ python_include }}
+    rm -rf docs/zig-docs
+    docgen --root src/root.zig --out docs/zig-docs --title alloconda --repo-url https://github.com/mattrobenolt/alloconda --rev main
     mdbook build
-
-python_include := if env("ALLOCONDA_PYTHON_INCLUDE", "") != "" { "-Dpython-include=" + env("ALLOCONDA_PYTHON_INCLUDE") } else { "" }
 
 docs-serve: docs
     mdbook serve
