@@ -967,11 +967,7 @@ fn buildSlotArray(
         i += 1;
     }
     if (slot_config.del) |del_fn| {
-        if (comptime @hasDecl(c, "Py_tp_finalize")) {
-            slots[i] = .{ .slot = c.Py_tp_finalize, .pfunc = del_fn };
-        } else {
-            slots[i] = .{ .slot = c.Py_tp_del, .pfunc = del_fn };
-        }
+        slots[i] = .{ .slot = c.Py_tp_finalize, .pfunc = del_fn };
         i += 1;
     }
     if (slot_config.repr) |repr_fn| {
@@ -1302,10 +1298,8 @@ fn allocondaTypeDealloc(self: ?*c.PyObject) callconv(.c) void {
     const obj = self orelse return;
 
     // Run finalizers before touching instance state.
-    if (@hasDecl(c, "PyObject_CallFinalizerFromDealloc")) {
-        if (c.PyObject_CallFinalizerFromDealloc(obj) < 0) {
-            return;
-        }
+    if (c.PyObject_CallFinalizerFromDealloc(obj) < 0) {
+        return;
     }
 
     // IMPORTANT: For heap types, we must save the type reference before freeing,
@@ -1317,14 +1311,12 @@ fn allocondaTypeDealloc(self: ?*c.PyObject) callconv(.c) void {
     // CRITICAL: If this type is GC-tracked, we must untrack BEFORE any cleanup.
     // Failing to do this causes the GC to find dangling pointers during collection,
     // which manifests as segfaults during interpreter shutdown (especially on 3.11).
-    if (@hasDecl(c, "PyObject_GC_UnTrack") and @hasDecl(c, "Py_TPFLAGS_HAVE_GC")) {
-        if ((type_obj.tp_flags & c.Py_TPFLAGS_HAVE_GC) != 0) {
-            PyGc.untrack(obj);
-        }
+    if ((type_obj.tp_flags & c.Py_TPFLAGS_HAVE_GC) != 0) {
+        PyGc.untrack(obj);
     }
 
-    // Clear the dict if present (for Py_tp_dictoffset path on Python <3.12)
-    if (@hasDecl(c, "Py_tp_dictoffset")) {
+    // Clear the inline dict storage used before Python 3.12 managed dicts.
+    if (comptime !managedDictGcEnabled()) {
         const offset: usize = @intCast(default_dict_offset);
         const base: [*]u8 = @ptrCast(obj);
         const slot: *?*c.PyObject = @ptrCast(@alignCast(base + offset));

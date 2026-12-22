@@ -1111,10 +1111,7 @@ pub const Gil = struct {
 
 /// Return true if the object is Python None.
 inline fn checkNone(obj: *c.PyObject) bool {
-    if (@hasDecl(c, "Py_IsNone")) {
-        return c.Py_IsNone(obj) != 0;
-    }
-    return obj == ffi.pyNone();
+    return c.Py_IsNone(obj) != 0;
 }
 
 /// Return true if the object is a Unicode string.

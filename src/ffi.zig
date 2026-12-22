@@ -88,12 +88,7 @@ pub const PyObject = struct {
 
     /// New reference.
     pub inline fn callNoArgs(obj: *c.PyObject) !*c.PyObject {
-        if (@hasDecl(c, "PyObject_CallNoArgs")) {
-            return objectOrError(c.PyObject_CallNoArgs(obj));
-        }
-        const tuple = try PyTuple.new(0);
-        defer PyObject.decRef(tuple);
-        return callObject(obj, tuple);
+        return objectOrError(c.PyObject_CallNoArgs(obj));
     }
 
     /// New reference.
@@ -192,7 +187,6 @@ pub const PyType = struct {
 };
 
 pub fn managedDictGcEnabled() bool {
-    if (!@hasDecl(c, "Py_TPFLAGS_MANAGED_DICT")) return false;
     const has_visit = @hasDecl(c, "PyObject_VisitManagedDict") or @hasDecl(c, "_PyObject_VisitManagedDict");
     const has_clear = @hasDecl(c, "PyObject_ClearManagedDict") or @hasDecl(c, "_PyObject_ClearManagedDict");
     return has_visit and has_clear and @hasDecl(c, "PyObject_GC_Del");
@@ -240,9 +234,7 @@ pub const PyGc = struct {
     pub const del = c.PyObject_GC_Del;
 
     pub inline fn untrack(obj: *c.PyObject) void {
-        if (comptime @hasDecl(c, "PyObject_GC_UnTrack")) {
-            c.PyObject_GC_UnTrack(obj);
-        }
+        c.PyObject_GC_UnTrack(obj);
     }
 };
 
