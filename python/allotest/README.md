@@ -63,9 +63,9 @@ across Python versions and platforms.
   `raise`, `new`, `raiseObject`, and `typeObject`
 
 ### GIL and Signals
-- `Gil.release()` guard with `restore()` / `deinit()`
+- `Gil.release()` guard with safe `restore()` / `deinit()`
 - `Gil.acquire()` for native threads
-- `checkSignals()` propagation
+- Deterministic `checkSignals()` propagation via `PyErr_SetInterrupt()`
 
 ### Classes
 - Basic class definitions

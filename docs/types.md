@@ -181,6 +181,10 @@ fn workThenCheckSignals(ms: i64) py.PyError!void {
 }
 ```
 
+`restore()` consumes the guard's saved thread state, and `deinit()` is a no-op
+afterwards. It is safe to defer `deinit()` and call `restore()` explicitly
+before the scope ends.
+
 **Important:** While the GIL is released, do not touch Python objects, call
 CPython APIs, allocate through Python, or use borrowed Python slices. Keep the
 released section to pure Zig and native work. `py.checkSignals()` must be

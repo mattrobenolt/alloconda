@@ -142,25 +142,37 @@ raises a safe `RuntimeError`.
 ## Releasing the GIL and checking signals
 
 Use `py.Gil.release()` to let other Python threads run during blocking or
-CPU-heavy native work, and `py.checkSignals()` to deliver pending signals:
+CPU-heavy native work, and `py.checkSignals()` to deliver pending signals.
+Release the GIL in chunks and check signals between them so long-running work
+stays responsive:
 
 ```zig
-fn compute(iterations: usize) py.PyError!u64 {
+fn compute(iterations: usize, chunk_size: usize) py.PyError!u64 {
     var total: u64 = 0;
-    for (0..iterations) |_| {
+    var remaining: usize = iterations;
+    while (remaining > 0) {
+        const chunk = @min(chunk_size, remaining);
         var release = py.Gil.release();
-        defer release.deinit();  // reacquire before touching Python
-        total += nativeWorkStep();
-        // Only pure Zig here: do not touch Python objects with the GIL released.
+        defer release.deinit(); // no-op if restore() already reacquired the GIL
+
+        var i: usize = 0;
+        while (i < chunk) : (i += 1) {
+            total += nativeWorkStep();
+            // Only pure Zig here: do not touch Python objects with the GIL released.
+        }
+
+        release.restore();
+        try py.checkSignals(); // deliver SIGINT between chunks
+        remaining -= chunk;
     }
-    try py.checkSignals();
     return total;
 }
 ```
 
-`release.restore()` explicitly reacquires the GIL if you need it back before
-the guard's scope ends. The guard's `deinit()` also reacquires it. Never touch
-Python objects or borrow Python slices while the GIL is released.
+`release.restore()` explicitly reacquires the GIL and consumes the guard's
+saved thread state. A later `deinit()` (including one scheduled with `defer`)
+is a no-op, so calling `restore()` inside a deferred guard's scope is safe.
+Never touch Python objects or borrow Python slices while the GIL is released.
 
 ## Wrapper types
 

@@ -101,6 +101,9 @@ fn waitAndCheck(ms: i64) py.PyError!void {
 }
 ```
 
+`restore()` consumes the guard, so a deferred `deinit()` after it is a safe
+no-op.
+
 ## Ownership and lifetimes
 
 Alloconda mirrors CPython refcount rules, but the wrappers hide most of the

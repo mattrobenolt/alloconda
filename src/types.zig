@@ -1103,17 +1103,22 @@ pub const Gil = struct {
     /// objects, call CPython APIs, or read borrowed Python slices. Reacquire
     /// the GIL with `restore()` or `deinit()` before doing any of those.
     pub const Release = struct {
-        thread_state: *c.PyThreadState,
+        thread_state: ?*c.PyThreadState,
 
-        /// Reacquire the GIL and invalidate this guard.
+        /// Reacquire the GIL and consume the saved thread state.
+        ///
+        /// Calling `deinit()` afterwards does not restore the GIL again, so
+        /// explicit `restore()` is safe alongside a deferred `deinit()`.
         pub fn restore(self: *Release) void {
-            self.deinit();
+            const thread_state = self.thread_state orelse return;
+            self.thread_state = null;
+            c.PyEval_RestoreThread(thread_state);
         }
 
-        /// Reacquire the GIL.
+        /// Reacquire the GIL if it is still released and invalidate the guard.
         pub fn deinit(self: *Release) void {
-            c.PyEval_RestoreThread(self.thread_state);
-            self.* = undefined;
+            defer self.* = undefined;
+            self.restore();
         }
     };
 
@@ -1131,8 +1136,8 @@ pub const Gil = struct {
     /// Release the GIL and return a guard that restores it.
     ///
     /// Use this around blocking or CPU-heavy native work. The released section
-    /// must not touch Python objects; restore the GIL before returning to
-    /// Python or calling `py.checkSignals()`.
+    /// must not touch Python objects; call `restore()` (or let `deinit()` run)
+    /// before returning to Python or calling `py.checkSignals()`.
     pub fn release() Release {
         const thread_state = c.PyEval_SaveThread() orelse {
             @panic("PyEval_SaveThread returned null; the GIL must be held before releasing");

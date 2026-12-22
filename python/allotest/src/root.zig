@@ -143,11 +143,19 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .gil_sleep_ms = py.function(gilSleepMs, .{ .doc = "Sleep with the GIL released" }),
     .gil_probe_mark = py.function(gilProbeMark, .{ .doc = "Mark the GIL release probe as hit" }),
     .gil_release_probe = py.function(gilReleaseProbe, .{ .doc = "Release the GIL, sleep, and check if probe ran" }),
-    .gil_sleep_then_check_signals = py.function(
-        gilSleepThenCheckSignals,
-        .{ .doc = "Sleep with the GIL released then check pending signals" },
+    .gil_restore_then_deinit = py.function(
+        gilRestoreThenDeinit,
+        .{ .doc = "Restore the GIL explicitly then run the deferred guard deinit" },
     ),
     .check_signals = py.function(checkSignals, .{ .doc = "Check for pending Python signals" }),
+    .check_signals_catches_interrupt = py.function(
+        checkSignalsCatchesInterrupt,
+        .{ .doc = "Set a pending interrupt, check signals, clear the error, and report whether it fired" },
+    ),
+    .check_signals_propagates_interrupt = py.function(
+        checkSignalsPropagatesInterrupt,
+        .{ .doc = "Set a pending interrupt and let checkSignals propagate KeyboardInterrupt" },
+    ),
 }).withAttrs(.{
     .VERSION = module_version,
     .DEFAULT_SIZE = default_size,
@@ -739,15 +747,30 @@ fn gilReleaseProbe(milliseconds: i64) !bool {
     return gil_probe_hit.load(.seq_cst);
 }
 
-fn gilSleepThenCheckSignals(milliseconds: i64) !void {
-    if (milliseconds < 0) return py.raise(.ValueError, "duration must be non-negative");
+fn gilRestoreThenDeinit() void {
     var release = py.Gil.release();
-    sleepMs(milliseconds);
+    defer release.deinit();
     release.restore();
-    try py.checkSignals();
 }
 
 fn checkSignals() !void {
+    try py.checkSignals();
+}
+
+fn checkSignalsCatchesInterrupt() !bool {
+    py.ffi.PyErr.setInterrupt();
+    py.checkSignals() catch |err| switch (err) {
+        error.PythonError => {
+            py.ffi.PyErr.clear();
+            return true;
+        },
+        error.OutOfMemory => return err,
+    };
+    return false;
+}
+
+fn checkSignalsPropagatesInterrupt() !void {
+    py.ffi.PyErr.setInterrupt();
     try py.checkSignals();
 }
 

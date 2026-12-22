@@ -256,6 +256,10 @@ pub const PyErr = struct {
     pub inline fn writeUnraisable(obj: *c.PyObject) void {
         c.PyErr_WriteUnraisable(obj);
     }
+
+    pub inline fn setInterrupt() void {
+        c.PyErr_SetInterrupt();
+    }
 };
 
 /// C API analog: PyImport_* helpers.
