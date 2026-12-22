@@ -9,6 +9,7 @@ const ffi = @import("ffi.zig");
 const build_options = @import("alloconda_build_options");
 const c = ffi.c;
 const cstr = ffi.cstr;
+const limited_api = ffi.limited_api;
 const PyObject = ffi.PyObject;
 const PyErr = ffi.PyErr;
 const PyMem = ffi.PyMem;
@@ -61,6 +62,23 @@ const PyMemberDef = extern struct {
 // PyMemberDef for __dict__ on Python 3.11 (where MANAGED_DICT isn't available).
 // T_OBJECT_EX = 16, READONLY would be 1 but we want read-write so flags = 0.
 const t_object_ex: c_int = 16;
+const t_py_ssizet: c_int = 19;
+const member_readonly: c_int = 1;
+
+// ABI3 builds cannot write tp_dictoffset directly, so PyType_FromSpec reads this
+// synthetic member entry (removed from the public type dict) and applies the
+// classic inline-dict offset. This works on CPython 3.11 through 3.15 without
+// relying on the non-stable managed-dict flag.
+const abi3_dictoffset_def: [2]PyMemberDef = .{
+    .{
+        .name = "__dictoffset__",
+        .type = t_py_ssizet,
+        .offset = default_dict_offset,
+        .flags = member_readonly,
+        .doc = null,
+    },
+    .{ .name = null, .type = 0, .offset = 0, .flags = 0, .doc = null },
+};
 const dict_member_def: [2]PyMemberDef = .{
     .{
         .name = "__dict__",
@@ -360,7 +378,7 @@ const PyClass = struct {
         const layout = layoutFor(self.*);
         var spec: c.PyType_Spec = .{
             .name = @ptrCast(self.name.ptr),
-            .basicsize = @intCast(classBasicSize(self.payload, layout)),
+            .basicsize = @intCast(classBasicSize(self.payload, layout, self.slot_config.del != null)),
             .itemsize = 0,
             .flags = self.classFlags(),
             .slots = @constCast(self.slots),
@@ -380,9 +398,13 @@ const PyClass = struct {
         // creation for dict-enabled classes. The slot API doesn't support
         // setting tp_dictoffset directly, so we modify the type object here.
         if (comptime !managedDictGcEnabled()) {
-            const tp: *c.PyTypeObject = @ptrCast(type_obj);
-            if (!self.no_dict) {
-                tp.tp_dictoffset = default_dict_offset;
+            // PyTypeObject is opaque under Py_LIMITED_API; ABI3 classes store
+            // their dict inline and expose it through a getset descriptor.
+            if (comptime !limited_api) {
+                const tp: *c.PyTypeObject = @ptrCast(type_obj);
+                if (!self.no_dict) {
+                    tp.tp_dictoffset = default_dict_offset;
+                }
             }
             // Set __doc__ via the attribute API for heap types on Python <3.12.
             // For heap types, Python stores __doc__ in the type dict, not tp_doc.
@@ -406,8 +428,11 @@ const PyClass = struct {
 
         if (self.no_dict) {
             // No managed dict and no inline dict storage, so only GC-track the
-            // type when the payload itself participates in GC.
-            if (self.payload) |payload| {
+            // type when the payload itself participates in GC. ABI3 builds
+            // always track GC so dealloc can free through PyObject_GC_Del.
+            if (comptime limited_api) {
+                flags |= @intCast(c.Py_TPFLAGS_HAVE_GC);
+            } else if (self.payload) |payload| {
                 if (payload.has_gc) flags |= @intCast(c.Py_TPFLAGS_HAVE_GC);
             }
         } else if (comptime managedDictGcEnabled()) {
@@ -415,6 +440,9 @@ const PyClass = struct {
             // Python 3.11 has the flag but lacks PyObject_VisitManagedDict/ClearManagedDict,
             // so we must not set it there or we get segfaults during GC.
             flags |= @intCast(c.Py_TPFLAGS_MANAGED_DICT);
+            flags |= @intCast(c.Py_TPFLAGS_HAVE_GC);
+        } else if (comptime limited_api) {
+            // ABI3 classes keep an inline __dict__ pointer and must traverse it.
             flags |= @intCast(c.Py_TPFLAGS_HAVE_GC);
         } else if (self.payload) |payload| {
             // Payloads with traverse/clear are GC-tracked on Python 3.11 too.
@@ -1050,14 +1078,52 @@ fn getSetDefsPointer(comptime methods: anytype, comptime layout: ffi.ClassLayout
 
 // Managed-dict heap types created through PyType_FromSpec do not get an
 // implicit __dict__ descriptor on Python 3.12+, unlike the tp_dictoffset path
-// on Python 3.11. Expose the managed dict as a getset descriptor so pickle,
-// vars(), copy, and direct __dict__ access can see instance attributes.
+// on Python 3.11. Expose the dict as a getset descriptor so pickle, vars(),
+// copy, and direct __dict__ access can see instance attributes.
+// ABI3 builds use their inline dict pointer with custom accessors.
 fn shouldAddDictGetSet(comptime methods: anytype) bool {
-    if (comptime !managedDictGcEnabled()) return false;
+    if (comptime !managedDictGcEnabled() and !limited_api) return false;
     const info = @typeInfo(@TypeOf(methods));
     if (info != .@"struct") return false;
     // Respect an explicit __dict__ member instead of creating a duplicate.
     return !@hasField(@TypeOf(methods), "__dict__");
+}
+
+fn abi3DictGet(obj: [*c]c.PyObject, _: ?*anyopaque) callconv(.c) [*c]c.PyObject {
+    if (obj == null) return null;
+    const obj_ptr: *c.PyObject = @ptrCast(obj);
+    const slot = inlineDictSlot(obj_ptr);
+    const dict = slot.* orelse blk: {
+        const created = PyDict.new() catch return null;
+        slot.* = created;
+        break :blk created;
+    };
+    PyObject.incRef(dict);
+    return dict;
+}
+
+fn abi3DictSet(
+    obj: [*c]c.PyObject,
+    value: [*c]c.PyObject,
+    _: ?*anyopaque,
+) callconv(.c) c_int {
+    if (obj == null) return -1;
+    if (value == null) {
+        errors.setError(.TypeError, "cannot delete __dict__");
+        return -1;
+    }
+    if (c.PyDict_Check(value) == 0) {
+        errors.setError(.TypeError, "__dict__ must be set to a dictionary");
+        return -1;
+    }
+    const obj_ptr: *c.PyObject = @ptrCast(obj);
+    const slot = inlineDictSlot(obj_ptr);
+    const new_dict: *c.PyObject = @ptrCast(value);
+    PyObject.incRef(new_dict);
+    const old = slot.*;
+    slot.* = new_dict;
+    if (old) |old_dict| PyObject.decRef(old_dict);
+    return 0;
 }
 
 // Python 3.13's PyObject_GenericSetDict writes the dict pointer without
@@ -1110,13 +1176,23 @@ fn buildGetSetDefs(
     }
 
     if (comptime layout.has_dict and shouldAddDictGetSet(methods)) {
-        defs[index] = .{
-            .name = @ptrCast(cstr("__dict__").ptr),
-            .get = &c.PyObject_GenericGetDict,
-            .set = &setManagedDictDescriptor,
-            .doc = null,
-            .closure = null,
-        };
+        if (comptime managedDictGcEnabled()) {
+            defs[index] = .{
+                .name = @ptrCast(cstr("__dict__").ptr),
+                .get = &c.PyObject_GenericGetDict,
+                .set = &setManagedDictDescriptor,
+                .doc = null,
+                .closure = null,
+            };
+        } else {
+            defs[index] = .{
+                .name = @ptrCast(cstr("__dict__").ptr),
+                .get = &abi3DictGet,
+                .set = &abi3DictSet,
+                .doc = null,
+                .closure = null,
+            };
+        }
         index += 1;
     }
 
@@ -1142,14 +1218,16 @@ fn classSlotsFor(
     // require it.
     const managed_gc = comptime managedDictGcEnabled();
     const hooks = comptime payloadHooks(Payload);
-    const has_gc = (managed_gc and layout.has_dict) or hooks.gc;
+    const has_gc = (managed_gc and layout.has_dict) or limited_api or hooks.gc;
     const Runtime = PayloadRuntime(Payload, layout);
 
     const new_fn: ?*anyopaque = if (slot_config.new) |custom|
         custom
     else
         @ptrCast(@constCast(&Runtime.new));
-    const dealloc_fn: ?*anyopaque = @ptrCast(@constCast(&Runtime.dealloc));
+    const finalizer: ?*anyopaque = if (comptime limited_api) slot_config.del else null;
+    const Dealloc = DeallocRuntime(Payload, layout, finalizer);
+    const dealloc_fn: ?*anyopaque = @ptrCast(@constCast(&Dealloc.call));
     const traverse_fn: ?*anyopaque = if (!has_gc)
         null
     else
@@ -1165,7 +1243,12 @@ fn classSlotsFor(
 
     // For non-managed-dict types (Python <3.12), we use Py_tp_members with a
     // __dict__ member to enable attribute storage on dict-enabled instances.
-    const members_ptr: ?*anyopaque = @ptrCast(@constCast(&dict_member_def));
+    // ABI3 builds pass a synthetic __dictoffset__ member so PyType_FromSpec
+    // sets the classic inline tp_dictoffset.
+    const members_ptr: ?*anyopaque = if (comptime limited_api)
+        @ptrCast(@constCast(&abi3_dictoffset_def))
+    else
+        @ptrCast(@constCast(&dict_member_def));
 
     const slot_array = buildSlotArray(
         slot_config,
@@ -1200,7 +1283,9 @@ fn slotCount(
     if (slot_config.bf_releasebuffer != null) count += 1;
     if (slot_config.call != null) count += 1;
     if (slot_config.init != null) count += 1;
-    if (slot_config.del != null) count += 1;
+    if (comptime !limited_api) {
+        if (slot_config.del != null) count += 1;
+    }
     if (slot_config.repr != null) count += 1;
     if (slot_config.str != null) count += 1;
     if (slot_config.hash != null) count += 1;
@@ -1310,9 +1395,11 @@ fn buildSlotArray(
         slots[i] = .{ .slot = c.Py_tp_init, .pfunc = init_fn };
         i += 1;
     }
-    if (slot_config.del) |del_fn| {
-        slots[i] = .{ .slot = c.Py_tp_finalize, .pfunc = del_fn };
-        i += 1;
+    if (comptime !limited_api) {
+        if (slot_config.del) |del_fn| {
+            slots[i] = .{ .slot = c.Py_tp_finalize, .pfunc = del_fn };
+            i += 1;
+        }
     }
     if (slot_config.repr) |repr_fn| {
         slots[i] = .{ .slot = c.Py_tp_repr, .pfunc = repr_fn };
@@ -1570,10 +1657,11 @@ fn buildSlotArray(
             i += 1;
         }
     } else if (has_dict) {
-        // Non-managed-dict types (Python <3.12): use Py_tp_members with __dict__
-        // for attribute support. NOTE: We intentionally omit Py_tp_doc for
-        // non-managed-dict types because Python tries to free() the tp_doc
-        // string on heap types, which crashes with static strings.
+        // Non-managed-dict types (Python <3.12 and ABI3): use Py_tp_members
+        // with the __dict__/__dictoffset__ member for attribute support.
+        // NOTE: We intentionally omit Py_tp_doc for these types because
+        // Python tries to free() the tp_doc string on heap types, which
+        // crashes with static strings.
         slots[i] = .{ .slot = c.Py_tp_members, .pfunc = members_ptr };
         i += 1;
     }
@@ -1706,9 +1794,18 @@ fn payloadPtrFor(comptime Payload: type, obj: *c.PyObject, comptime layout: ffi.
     return ffi.payloadPtrForLayout(Payload, obj, layout);
 }
 
-fn classBasicSize(payload_info: ?PayloadInfo, layout: ffi.ClassLayout) usize {
-    if (payload_info) |info| return payloadOffset(info, layout) + info.size;
-    return layout.base_size;
+fn classBasicSize(payload_info: ?PayloadInfo, layout: ffi.ClassLayout, has_finalizer: bool) usize {
+    const base = if (payload_info) |info| payloadOffset(info, layout) + info.size else layout.base_size;
+    // ABI3 reserves one trailing byte for classes with __del__ to remember
+    // whether the manually invoked finalizer already ran.
+    if (comptime limited_api) return base + @intFromBool(has_finalizer);
+    return base;
+}
+
+fn finalizedFlagPtr(comptime Payload: type, comptime layout: ffi.ClassLayout, obj: *c.PyObject) *u8 {
+    const offset = comptime ffi.payloadOffsetFor(@alignOf(Payload), layout) + @sizeOf(Payload);
+    const base: [*]u8 = @ptrCast(obj);
+    return @ptrCast(base + offset);
 }
 
 // ============================================================================
@@ -1728,9 +1825,9 @@ fn typeNewImpl(
     kwargs: ?*c.PyObject,
 ) ?*c.PyObject {
     const obj = PyType.genericNew(type_obj, args, kwargs) catch return null;
-    // For non-managed-dict types (Python <3.12), dict-enabled classes initialize
-    // the dict slot with an empty dict. On 3.12+, MANAGED_DICT handles this
-    // automatically and no-dict classes never allocate dict storage.
+    // For non-managed-dict types (Python <3.12 and ABI3), dict-enabled classes
+    // initialize the dict slot with an empty dict. On 3.12+, MANAGED_DICT
+    // handles this automatically and no-dict classes never allocate dict storage.
     // We need a real dict (not NULL) because T_OBJECT_EX raises AttributeError for NULL.
     if (comptime layout.has_dict and !managedDictGcEnabled()) {
         const slot = inlineDictSlot(obj);
@@ -1742,11 +1839,29 @@ fn typeNewImpl(
     return obj;
 }
 
-fn deallocObject(obj_opt: ?*c.PyObject, comptime Payload: type, comptime layout: ffi.ClassLayout) void {
+fn deallocObject(
+    obj_opt: ?*c.PyObject,
+    comptime Payload: type,
+    comptime layout: ffi.ClassLayout,
+    comptime finalizer: ?*anyopaque,
+) void {
     const obj = obj_opt orelse return;
 
-    // Run finalizers before touching instance state.
-    if (c.PyObject_CallFinalizerFromDealloc(obj) < 0) {
+    // Run finalizers before touching instance state. Py_LIMITED_API has no
+    // PyObject_CallFinalizerFromDealloc, so ABI3 invokes the __del__ wrapper
+    // directly and tracks completion in a trailing per-instance byte.
+    if (comptime limited_api) {
+        if (finalizer) |finalizer_ptr| {
+            const finalized = finalizedFlagPtr(Payload, layout, obj);
+            if (finalized.* == 0) {
+                finalized.* = 1;
+                const finalize: *const fn (?*c.PyObject) callconv(.c) void = @ptrCast(@alignCast(finalizer_ptr));
+                finalize(obj);
+                // __del__ may resurrect the object by storing a new reference.
+                if (ffi.refCount(obj) > 0) return;
+            }
+        }
+    } else if (c.PyObject_CallFinalizerFromDealloc(obj) < 0) {
         return;
     }
 
@@ -1754,18 +1869,18 @@ fn deallocObject(obj_opt: ?*c.PyObject, comptime Payload: type, comptime layout:
     // then DECREF the type AFTER freeing the object. This is critical for Python 3.11+
     // where heap type lifecycle management changed.
     const type_obj = PyType.typePtr(obj);
-    defer PyObject.decRef(@ptrCast(type_obj));
+    defer PyObject.decRef(@ptrCast(@alignCast(type_obj)));
 
     // CRITICAL: If this type is GC-tracked, we must untrack BEFORE any cleanup.
     // Failing to do this causes the GC to find dangling pointers during collection,
     // which manifests as segfaults during interpreter shutdown (especially on 3.11).
-    if ((type_obj.tp_flags & c.Py_TPFLAGS_HAVE_GC) != 0) {
+    if ((c.PyType_GetFlags(type_obj) & c.Py_TPFLAGS_HAVE_GC) != 0) {
         PyGc.untrack(obj);
     }
 
     // Clear the instance dict before freeing the object. On Python 3.12+ this
-    // uses the managed-dict helpers; older versions store the dict inline.
-    // No-dict classes never install either representation.
+    // uses the managed-dict helpers; older versions and ABI3 store the dict
+    // inline. No-dict classes never install either representation.
     if (comptime layout.has_dict) {
         if (comptime managedDictGcEnabled()) {
             PyManagedDict.clear(obj);
@@ -1789,7 +1904,13 @@ fn deallocObject(obj_opt: ?*c.PyObject, comptime Payload: type, comptime layout:
     // This handles both GC and non-GC types correctly:
     // - For non-GC types: tp_free = PyObject_Free
     // - For GC types: tp_free = PyObject_GC_Del
-    if (type_obj.tp_free) |free_fn| free_fn(obj);
+    if (comptime limited_api) {
+        // tp_free cannot be read from the opaque PyTypeObject. ABI3 classes
+        // are always GC-tracked and set Py_tp_free to PyObject_GC_Del.
+        PyGc.del(obj);
+    } else if (type_obj.tp_free) |free_fn| {
+        free_fn(obj);
+    }
 }
 
 fn traverseObject(
@@ -1806,7 +1927,7 @@ fn traverseObject(
     // CPython requires heap types to visit their type object. Without this
     // edge, cycles through a Python subclass are not collected and the type
     // can be freed while a base traverse still references it.
-    const type_obj: *c.PyObject = @ptrCast(PyType.typePtr(obj));
+    const type_obj: *c.PyObject = @ptrCast(@alignCast(PyType.typePtr(obj)));
     const type_rc = visit_fn(type_obj, arg);
     if (type_rc != 0) return type_rc;
 
@@ -1814,8 +1935,8 @@ fn traverseObject(
         if (comptime managedDictGcEnabled()) {
             const rc = PyManagedDict.visit(obj, visit_fn, arg);
             if (rc != 0) return rc;
-        } else if (comptime hooks.gc) {
-            // Python <3.12 stores the instance dict inline in the object.
+        } else if (comptime limited_api or hooks.gc) {
+            // Python <3.12 and ABI3 store the instance dict inline in the object.
             if (inlineDictSlot(obj).*) |dict| {
                 const rc = visit_fn(dict, arg);
                 if (rc != 0) return rc;
@@ -1836,7 +1957,7 @@ fn clearObject(comptime Payload: type, comptime layout: ffi.ClassLayout, self: ?
     if (comptime layout.has_dict) {
         if (comptime managedDictGcEnabled()) {
             PyManagedDict.clear(obj);
-        } else if (comptime hooks.gc) {
+        } else if (comptime limited_api or hooks.gc) {
             const slot = inlineDictSlot(obj);
             if (slot.*) |dict| {
                 slot.* = null;
@@ -1866,10 +1987,6 @@ fn PayloadRuntime(comptime Payload: type, comptime layout: ffi.ClassLayout) type
             return obj;
         }
 
-        fn dealloc(obj: ?*c.PyObject) callconv(.c) void {
-            deallocObject(obj, Payload, layout);
-        }
-
         fn traverse(
             self: ?*c.PyObject,
             visit: c.visitproc,
@@ -1880,6 +1997,14 @@ fn PayloadRuntime(comptime Payload: type, comptime layout: ffi.ClassLayout) type
 
         fn clear(self: ?*c.PyObject) callconv(.c) c_int {
             return clearObject(Payload, layout, self);
+        }
+    };
+}
+
+fn DeallocRuntime(comptime Payload: type, comptime layout: ffi.ClassLayout, comptime finalizer: ?*anyopaque) type {
+    return struct {
+        fn call(obj: ?*c.PyObject) callconv(.c) void {
+            deallocObject(obj, Payload, layout, finalizer);
         }
     };
 }

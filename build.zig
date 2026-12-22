@@ -42,26 +42,63 @@ fn setModuleNameOption(options: *std.Build.Step.Options, name: []const u8) void 
 
 const python_header = "#define PY_SSIZE_T_CLEAN\n#include <Python.h>\n";
 
+const default_abi3_min_version = "3.11";
+
+fn parseLimitedApiVersion(version: []const u8) u32 {
+    if (std.mem.startsWith(u8, version, "0x") or std.mem.startsWith(u8, version, "0X")) {
+        return std.fmt.parseInt(u32, version[2..], 16) catch
+            std.debug.panic("alloconda: invalid ABI3 version '{s}'", .{version});
+    }
+    const first_dot = std.mem.findScalar(u8, version, '.') orelse
+        std.debug.panic("alloconda: ABI3 version must be 'major.minor', got '{s}'", .{version});
+    const major = std.fmt.parseInt(u32, version[0..first_dot], 10) catch
+        std.debug.panic("alloconda: invalid ABI3 version '{s}'", .{version});
+    const rest = version[first_dot + 1 ..];
+    const minor_end = std.mem.findScalar(u8, rest, '.') orelse rest.len;
+    const minor = std.fmt.parseInt(u32, rest[0..minor_end], 10) catch
+        std.debug.panic("alloconda: invalid ABI3 version '{s}'", .{version});
+    if (major != 3) {
+        std.debug.panic("alloconda: ABI3 only supports Python 3, got '{s}'", .{version});
+    }
+    if (minor < 11) {
+        std.debug.panic("alloconda: ABI3 requires Python 3.11 or newer, got '{s}'", .{version});
+    }
+    return (major << 24) | (minor << 16);
+}
+
+fn pythonHeader(b: *std.Build, options: Options) []const u8 {
+    if (!options.abi3) return python_header;
+    const min_version = parseLimitedApiVersion(options.abi3_min_version);
+    return b.fmt(
+        "#define PY_SSIZE_T_CLEAN\n" ++
+            "#define Py_LIMITED_API 0x{X:0>8}\n" ++
+            "#define ALLOCONDA_ABI3 1\n" ++
+            "#define ALLOCONDA_ABI3_MIN_VERSION 0x{X:0>8}\n" ++
+            "#include <Python.h>\n",
+        .{ min_version, min_version },
+    );
+}
+
 /// Translate the Python headers for `target` into a Zig module named
 /// `python_c`. The translate-c tool itself always builds for the host.
 fn createPythonModule(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
     optimize: Optimize,
-    include_path: std.Build.LazyPath,
+    python: Options,
 ) *std.Build.Module {
     const builder = package_builder orelse @panic(
         "alloconda: addPythonLibrary requires the alloconda dependency to be resolved first",
     );
     const translate_c = builder.dependency("translate_c", .{});
-    const header = b.addWriteFiles().add("python.h", python_header);
+    const header = b.addWriteFiles().add("python.h", pythonHeader(b, python));
     const translator: Translator = .init(translate_c, .{
         .name = "python_c",
         .c_source_file = header,
         .target = target,
         .optimize = optimize,
     });
-    translator.addSystemIncludePath(include_path);
+    translator.addSystemIncludePath(python.include_path);
     return translator.mod;
 }
 
@@ -69,7 +106,7 @@ fn pythonModule(b: *std.Build, mod: *std.Build.Module, python: Options) void {
     const target = mod.resolved_target orelse b.graph.host;
     const optimize = mod.optimize orelse .debug;
     if (mod.import_table.get("python_c") == null) {
-        mod.addImport("python_c", createPythonModule(b, target, optimize, python.include_path));
+        mod.addImport("python_c", createPythonModule(b, target, optimize, python));
     }
 }
 
@@ -103,6 +140,8 @@ pub fn build(b: *std.Build) void {
 
 pub const Options = struct {
     include_path: std.Build.LazyPath,
+    abi3: bool = false,
+    abi3_min_version: []const u8 = default_abi3_min_version,
 };
 
 pub const LibraryOptions = struct {
@@ -200,10 +239,22 @@ fn resolvePythonInclude(b: *std.Build) ?[]const u8 {
 
 pub fn pythonOptions(b: *std.Build, options: struct {
     include_path: ?[]const u8 = null,
+    abi3: ?bool = null,
+    abi3_min_version: ?[]const u8 = null,
 }) Options {
+    const abi3 = options.abi3 orelse
+        (b.option(bool, "abi3", "Build against Python's limited API (stable ABI)") orelse false);
+    const abi3_min_version = options.abi3_min_version orelse
+        (b.option(
+            []const u8,
+            "abi3-min-version",
+            "Minimum Python version for ABI3 builds (default: 3.11)",
+        ) orelse default_abi3_min_version);
     if (options.include_path) |path| {
         return .{
             .include_path = .{ .cwd_relative = path },
+            .abi3 = abi3,
+            .abi3_min_version = abi3_min_version,
         };
     }
 
@@ -216,6 +267,8 @@ pub fn pythonOptions(b: *std.Build, options: struct {
     if (include) |path| {
         return .{
             .include_path = .{ .cwd_relative = path },
+            .abi3 = abi3,
+            .abi3_min_version = abi3_min_version,
         };
     }
 
@@ -225,6 +278,8 @@ pub fn pythonOptions(b: *std.Build, options: struct {
             poisonPythonIncludeCache(b);
             return .{
                 .include_path = .{ .cwd_relative = path },
+                .abi3 = abi3,
+                .abi3_min_version = abi3_min_version,
             };
         }
     }
@@ -234,6 +289,8 @@ pub fn pythonOptions(b: *std.Build, options: struct {
         poisonPythonIncludeCache(b);
         return .{
             .include_path = .{ .cwd_relative = path },
+            .abi3 = abi3,
+            .abi3_min_version = abi3_min_version,
         };
     }
 

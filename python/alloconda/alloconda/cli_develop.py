@@ -15,6 +15,7 @@ from .cli_helpers import (
     config_value,
     find_project_dir,
     read_tool_alloconda,
+    resolve_abi3_cli_settings,
     resolve_optimize_mode,
     resolve_release_mode,
 )
@@ -44,6 +45,17 @@ from .cli_helpers import (
 )
 @click.option("--zig-target", help="Zig target triple for cross builds")
 @click.option("--python-include", help="Python include path for cross builds")
+@click.option(
+    "--abi3",
+    is_flag=True,
+    help="Build against the Python limited API (stable ABI)",
+)
+@click.option(
+    "--abi3-version",
+    "--abi-version",
+    "abi3_version",
+    help="Minimum Python version for --abi3 (default: 3.11)",
+)
 @click.option("--skip-build", is_flag=True, help="Skip zig build step")
 @click.option("--no-init", is_flag=True, help="Skip __init__.py generation")
 @click.option("--force-init", is_flag=True, help="Overwrite existing __init__.py")
@@ -74,6 +86,8 @@ def develop(
     ext_suffix: str | None,
     zig_target: str | None,
     python_include: str | None,
+    abi3: bool,
+    abi3_version: str | None,
     skip_build: bool,
     no_init: bool,
     force_init: bool,
@@ -97,6 +111,11 @@ def develop(
     no_init = no_init or config_bool(config, "no-init")
     force_init = force_init or config_bool(config, "force-init")
     use_pypi_zig = use_pypi_zig or config_bool(config, "use-pypi-zig")
+    abi3, abi3_version = resolve_abi3_cli_settings(
+        abi3_flag=abi3,
+        abi3_version_flag=abi3_version,
+        config=config,
+    )
     release_flag = release
     debug_flag = debug
     release = resolve_release_mode(
@@ -149,6 +168,8 @@ def develop(
     _add_config_setting(cmd, "force-init", force_init)
     _add_config_setting(cmd, "project-dir", str(project_root))
     _add_config_setting(cmd, "use-pypi-zig", use_pypi_zig)
+    _add_config_setting(cmd, "abi3", abi3)
+    _add_config_setting(cmd, "abi3-version", abi3_version)
 
     for arg in pip_args:
         cmd.append(arg)

@@ -57,6 +57,63 @@ builds, or set `optimize` in `tool.alloconda` (for example `fast`, `safe`,
 `small`, or `debug`; legacy `Debug`/`Release*` names are also accepted) to
 override release optimization.
 
+## Stable ABI (abi3) wheels
+
+Alloconda can opt into CPython's stable ABI (`abi3`) so one wheel per platform
+works across multiple Python versions. Enable it in `[tool.alloconda]` or with
+PEP 517 config settings:
+
+```toml
+[tool.alloconda]
+abi3 = true
+abi3-version = "3.11"
+```
+
+Or pass settings through the build frontend:
+
+```bash
+uv build -C abi3=true -C abi3-version=3.11
+```
+
+The `abi3` setting may also be a version string (for example `abi3 = "3.12"`)
+as shorthand for enabling ABI3 with that minimum version. `abi3-version` takes
+precedence over `python-version`, which in turn takes precedence over the
+default minimum of Python 3.11. Alloconda translates the Python headers with
+`Py_LIMITED_API` set to the requested minimum version and emits a wheel tagged
+`cp311-abi3-<platform>` (or `cp3XX-abi3-<platform>` for the chosen minimum).
+The same tag is written to the wheel filename, the `.dist-info/WHEEL` `Tag:`
+line (including editable wheels and prepared metadata), and used for the
+editable wheel filename.
+
+ABI3 wheels use the `.abi3.so` extension suffix by default instead of a
+per-interpreter suffix such as `.cpython-311-x86_64-linux-gnu.so`; an explicit
+`ext-suffix` / `--ext-suffix` still wins. When `python-version` is set (or
+inferred for a cross build), the python-build-standalone headers for that
+version are used. For a wheel that should load on Python 3.11 and newer, build
+against 3.11 headers (for example `python-version = "3.11"`); if only
+`abi3-version = "3.11"` is set and `python-version` is omitted, the build uses
+the host Python headers with `Py_LIMITED_API=0x030B0000`.
+
+### ABI3 limitations
+
+- The minimum supported ABI3 version is Python 3.11.
+- Code that reaches into `py.c` / `py.ffi.c` directly must restrict itself to
+the Python limited API; alloconda's own wrappers are limited-API safe.
+- `Py_LIMITED_API` does not expose `PyObject_CallFinalizerFromDealloc`.
+  Alloconda invokes a class's `__del__` wrapper manually during dealloc and
+tracks finalization in a trailing byte reserved only for classes that define
+`__del__`. Define `__getstate__`/`__setstate__` if you need to pickle such
+classes; classes with inline payloads or `__del__` may otherwise be rejected
+by CPython's default `object.__getstate__` size check.
+- `PyTypeObject` is opaque under `Py_LIMITED_API`; alloconda stores instance
+  `__dict__` state inline using the classic `tp_dictoffset` layout and verifies
+  payload receiver sizes through `__basicsize__` rather than direct struct
+  access.
+- `__del__` finalization and GC traversal work in ABI3 builds, but they are
+  implemented with the stable API rather than CPython's private finalizer
+  hooks; avoid relying on resurrection edge cases that are not covered by the
+  core test suite.
+
 ## Source distributions
 
 `alloconda sdist` and `uv build --sdist` share the PEP 517 `build_sdist`

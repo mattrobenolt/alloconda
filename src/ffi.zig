@@ -196,10 +196,37 @@ pub fn domainAllocator(domain: PyMemDomain) Allocator {
     };
 }
 
+/// True when Python headers were translated with `Py_LIMITED_API` (ABI3).
+pub const limited_api = @hasDecl(c, "ALLOCONDA_ABI3");
+
+/// Hex-encoded `Py_LIMITED_API` version (for example `0x030B0000`), or 0
+/// when not building against the limited API.
+pub const limited_api_version: u32 = if (@hasDecl(c, "ALLOCONDA_ABI3_MIN_VERSION"))
+    @intCast(c.ALLOCONDA_ABI3_MIN_VERSION)
+else
+    0;
+
+/// Return true when not building ABI3, or when the ABI3 minimum Python version
+/// is at least `version` (encoded as `0xMMmm0000`).
+pub fn limitedApiAtLeast(comptime version: u32) bool {
+    if (!limited_api) return true;
+    return limited_api_version >= version;
+}
+
+/// Read an object's reference count using the header's inline helper when
+/// available, avoiding a dependency on a newer exported Py_REFCNT symbol.
+pub fn refCount(obj: *c.PyObject) c.Py_ssize_t {
+    if (comptime @hasDecl(c, "_Py_REFCNT")) {
+        return c._Py_REFCNT(obj);
+    }
+    return c.Py_REFCNT(obj);
+}
+
 /// PyModuleDef_HEAD_INIT - initializer for PyModuleDef.m_base.
 pub const py_module_def_head_init = mem.zeroes(c.PyModuleDef_Base);
 
-/// Base object storage layout for types with __dict__ on Python <3.12.
+/// Base object storage layout for types with __dict__ on Python <3.12 and
+/// ABI3 builds.
 pub const DefaultTypeStorage = extern struct {
     head: c.PyObject,
     dict: ?*c.PyObject,
@@ -394,6 +421,8 @@ pub const PyType = struct {
 };
 
 pub fn managedDictGcEnabled() bool {
+    // Managed-dict GC helpers are not part of the stable ABI.
+    if (comptime limited_api) return false;
     const has_visit = @hasDecl(c, "PyObject_VisitManagedDict") or @hasDecl(c, "_PyObject_VisitManagedDict");
     const has_clear = @hasDecl(c, "PyObject_ClearManagedDict") or @hasDecl(c, "_PyObject_ClearManagedDict");
     return has_visit and has_clear and @hasDecl(c, "PyObject_GC_Del");
@@ -469,7 +498,20 @@ pub fn checkedPayloadPtrWithLayout(
     const offset = comptime payloadOffsetFor(@alignOf(Payload), layout);
     const required = offset + @sizeOf(Payload);
     const type_obj = PyType.typePtr(obj);
-    const basicsize = type_obj.tp_basicsize;
+    var basicsize: c.Py_ssize_t = undefined;
+    if (comptime limited_api) {
+        // PyTypeObject is opaque under Py_LIMITED_API, but heap types expose
+        // their basicsize through the __basicsize__ descriptor.
+        const type_py_obj: *c.PyObject = @ptrCast(@alignCast(type_obj));
+        const size_raw = c.PyObject_GetAttrString(type_py_obj, "__basicsize__");
+        if (size_raw == null) return error.PythonError;
+        const size_obj: *c.PyObject = @ptrCast(size_raw);
+        defer PyObject.decRef(size_obj);
+        basicsize = c.PyLong_AsSsize_t(size_obj);
+        if (basicsize < 0) return error.PythonError;
+    } else {
+        basicsize = type_obj.tp_basicsize;
+    }
     if (basicsize < 0 or @as(usize, @intCast(basicsize)) < required) {
         return errors.raiseFmt(
             .TypeError,

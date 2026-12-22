@@ -3,7 +3,8 @@ const fmt = std.fmt;
 const heap = std.heap;
 const mem = std.mem;
 
-const c = @import("ffi.zig").c;
+const ffi = @import("ffi.zig");
+const c = ffi.c;
 
 /// Built-in Python exception kinds.
 pub const Exception = enum {
@@ -111,6 +112,10 @@ pub inline fn clearError() void {
 }
 
 fn hasRaisedExceptionApi() bool {
+    // PyErr_GetRaisedException/PyErr_SetRaisedException joined the stable ABI
+    // in 3.12. Newer headers declare them unconditionally, so gate on the
+    // ABI3 minimum version as well to stay compatible with Python 3.11.
+    if (comptime !ffi.limitedApiAtLeast(0x030c0000)) return false;
     return @hasDecl(c, "PyErr_GetRaisedException") and @hasDecl(c, "PyErr_SetRaisedException");
 }
 

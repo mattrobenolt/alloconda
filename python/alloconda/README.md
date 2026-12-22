@@ -53,6 +53,9 @@ Options:
 - `--ext-suffix`: override the extension suffix (useful for cross builds)
 - `--zig-target`: Zig target triple for cross builds
 - `--python-include`: cross-build Python include path
+- `--abi3`: build against the Python limited API (stable ABI)
+- `--abi3-version` (alias `--abi-version`): minimum Python version for `--abi3`
+  (default: `3.11`)
 - `--no-init` / `--force-init`: control `__init__.py` generation
 - `--use-pypi-zig`: use the `ziglang` PyPI package instead of system zig
 
@@ -70,7 +73,11 @@ Options:
 - Tag selection: `--python-tag`, `--abi-tag`, `--platform-tag`
 - Manylinux/musllinux helpers: `--manylinux`, `--musllinux`, `--arch`
 - `--python-version` / `--pbs-target`: use cached python-build-standalone headers
-- `--ext-suffix`: override the extension suffix for cross builds
+- `--abi3`: build a stable-ABI wheel (`cp3XX-abi3-<platform>`)
+- `--abi3-version` (alias `--abi-version`): minimum Python version for `--abi3`
+  (default: `3.11`, or `--python-version` when set)
+- `--ext-suffix`: override the extension suffix for cross builds (default for
+  ABI3 is `.abi3.so`)
 - `--out-dir`: wheel output directory (default: `dist/`)
 - `--skip-build`: skip `zig build` if you already built the library
 - `--no-init` / `--force-init`: control `__init__.py` generation in the
@@ -94,6 +101,10 @@ Options:
 - `--python-version` (repeatable) or `--all` for every available version
 - `--target` to override the default platform list
 - `--include-musllinux` to add musllinux targets
+- `--abi3`: build one stable-ABI wheel per platform for the chosen minimum
+  Python version
+- `--abi3-version` (alias `--abi-version`): minimum Python version for `--abi3`
+  (default: `3.11`, lowest requested `--python-version`, or config value)
 - `--no-init` / `--force-init`: control `__init__.py` generation in staged
   wheels
 - `--no-fetch` to disable automatic header downloads
@@ -137,6 +148,9 @@ Options:
 - `--ext-suffix`: override the extension suffix
 - `--zig-target`: Zig target triple for cross builds
 - `--python-include`: cross-build Python include path
+- `--abi3`: build against the Python limited API (stable ABI)
+- `--abi3-version` (alias `--abi-version`): minimum Python version for `--abi3`
+  (default: `3.11`)
 - `--skip-build`: skip the zig build step (requires existing output)
 - `--no-init` / `--force-init`: control `__init__.py` generation
 - `--pip-arg`: extra args passed through to pip (repeatable)
@@ -244,6 +258,46 @@ editable builds. `wheel` and `wheel-all` stage a copy of the package, so
 The build backend reads `package-dir`, `no-init`, and `force-init` from
 `[tool.alloconda]` or PEP 517 config settings.
 
+## Stable ABI (abi3) wheels
+
+Opt into stable-ABI wheels with `abi3 = true` (or a minimum version such as
+`abi3 = "3.11"`) in `[tool.alloconda]`, or pass `--abi3` / `--abi3-version` to
+`build`, `wheel`, `wheel-all`, and `develop`:
+
+```bash
+uvx alloconda wheel --abi3 --python-version 3.11 --manylinux 2_28 --arch x86_64
+uvx alloconda wheel-all --abi3 --python-version 3.11 --include-musllinux
+```
+
+The minimum version defaults to 3.11 and is resolved from `abi3-version` /
+`--abi3-version` first, then `python-version` / `--python-version`, then 3.11.
+ABI3 wheels are named and tagged `cp3XX-abi3-<platform>` (for example
+`cp311-abi3-manylinux_2_28_x86_64`) in both the filename and `.dist-info/WHEEL`,
+including editable wheels and backend metadata. The default extension suffix is
+`.abi3.so`; `--ext-suffix` overrides it. `wheel-all --abi3` emits one wheel per
+platform at the chosen minimum version instead of one per Python version.
+
+For maximum compatibility, build against headers matching the minimum target
+version (for example `--python-version 3.11` in a wheel build, which uses cached
+python-build-standalone headers). `build` and `develop` pass
+`-Dabi3=true -Dabi3-min-version=<version>` to Zig and use the local Python
+include path. PEP 517 config settings `abi3=true` and `abi3-version=3.11` are
+also accepted (for example `uv build -C abi3=true -C abi3-version=3.11`).
+
+ABI3 limitations:
+
+- Python 3.11 is the minimum ABI3 target; Windows remains unsupported.
+- Direct `py.c` / `py.ffi.c` usage must stay within the Python limited API;
+  alloconda's wrapper API is limited-API safe.
+- `Py_LIMITED_API` does not expose `PyObject_CallFinalizerFromDealloc`, so
+  `__del__` is invoked manually during dealloc and classes with `__del__`
+  reserve one trailing byte for finalization tracking. Define
+  `__getstate__`/`__setstate__` when pickling classes that define `__del__`
+  (or that carry inline payloads).
+- Instance `__dict__` state uses the classic inline `tp_dictoffset` layout and
+  payload receiver checks use `__basicsize__` because `PyTypeObject` is opaque
+  under the limited API.
+
 ## Build backend
 
 Add this to `pyproject.toml` to use alloconda as a build backend:
@@ -305,6 +359,9 @@ optimize = "fast"
 build-step = "lib"
 python-tag = "cp314"
 abi-tag = "cp314"
+# Optional stable-ABI build:
+# abi3 = true
+# abi3-version = "3.11"
 manylinux = "2_28"
 arch = "x86_64"
 include = ["*.pyi"]

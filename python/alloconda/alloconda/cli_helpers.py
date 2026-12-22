@@ -27,6 +27,9 @@ LEGACY_ALIASES = {
 }
 CLICK_OPTIMIZE_CHOICES = (*OPTIMIZE_CHOICES, *LEGACY_ALIASES)
 
+DEFAULT_ABI3_MIN_VERSION = "3.11"
+ABI3_EXTENSION_SUFFIX = ".abi3.so"
+
 
 def normalize_optimize_mode(value: str) -> str:
     """Return the canonical Zig 0.17 optimize mode for ``value``.
@@ -40,8 +43,7 @@ def normalize_optimize_mode(value: str) -> str:
     if alias is not None:
         return alias
     raise ValueError(
-        f"Unsupported optimize mode: {value}. "
-        f"Use one of: {', '.join(OPTIMIZE_CHOICES)}"
+        f"Unsupported optimize mode: {value}. Use one of: {', '.join(OPTIMIZE_CHOICES)}"
     )
 
 
@@ -217,6 +219,8 @@ def run_zig_build(
     optimize: str | None = None,
     workdir: Path | None = None,
     use_pypi_zig: bool = False,
+    abi3: bool = False,
+    abi3_version: str | None = None,
 ) -> None:
     if zig_target and _is_windows_target(zig_target):
         raise click.ClickException("Windows targets are not supported")
@@ -234,6 +238,16 @@ def run_zig_build(
         cmd.append("-Doptimize=fast")
     if zig_target:
         cmd.append(f"-Dtarget={zig_target}")
+    if abi3:
+        if abi3_version is None:
+            abi3_min_version = DEFAULT_ABI3_MIN_VERSION
+        else:
+            try:
+                abi3_min_version = resolve_abi3_min_version(abi3_version, None)
+            except ValueError as exc:
+                raise click.ClickException(str(exc)) from exc
+        cmd.append("-Dabi3=true")
+        cmd.append(f"-Dabi3-min-version={abi3_min_version}")
 
     resolved_include = resolve_python_include(python_include, zig_target)
     env = None
@@ -280,6 +294,128 @@ def resolve_python_version_value(value: Any) -> str | None:
         "--python-version to `alloconda wheel` to build a single wheel, or use "
         "`alloconda wheel-all` to build multiple versions."
     )
+
+
+def parse_python_version(value: str) -> tuple[int, int]:
+    """Parse a Python version string such as ``3.11`` or ``3.11.18``."""
+    text = value.strip()
+    parts = text.split(".")
+    if len(parts) < 2:
+        raise ValueError(
+            f"Invalid Python version: {value!r}. Expected a version like '3.11'."
+        )
+    try:
+        major = int(parts[0])
+        minor = int(parts[1])
+    except ValueError as exc:
+        raise ValueError(
+            f"Invalid Python version: {value!r}. Expected a version like '3.11'."
+        ) from exc
+    if major != 3 or minor < 11:
+        raise ValueError(
+            f"Unsupported Python version: {value!r}. "
+            "Alloconda supports Python 3.11 and newer."
+        )
+    return major, minor
+
+
+def normalize_python_version(value: str) -> str:
+    """Return the ``major.minor`` form of a Python version string."""
+    major, minor = parse_python_version(value)
+    return f"{major}.{minor}"
+
+
+def python_tag_for_version(value: str) -> str:
+    """Return the CPython wheel tag for a Python version string."""
+    major, minor = parse_python_version(value)
+    return f"cp{major}{minor}"
+
+
+def resolve_abi3_version_value(value: Any) -> str | None:
+    """Validate and normalize an ``abi3-version`` setting."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(  # noqa: TRY004 - backend callers expect ValueError
+            "[tool.alloconda] abi3-version must be a string such as '3.11'"
+        )
+    return normalize_python_version(value)
+
+
+def parse_abi3_setting(value: Any) -> tuple[bool, str | None]:
+    """Parse an ``abi3`` setting that may be a bool or a minimum version."""
+    if value is None:
+        return False, None
+    if isinstance(value, bool):
+        return value, None
+    if isinstance(value, str):
+        text = value.strip()
+        lowered = text.lower()
+        if lowered in {"1", "true", "yes", "on"}:
+            return True, None
+        if lowered in {"", "0", "false", "no", "off"}:
+            return False, None
+        return True, normalize_python_version(text)
+    return bool(value), None
+
+
+def resolve_abi3_min_version(
+    abi3_version: str | None, python_version: str | None
+) -> str:
+    """Resolve the minimum Python version for an ABI3 build.
+
+    An explicit ``abi3-version`` wins; otherwise ``python-version`` selects
+    the minimum; otherwise the default is Python 3.11.
+    """
+    if abi3_version is not None:
+        return normalize_python_version(abi3_version)
+    if python_version is not None:
+        return normalize_python_version(python_version)
+    return DEFAULT_ABI3_MIN_VERSION
+
+
+def min_python_version(versions: list[str] | tuple[str, ...]) -> str:
+    """Return the lowest ``major.minor`` version from a list of versions."""
+    normalized = [normalize_python_version(version) for version in versions]
+    if not normalized:
+        return DEFAULT_ABI3_MIN_VERSION
+    return min(normalized, key=parse_python_version)
+
+
+def resolve_abi3_cli_settings(
+    *,
+    abi3_flag: bool,
+    abi3_version_flag: str | None,
+    config: dict[str, Any],
+    python_version: str | None = None,
+) -> tuple[bool, str | None]:
+    """Resolve ABI3 enablement and minimum version for build/develop commands."""
+    try:
+        config_enabled, config_version = parse_abi3_setting(
+            config_value(config, "abi3")
+        )
+        abi3 = abi3_flag or config_enabled
+        if not abi3:
+            return False, None
+        raw_version = (
+            abi3_version_flag or config_value(config, "abi3-version") or config_version
+        )
+        if python_version is None:
+            config_python_version = config_value(config, "python-version")
+            if isinstance(config_python_version, str):
+                python_version = config_python_version
+            elif (
+                isinstance(config_python_version, list)
+                and len(config_python_version) == 1
+                and isinstance(config_python_version[0], str)
+            ):
+                python_version = config_python_version[0]
+        min_version = resolve_abi3_min_version(
+            resolve_abi3_version_value(raw_version), python_version
+        )
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    return True, min_version
 
 
 def resolve_release_mode(
@@ -335,8 +471,12 @@ def get_extension_suffix() -> str:
     return suffixes[0]
 
 
-def resolve_extension_suffix(ext_suffix: str | None) -> str:
-    return ext_suffix or get_extension_suffix()
+def resolve_extension_suffix(ext_suffix: str | None, *, abi3: bool = False) -> str:
+    if ext_suffix:
+        return ext_suffix
+    if abi3:
+        return ABI3_EXTENSION_SUFFIX
+    return get_extension_suffix()
 
 
 def resolve_library_path(
@@ -1452,6 +1592,8 @@ def build_extension(
     skip_build: bool = False,
     workdir: Path | None = None,
     use_pypi_zig: bool = False,
+    abi3: bool = False,
+    abi3_version: str | None = None,
 ) -> Path:
     build_root = workdir or Path.cwd()
 
@@ -1464,6 +1606,8 @@ def build_extension(
                 ("python_include", python_include or "default"),
                 ("build_step", build_step or "default"),
                 ("workdir", build_root),
+                ("abi3", abi3),
+                ("abi3_version", abi3_version or DEFAULT_ABI3_MIN_VERSION),
             ]
             for key, value in config_items:
                 out.verbose_detail(key, value)
@@ -1477,6 +1621,8 @@ def build_extension(
                 optimize=optimize,
                 workdir=build_root,
                 use_pypi_zig=use_pypi_zig,
+                abi3=abi3,
+                abi3_version=abi3_version,
             )
         else:
             out.verbose("Skipping build (--skip-build)")
@@ -1491,7 +1637,7 @@ def build_extension(
             module_name = detect_module_name(lib_path)
 
         package_dir = resolve_package_dir(package_dir, base_dir=build_root)
-        suffix = resolve_extension_suffix(ext_suffix)
+        suffix = resolve_extension_suffix(ext_suffix, abi3=abi3)
         dst = package_dir / f"{module_name}{suffix}"
 
         out.step(f"Installing {lib_path.name} → {out.path_style(dst)}")

@@ -98,6 +98,50 @@ feature: you can target manylinux, musllinux, and macOS from one host. Windows
 is not supported. Missing headers are fetched automatically; use `--no-fetch` to
 disable.
 
+### Stable ABI (abi3) builds
+
+`build`, `wheel`, `wheel-all`, and `develop` accept `--abi3` to compile against
+CPython's limited API, plus `--abi3-version` (alias `--abi-version`) to choose
+the minimum Python version (default `3.11`):
+
+```bash
+uvx alloconda build --abi3 --abi3-version 3.11
+uvx alloconda wheel --abi3 --python-version 3.11 --manylinux 2_28 --arch x86_64
+uvx alloconda wheel-all --abi3 --python-version 3.11 --include-musllinux
+uvx alloconda develop --abi3
+```
+
+Or configure it in `[tool.alloconda]`:
+
+```toml
+[tool.alloconda]
+abi3 = true
+abi3-version = "3.11"
+```
+
+`abi3` may also be a version string such as `abi3 = "3.12"`. The minimum
+version comes from `--abi3-version` / `abi3-version` first, then
+`--python-version` / `python-version`, then the default 3.11. ABI3 wheels are
+tagged `cp3XX-abi3-<platform>` (for example
+`cp311-abi3-manylinux_2_28_x86_64`) and use the `.abi3.so` extension suffix by
+default; both the wheel filename and `.dist-info/WHEEL` `Tag:` use the ABI3
+tag. Pass `--ext-suffix` only if you need to override the default suffix.
+
+With `wheel-all`, ABI3 builds one wheel per target platform using the chosen
+minimum version (the lowest version when several `--python-version` values are
+given, or `abi3-version`/3.11 by default) instead of repeating a wheel for every
+Python version. With `wheel --abi3`, passing `--python-version 3.11` selects
+python-build-standalone 3.11 headers, which is the recommended way to build a
+wheel that loads on Python 3.11 and newer. Cross builds (`--manylinux`,
+`--musllinux`, or `--zig-target`) without `--python-version` fall back to the
+chosen minimum version's cached headers. `build` and `develop` use the local
+Python include path and emit `-Dabi3=true -Dabi3-min-version=<version>` for
+Zig.
+
+ABI3 limitations (raw `py.c` access, `__del__` finalization, pickling with a
+custom `__getstate__`, and minimum Python 3.11) are documented in
+[Packaging](build-backend.md#stable-abi-abi3-wheels).
+
 ## Source distributions
 
 ```bash
@@ -161,6 +205,9 @@ module-name = "_hello_alloconda"
 package-dir = "python/hello_alloconda"
 python-version = "3.14"
 optimize = "fast"
+# Optional stable-ABI build:
+# abi3 = true
+# abi3-version = "3.11"
 ```
 
 Release is the default. Use `--debug` to build with `-Doptimize=debug`. For

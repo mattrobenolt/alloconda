@@ -11,7 +11,10 @@ from .cli_helpers import (
     config_path,
     config_value,
     find_project_dir,
+    parse_abi3_setting,
     read_tool_alloconda,
+    resolve_abi3_min_version,
+    resolve_abi3_version_value,
     resolve_optimize_mode,
     resolve_python_version_value,
     resolve_release_mode,
@@ -68,6 +71,17 @@ def resolve_python_version(
 )
 @click.option("--python-tag", help="Wheel python tag, e.g. cp312")
 @click.option("--abi-tag", help="Wheel ABI tag, e.g. cp312 or abi3")
+@click.option(
+    "--abi3",
+    is_flag=True,
+    help="Build a stable-ABI (abi3) wheel using the Python limited API",
+)
+@click.option(
+    "--abi3-version",
+    "--abi-version",
+    "abi3_version",
+    help="Minimum Python version for --abi3 (default: 3.11)",
+)
 @click.option("--platform-tag", help="Wheel platform tag, e.g. manylinux_2_28_x86_64")
 @click.option("--manylinux", help="Manylinux policy (e.g. 2014, 2_28, manylinux_2_28)")
 @click.option("--musllinux", help="Musllinux policy (e.g. 1_2, musllinux_1_2)")
@@ -105,6 +119,8 @@ def wheel(
     project_dir: Path | None,
     python_tag: str | None,
     abi_tag: str | None,
+    abi3: bool,
+    abi3_version: str | None,
     platform_tag: str | None,
     manylinux: str | None,
     musllinux: str | None,
@@ -134,6 +150,24 @@ def wheel(
     project_dir = project_dir or config_path(config, project_root, "project-dir")
     python_tag = python_tag or config_value(config, "python-tag")
     abi_tag = abi_tag or config_value(config, "abi-tag")
+    try:
+        config_abi3, config_abi3_version = parse_abi3_setting(
+            config_value(config, "abi3")
+        )
+        abi3 = abi3 or config_abi3
+        if abi3:
+            abi3_version = (
+                abi3_version
+                or config_value(config, "abi3-version")
+                or config_abi3_version
+            )
+            abi3_version = resolve_abi3_min_version(
+                resolve_abi3_version_value(abi3_version), python_version
+            )
+        else:
+            abi3_version = None
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
     platform_tag = platform_tag or config_value(config, "platform-tag")
     manylinux = manylinux or config_value(config, "manylinux")
     musllinux = musllinux or config_value(config, "musllinux")
@@ -173,6 +207,8 @@ def wheel(
         project_dir=project_dir,
         python_tag=python_tag,
         abi_tag=abi_tag,
+        abi3=abi3,
+        abi3_version=abi3_version,
         platform_tag=platform_tag,
         manylinux=manylinux,
         musllinux=musllinux,

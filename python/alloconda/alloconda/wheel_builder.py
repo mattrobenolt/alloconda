@@ -10,13 +10,17 @@ from pathlib import Path
 import click
 
 from .cli_helpers import (
+    DEFAULT_ABI3_MIN_VERSION,
     ProjectMetadata,
     detect_module_name,
     find_project_dir,
     format_contact_address,
     lib_suffix_for_target,
     normalize_dist_name,
+    normalize_python_version,
+    python_tag_for_version,
     read_project_metadata,
+    resolve_abi3_min_version,
     resolve_extension_suffix,
     resolve_library_path,
     resolve_license_file,
@@ -78,7 +82,19 @@ def build_wheel(
     exclude: list[str] | None,
     fetch: bool = True,
     use_pypi_zig: bool = False,
+    abi3: bool = False,
+    abi3_version: str | None = None,
 ) -> Path:
+    abi3_min_version = None
+    if abi3:
+        abi3_min_version = resolve_abi3_min_version(abi3_version, python_version)
+
+    zig_target = resolve_zig_target(zig_target, manylinux, musllinux, arch)
+    if abi3 and python_version is None and zig_target is not None:
+        # Cross-compiling ABI3 needs headers matching the target minimum so the
+        # limited API declarations and platform config are consistent.
+        python_version = abi3_min_version
+
     python_include = None
     if python_version:
         platform = resolve_platform_tag(platform_tag, manylinux, musllinux, arch)
@@ -95,10 +111,8 @@ def build_wheel(
             asset = select_asset(assets, python_version, target)
             entry = fetch_and_extract(asset, cache_dir, force=False, show_progress=True)
         python_include = str(entry.include_dir)
-        if ext_suffix is None:
+        if ext_suffix is None and not abi3:
             ext_suffix = entry.ext_suffix
-
-    zig_target = resolve_zig_target(zig_target, manylinux, musllinux, arch)
 
     base_for_package = project_dir or Path.cwd()
     package_dir = resolve_package_dir(package_dir, base_dir=base_for_package)
@@ -113,11 +127,13 @@ def build_wheel(
             optimize=optimize,
             workdir=build_root,
             use_pypi_zig=use_pypi_zig,
+            abi3=abi3,
+            abi3_version=abi3_min_version,
         )
 
     metadata = read_project_metadata(project_dir, package_dir)
 
-    if python_version and python_tag is None:
+    if not abi3 and python_version and python_tag is None:
         parts = python_version.split(".")
         if len(parts) >= 2:
             python_tag = f"cp{parts[0]}{parts[1]}"
@@ -131,6 +147,8 @@ def build_wheel(
         manylinux=manylinux,
         musllinux=musllinux,
         arch=arch,
+        abi3=abi3,
+        abi3_min_version=abi3_min_version,
     )
 
     lib_suffix = lib_suffix_for_target(zig_target, tags.platform_tag)
@@ -145,6 +163,7 @@ def build_wheel(
     if (
         tags.platform_tag != platform_tag
         and ext_suffix is None
+        and not abi3
         and (manylinux or musllinux)
     ):
         click.echo(
@@ -155,7 +174,7 @@ def build_wheel(
         python_tag=tags.python_tag,
         abi_tag=tags.abi_tag,
         platform_tag=tags.platform_tag,
-        ext_suffix=resolve_extension_suffix(ext_suffix),
+        ext_suffix=resolve_extension_suffix(ext_suffix, abi3=abi3),
         out_dir=out_dir or (Path.cwd() / "dist"),
         no_init=no_init,
         force_init=force_init,
@@ -188,9 +207,18 @@ def resolve_wheel_tags(
     manylinux: str | None,
     musllinux: str | None,
     arch: str | None,
+    abi3: bool = False,
+    abi3_min_version: str | None = None,
 ) -> WheelTags:
-    py_tag = python_tag or default_python_tag()
-    abi = abi_tag or py_tag
+    if abi3:
+        min_version = normalize_python_version(
+            abi3_min_version or DEFAULT_ABI3_MIN_VERSION
+        )
+        py_tag = python_tag or python_tag_for_version(min_version)
+        abi = abi_tag or "abi3"
+    else:
+        py_tag = python_tag or default_python_tag()
+        abi = abi_tag or py_tag
     plat = resolve_platform_tag(platform_tag, manylinux, musllinux, arch)
     return WheelTags(py_tag, abi, plat)
 
@@ -353,15 +381,30 @@ def format_metadata(metadata: ProjectMetadata) -> str:
     return header + "\n"
 
 
-def format_wheel(opts: WheelOptions) -> str:
+def format_wheel_tags(
+    python_tag: str,
+    abi_tag: str,
+    platform_tag: str,
+    *,
+    root_is_purelib: bool,
+) -> str:
     return "\n".join(
         [
             "Wheel-Version: 1.0",
             "Generator: alloconda",
-            "Root-Is-Purelib: false",
-            f"Tag: {opts.python_tag}-{opts.abi_tag}-{opts.platform_tag}",
+            f"Root-Is-Purelib: {'true' if root_is_purelib else 'false'}",
+            f"Tag: {python_tag}-{abi_tag}-{platform_tag}",
             "",
         ]
+    )
+
+
+def format_wheel(opts: WheelOptions) -> str:
+    return format_wheel_tags(
+        opts.python_tag,
+        opts.abi_tag,
+        opts.platform_tag,
+        root_is_purelib=False,
     )
 
 

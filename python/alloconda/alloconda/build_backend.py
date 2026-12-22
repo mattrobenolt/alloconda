@@ -11,8 +11,10 @@ from .cli_helpers import (
     find_project_dir,
     normalize_dist_name,
     normalize_optimize_mode,
+    parse_abi3_setting,
     read_project_metadata,
     read_tool_alloconda,
+    resolve_abi3_min_version,
     resolve_package_dir,
     resolve_python_version_value,
 )
@@ -23,6 +25,7 @@ from .wheel_builder import (
 from .wheel_builder import (
     copy_license_files,
     format_metadata,
+    format_wheel_tags,
     resolve_wheel_tags,
     write_record,
 )
@@ -38,6 +41,14 @@ def build_wheel(
     tool_config = read_tool_alloconda(project_dir)
     settings = _merge_config(tool_config, settings)
     release = _resolve_release(settings, default_release=True)
+    python_version = resolve_python_version_value(settings.get("python-version"))
+    abi3, abi3_setting_version = parse_abi3_setting(settings.get("abi3"))
+    abi3_min_version = None
+    if abi3:
+        abi3_min_version = resolve_abi3_min_version(
+            _string_setting(settings, "abi3-version") or abi3_setting_version,
+            python_version,
+        )
     wheel_path = build_wheel_impl(
         release=release,
         optimize=_resolve_optimize(settings, release),
@@ -45,7 +56,7 @@ def build_wheel(
         lib_path=_path_setting(settings, "lib"),
         module_name=settings.get("module-name"),
         package_dir=_path_setting(settings, "package-dir"),
-        python_version=resolve_python_version_value(settings.get("python-version")),
+        python_version=python_version,
         pbs_target=settings.get("pbs-target"),
         python_cache=_path_setting(settings, "python-cache"),
         ext_suffix=settings.get("ext-suffix"),
@@ -65,6 +76,8 @@ def build_wheel(
         exclude=config_list(settings, "exclude"),
         fetch=_bool_setting(settings, "fetch", True),
         use_pypi_zig=_bool_setting(settings, "use-pypi-zig", False),
+        abi3=abi3,
+        abi3_version=abi3_min_version,
     )
     return wheel_path.name
 
@@ -79,6 +92,7 @@ def build_editable(
     tool_config = read_tool_alloconda(project_dir)
     settings = _merge_config(tool_config, settings)
     package_dir = _resolve_package_dir(settings.get("package-dir"), project_dir)
+    abi3, abi3_min_version = _resolve_abi3(settings)
 
     release = _resolve_release(settings, default_release=True)
     build_extension(
@@ -96,6 +110,8 @@ def build_editable(
         skip_build=_bool_setting(settings, "skip-build", False),
         workdir=project_dir,
         use_pypi_zig=_bool_setting(settings, "use-pypi-zig", False),
+        abi3=abi3,
+        abi3_version=abi3_min_version,
     )
 
     metadata = read_project_metadata(project_dir, package_dir)
@@ -106,6 +122,8 @@ def build_editable(
         manylinux=settings.get("manylinux"),
         musllinux=settings.get("musllinux"),
         arch=settings.get("arch"),
+        abi3=abi3,
+        abi3_min_version=abi3_min_version,
     )
 
     dist_name = normalize_dist_name(metadata.name)
@@ -127,12 +145,31 @@ def prepare_metadata_for_build_wheel(
     tool_config = read_tool_alloconda(project_dir)
     settings = _merge_config(tool_config, settings)
     package_dir = _resolve_package_dir(settings.get("package-dir"), project_dir)
+    abi3, abi3_min_version = _resolve_abi3(settings)
+    tags = resolve_wheel_tags(
+        python_tag=settings.get("python-tag"),
+        abi_tag=settings.get("abi-tag"),
+        platform_tag=settings.get("platform-tag"),
+        manylinux=settings.get("manylinux"),
+        musllinux=settings.get("musllinux"),
+        arch=settings.get("arch"),
+        abi3=abi3,
+        abi3_min_version=abi3_min_version,
+    )
     metadata = read_project_metadata(project_dir, package_dir)
     dist_name = normalize_dist_name(metadata.name)
     dist_info = f"{dist_name}-{metadata.version}.dist-info"
     out_dir = Path(metadata_directory) / dist_info
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "METADATA").write_text(format_metadata(metadata))
+    (out_dir / "WHEEL").write_text(
+        format_wheel_tags(
+            tags.python_tag,
+            tags.abi_tag,
+            tags.platform_tag,
+            root_is_purelib=False,
+        )
+    )
     copy_license_files(metadata, out_dir)
     return dist_info
 
@@ -197,14 +234,11 @@ def _write_editable_wheel(
 
         (dist_info_dir / "METADATA").write_text(format_metadata(metadata))
         (dist_info_dir / "WHEEL").write_text(
-            "\n".join(
-                [
-                    "Wheel-Version: 1.0",
-                    "Generator: alloconda",
-                    "Root-Is-Purelib: true",
-                    f"Tag: {tags.python_tag}-{tags.abi_tag}-{tags.platform_tag}",
-                    "",
-                ]
+            format_wheel_tags(
+                tags.python_tag,
+                tags.abi_tag,
+                tags.platform_tag,
+                root_is_purelib=True,
             )
         )
 
@@ -281,6 +315,19 @@ def _string_setting(settings: dict[str, Any], key: str) -> str | None:
     if value is None:
         return None
     return str(value)
+
+
+def _resolve_abi3(settings: dict[str, Any]) -> tuple[bool, str | None]:
+    abi3, abi3_setting_version = parse_abi3_setting(settings.get("abi3"))
+    if not abi3:
+        return False, None
+    abi3_version = _string_setting(settings, "abi3-version") or abi3_setting_version
+    python_version = settings.get("python-version")
+    if isinstance(python_version, list):
+        python_version = python_version[0] if len(python_version) == 1 else None
+    elif not isinstance(python_version, str):
+        python_version = None
+    return True, resolve_abi3_min_version(abi3_version, python_version)
 
 
 def _resolve_release(settings: dict[str, Any], default_release: bool) -> bool:

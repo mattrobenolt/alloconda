@@ -6,12 +6,16 @@ import click
 from . import cli_output as out
 from .cli_helpers import (
     CLICK_OPTIMIZE_CHOICES,
+    DEFAULT_ABI3_MIN_VERSION,
     config_bool,
     config_list,
     config_path,
     config_value,
     find_project_dir,
+    min_python_version,
+    parse_abi3_setting,
     read_tool_alloconda,
+    resolve_abi3_version_value,
     resolve_arch,
     resolve_optimize_mode,
     resolve_pbs_target,
@@ -69,6 +73,17 @@ MUSLLINUX_TARGETS = (
     "--all", "all_versions", is_flag=True, help="Build all available versions"
 )
 @click.option(
+    "--abi3",
+    is_flag=True,
+    help="Build stable-ABI (abi3) wheels using the Python limited API",
+)
+@click.option(
+    "--abi3-version",
+    "--abi-version",
+    "abi3_version",
+    help="Minimum Python version for --abi3 (default: 3.11)",
+)
+@click.option(
     "--target",
     "targets",
     multiple=True,
@@ -109,6 +124,8 @@ def wheel_all(
     optimize: str | None,
     versions: tuple[str, ...],
     all_versions: bool,
+    abi3: bool,
+    abi3_version: str | None,
     targets: tuple[str, ...],
     include_musllinux: bool,
     package_dir: Path | None,
@@ -126,12 +143,32 @@ def wheel_all(
     out.verbose_detail("project root", project_root or "(not found)")
     config = read_tool_alloconda(project_root, package_dir)
 
+    try:
+        config_abi3, config_abi3_version = parse_abi3_setting(
+            config_value(config, "abi3")
+        )
+        abi3 = abi3 or config_abi3
+        if abi3:
+            abi3_version = (
+                abi3_version
+                or config_value(config, "abi3-version")
+                or config_abi3_version
+            )
+            abi3_version = resolve_abi3_version_value(abi3_version)
+        else:
+            abi3_version = None
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+
     if not versions and not all_versions:
         config_versions = config_list(config, "python-version")
         if config_versions:
             versions = tuple(config_versions)
     if not versions and not all_versions:
-        raise click.ClickException("Provide --python-version or --all")
+        if abi3:
+            versions = (abi3_version or DEFAULT_ABI3_MIN_VERSION,)
+        else:
+            raise click.ClickException("Provide --python-version or --all")
 
     if not targets:
         config_targets = config_list(config, "targets", "target")
@@ -185,8 +222,18 @@ def wheel_all(
         else:
             version_list = list(versions)
 
-        for version in version_list:
-            matrix.append((version, target, pbs_target))
+        if abi3:
+            if abi3_version:
+                chosen_version = abi3_version
+            else:
+                try:
+                    chosen_version = min_python_version(version_list)
+                except ValueError as exc:
+                    raise click.ClickException(str(exc)) from exc
+            matrix.append((chosen_version, target, pbs_target))
+        else:
+            for version in version_list:
+                matrix.append((version, target, pbs_target))
 
     if dry_run:
         out.section("Build Matrix (dry-run)")
@@ -258,6 +305,8 @@ def wheel_all(
                 skip_build=False,
                 include=include,
                 exclude=exclude,
+                abi3=abi3,
+                abi3_version=version if abi3 else None,
             )
 
             # Print persistent success message and update progress
