@@ -150,7 +150,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v10.4.2
-      - uses: mlugg/setup-zig@v2.2.1
+      - uses: baskingspot/gh-actions/actions/setup-zig@v0.15.1
         with:
           version: 0.17.1
       - name: Build wheels
@@ -185,6 +185,9 @@ Notes:
 
 - Version tags are shown above for readability. Pin actions to full commit SHAs
   in production; this repository's workflows are pinned that way.
+- `baskingspot/gh-actions/actions/setup-zig` downloads Zig from
+  `zig.baskingspot.dev` and verifies the Zig Software Foundation's minisign
+  signature before unpacking it.
 - Configure the PyPI trusted publisher with workflow filename `publish.yml` and
   environment name `pypi` to match the workflow. To use an API token instead,
   pass `password: ${{ secrets.PYPI_API_TOKEN }}` to the publish action and skip
