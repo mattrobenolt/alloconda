@@ -8,6 +8,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Method signature parity: `MethodOptions.args` now supports Python-style `/`
+  positional-only and `*` keyword-only markers, plus `*name`
+  (`py.Tuple`/`?py.Tuple`) and `**name` (`py.Dict`/`?py.Dict`) variadic
+  capture, with defaults and runtime `TypeError` enforcement across functions,
+  methods, classmethods, staticmethods, `__init__`, `__new__`, and `__call__`
+  ([#4](https://github.com/mattrobenolt/alloconda/issues/4),
+  [#58](https://github.com/mattrobenolt/alloconda/issues/58) signature half).
+- `alloconda sdist` CLI command
+  ([#54](https://github.com/mattrobenolt/alloconda/issues/54)) sharing the
+  PEP 517 `build_sdist` builder; sdists now include a root `PKG-INFO` from the
+  same Core Metadata as wheels (PEP 621/PEP 639), required
+  source/metadata/README/license files with include/exclude filtering, and
+  stronger generated/VCS/direnv/venv/`zig-pkg` exclusions.
+  `[tool.alloconda] out-dir` is supported.
 - Direct `*Payload` receivers for payload-class instance handlers:
   `py.method`, `py.property` getters/setters/deleters, `__init__`, `__call__`,
   `__del__`, and unary/binary dunder slots can take `*Payload` as the first
@@ -131,6 +145,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- `alloconda init` now pins `build-system.requires` to the running source/git
+  revision when invoked from a checkout (or warns that PyPI may be behind if
+  the revision cannot be determined), while released index installs keep plain
+  PyPI requirements and `--alloconda-path` local dependency behavior is
+  preserved ([#57](https://github.com/mattrobenolt/alloconda/issues/57)).
+- Updated documentation for `alloconda sdist`, source-checkout
+  `build-system.requires` pinning in `alloconda init`, and variadic and
+  keyword-only method signature syntax across the CLI, build backend, FAQ, and
+  Zig API references.
 - Zig 0.17 optimize modes: the CLI, `[tool.alloconda] optimize`, and PEP 517
   build backend now use the canonical `debug`, `safe`, `fast`, and `small`
   names, with `-Doptimize=fast` as the default release build. Legacy `Debug`,
