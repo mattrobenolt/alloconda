@@ -78,6 +78,9 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .bytes_view_len = py.function(bytesViewLen, .{ .doc = "Return length of bytes-like view" }),
     .bytes_view_sum = py.function(bytesViewSum, .{ .doc = "Return sum of bytes-like view" }),
     .bytes_view_is_buffer = py.function(bytesViewIsBuffer, .{ .doc = "Return true if view wraps a buffer" }),
+    .str_or_bytes_len = py.function(strOrBytesLen, .{ .doc = "Return length of str or bytes-like input" }),
+    .str_or_bytes_copy = py.function(strOrBytesCopy, .{ .doc = "Copy str or bytes-like input into bytes" }),
+    .str_or_bytes_sum = py.function(strOrBytesSum, .{ .doc = "Sum bytes of a str or bytes-like input" }),
     .io_read = py.function(ioRead, .{ .doc = "Read from a binary IO object" }),
     .write_all = py.function(writeAll, .{ .doc = "Write all bytes to a binary IO object" }),
 
@@ -277,6 +280,34 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
         .doc = "Raise MyError with a formatted message",
         .args = &.{ "msg", "code" },
     }),
+    .clear_error_after_raise = py.function(
+        clearErrorAfterRaise,
+        .{ .doc = "Raise, clear with py.clearError, and report whether an error remains" },
+    ),
+    .saved_error_restores_original = py.function(
+        savedErrorRestoresOriginal,
+        .{ .doc = "Save a pending error, let cleanup fail, and restore the original" },
+    ),
+    .saved_error_no_pending = py.function(
+        savedErrorNoPending,
+        .{ .doc = "Save and restore when no error is pending" },
+    ),
+    .saved_error_no_pending_explicit = py.function(
+        savedErrorNoPendingExplicit,
+        .{ .doc = "Explicitly restore a saved error when none was pending" },
+    ),
+    .new_stop_async_iteration = py.function(
+        newStopAsyncIteration,
+        .{ .doc = "Construct a StopAsyncIteration via py.newException" },
+    ),
+    .new_value_error = py.function(
+        newValueError,
+        .{ .doc = "Construct a ValueError with args via py.newException", .args = &.{ "msg", "code" } },
+    ),
+    .raise_new_value_error = py.function(
+        raiseNewValueError,
+        .{ .doc = "Raise a ValueError built via py.newException", .args = &.{ "msg", "code" } },
+    ),
     .get_del_count = py.function(getDelCount, .{ .doc = "Return __del__ call count" }),
     .reset_del_count = py.function(resetDelCount, .{ .doc = "Reset __del__ call count" }),
 
@@ -355,6 +386,12 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
         .{ .doc = "Return custom __new__ payload deinit call count" },
     ),
     .reset_newpayload_counts = py.function(resetNewPayloadCounts, .{ .doc = "Reset custom __new__ payload counters" }),
+    .clear_optional_check = py.function(
+        clearOptionalCheck,
+        .{ .doc = "Exercise py.clearOptional on object, list, and bytes optionals" },
+    ),
+    .get_direct_del_count = py.function(getDirectDelCount, .{ .doc = "Return direct payload __del__ count" }),
+    .reset_direct_del_count = py.function(resetDirectDelCount, .{ .doc = "Reset direct payload __del__ count" }),
 }).withAttrs(.{
     .VERSION = module_version,
     .DEFAULT_SIZE = default_size,
@@ -392,6 +429,8 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .DefaultsNewBox = DefaultsNewBox,
     .DefaultsCallable = DefaultsCallable,
     .NullableCompare = NullableCompare,
+    .DirectPayload = DirectPayload,
+    .NoPayloadReceiver = NoPayloadReceiver,
 }).withExceptions(.{
     .MyError = my_error,
     .QualifiedError = qualified_error,
@@ -576,6 +615,27 @@ fn bytesViewIsBuffer(data: py.BytesView) bool {
     var view = data;
     defer view.deinit();
     return view.isBuffer();
+}
+
+fn strOrBytesLen(input: py.StrOrBytes) !usize {
+    var value = input;
+    defer value.deinit();
+    return value.len();
+}
+
+fn strOrBytesCopy(input: py.StrOrBytes) !py.Bytes {
+    var value = input;
+    defer value.deinit();
+    return .fromSlice(try value.slice());
+}
+
+fn strOrBytesSum(input: py.StrOrBytes) !u64 {
+    var value = input;
+    defer value.deinit();
+    const bytes = try value.slice();
+    var total: u64 = 0;
+    for (bytes) |byte| total += byte;
+    return total;
 }
 
 fn ioRead(stream: py.Object, max_len: i64) !py.Bytes {
@@ -1204,6 +1264,67 @@ fn raiseMyErrorFmt(msg: []const u8, code: i64) py.PyError {
     return my_error.raiseFmt("bad input '{s}' ({d})", .{ msg, code });
 }
 
+fn clearErrorAfterRaise() !bool {
+    py.setError(.ValueError, "pending error");
+    if (!py.errorOccurred()) return py.raise(.RuntimeError, "expected a pending error");
+    py.clearError();
+    return py.errorOccurred();
+}
+
+fn savedErrorRestoresOriginal() py.PyError!void {
+    py.setError(.ValueError, "original error");
+    const saved = py.saveError();
+    defer saved.restore();
+    if (py.errorOccurred()) {
+        return py.raise(.RuntimeError, "saveError left an error pending");
+    }
+    py.setError(.RuntimeError, "cleanup error");
+    return error.PythonError;
+}
+
+fn savedErrorNoPending() !bool {
+    const saved = py.saveError();
+    defer saved.restore();
+    return !py.errorOccurred();
+}
+
+fn savedErrorNoPendingExplicit() !bool {
+    const saved = py.saveError();
+    if (py.errorOccurred()) return false;
+    saved.restore();
+    return !py.errorOccurred();
+}
+
+fn newStopAsyncIteration() !py.Object {
+    return py.newException(.StopAsyncIteration, .{});
+}
+
+fn newValueError(msg: []const u8, code: i64) !py.Object {
+    return py.newException(.ValueError, .{ msg, code });
+}
+
+fn raiseNewValueError(msg: []const u8, code: i64) !void {
+    const exc = try py.newException(.ValueError, .{ msg, code });
+    defer exc.deinit();
+    return py.raiseObject(.ValueError, exc.ptr);
+}
+
+fn clearOptionalCheck() !i64 {
+    var obj_slot: ?py.Object = try .from(@as(i64, 1));
+    var list_slot: ?py.List = try .fromSlice(i64, &.{ 1, 2, 3 });
+    var bytes_slot: ?py.Bytes = try .fromSlice("abc");
+    py.clearOptional(&obj_slot);
+    py.clearOptional(&list_slot);
+    py.clearOptional(&bytes_slot);
+    if (obj_slot != null or list_slot != null or bytes_slot != null) {
+        return py.raise(.RuntimeError, "clearOptional did not clear optional slots");
+    }
+    py.clearOptional(&obj_slot);
+    py.clearOptional(&list_slot);
+    py.clearOptional(&bytes_slot);
+    return 6;
+}
+
 fn getDelCount() usize {
     return del_count;
 }
@@ -1415,6 +1536,154 @@ fn payloadboxIsInstance(obj: py.Object) bool {
 fn payloadboxPayloadFromOrNull(obj: py.Object) ?i64 {
     const state = PayloadBox.payloadFromOrNull(obj) orelse return null;
     return state.value;
+}
+
+// ============================================================================
+// Direct *Payload receivers
+// ============================================================================
+
+var direct_del_count: usize = 0;
+
+const DirectState = struct {
+    value: i64 = 0,
+    count: i64 = 0,
+};
+
+// ziglint-ignore: Z006
+const DirectPayload: type = py.BaseClass("DirectPayload", "Class with direct *State receivers.", .{
+    .__init__ = py.method(directPayloadInit, .{
+        .doc = "Initialize direct payload state",
+        .args = &.{ "value", "extra" },
+        .defaults = &.{py.default(0)},
+    }),
+    .get = py.method(directPayloadGet, .{ .doc = "Return direct payload value" }),
+    .add = py.method(directPayloadAdd, .{
+        .doc = "Add delta and bias to the payload value",
+        .args = &.{ "delta", "bias" },
+        .defaults = &.{py.default(10)},
+    }),
+    .set = py.method(directPayloadSet, .{
+        .doc = "Set the payload value",
+        .args = &.{"value"},
+    }),
+    .value = py.property(.{
+        .doc = "Direct payload value property.",
+        .get = py.method(directPayloadGetValue, .{}),
+        .set = py.method(directPayloadSetValue, .{}),
+        .del = py.method(directPayloadDeleteValue, .{}),
+    }),
+    .return_self = py.method(directPayloadReturnSelf, .{
+        .doc = "Return Python self via hidden py_self",
+    }),
+    .inspect_self = py.method(directPayloadInspectSelf, .{
+        .doc = "Inspect Python self via hidden py_self",
+    }),
+    .self_add = py.method(directPayloadSelfAdd, .{
+        .doc = "Add delta and return Python self via hidden py_self",
+        .args = &.{"delta"},
+        .defaults = &.{py.default(1)},
+    }),
+    .__call__ = py.method(directPayloadCall, .{
+        .doc = "Callable direct payload",
+        .args = &.{ "value", "extra" },
+        .defaults = &.{py.default(1)},
+    }),
+    .__neg__ = py.method(directPayloadNeg, .{ .doc = "Negate the payload value" }),
+    .__len__ = py.method(directPayloadLen, .{ .doc = "Return the payload value as length" }),
+    .__eq__ = py.method(directPayloadEq, .{ .doc = "Compare payload values" }),
+    .__del__ = py.method(directPayloadDel, .{ .doc = "Track direct payload finalizer calls" }),
+}).withPayload(DirectState);
+
+fn directPayloadInit(state: *DirectState, value: i64, extra: i64) !void {
+    state.* = .{ .value = value + extra, .count = 1 };
+}
+
+fn directPayloadGet(state: *DirectState) !i64 {
+    return state.value;
+}
+
+fn directPayloadAdd(state: *DirectState, delta: i64, bias: i64) !i64 {
+    state.value += delta + bias;
+    state.count += 1;
+    return state.value;
+}
+
+fn directPayloadSet(state: *DirectState, value: i64) !void {
+    state.value = value;
+    state.count += 1;
+}
+
+fn directPayloadGetValue(state: *DirectState) !i64 {
+    return state.value;
+}
+
+fn directPayloadSetValue(state: *DirectState, value: i64) !void {
+    state.value = value;
+    state.count += 1;
+}
+
+fn directPayloadDeleteValue(state: *DirectState) !void {
+    state.value = -1;
+}
+
+fn directPayloadReturnSelf(_: *DirectState, py_self: py.Object) !py.Object {
+    return py_self.incref();
+}
+
+fn directPayloadInspectSelf(state: *DirectState, py_self: py.Object) !i64 {
+    try py_self.setAttr("seen_value", state.value);
+    return state.value;
+}
+
+fn directPayloadSelfAdd(
+    state: *DirectState,
+    py_self: py.Object,
+    delta: i64,
+) !py.Object {
+    state.value += delta;
+    state.count += 1;
+    try py_self.setAttr("last_added", delta);
+    return py_self.incref();
+}
+
+fn directPayloadCall(state: *DirectState, value: i64, extra: i64) !i64 {
+    state.value += value;
+    return value + extra;
+}
+
+fn directPayloadNeg(state: *DirectState) !i64 {
+    return -state.value;
+}
+
+fn directPayloadLen(state: *DirectState) !i64 {
+    if (state.value < 0) return py.raise(.ValueError, "length must be non-negative");
+    return state.value;
+}
+
+fn directPayloadEq(state: *DirectState, other: py.Object) !?bool {
+    if (!DirectPayload.isInstance(other)) return null;
+    const other_state = try DirectPayload.payloadFrom(other);
+    return state.value == other_state.value;
+}
+
+fn directPayloadDel(_: *DirectState) void {
+    direct_del_count += 1;
+}
+
+fn getDirectDelCount() usize {
+    return direct_del_count;
+}
+
+fn resetDirectDelCount() void {
+    direct_del_count = 0;
+}
+
+const NoPayloadReceiver = py.Class("NoPayloadReceiver", "Class without a payload using a payload handler.", .{
+    .read = py.method(noPayloadReceiverRead, .{ .doc = "Trigger the checked payload pointer error" }),
+});
+
+fn noPayloadReceiverRead(_: *DirectState) i64 {
+    return 0;
 }
 
 // Class with default argument values on __init__, methods, classmethod, and
@@ -1691,9 +1960,7 @@ const GcState = struct {
     }
 
     pub fn deinit(self: *GcState) void {
-        const ref = self.ref;
-        self.ref = null;
-        if (ref) |obj| obj.deinit();
+        py.clearOptional(&self.ref);
         gc_deinit_count += 1;
         self.* = undefined;
     }
@@ -1703,9 +1970,7 @@ const GcState = struct {
     }
 
     pub fn clear(self: *GcState) void {
-        const ref = self.ref;
-        self.ref = null;
-        if (ref) |obj| obj.deinit();
+        py.clearOptional(&self.ref);
         gc_clear_count += 1;
     }
 };

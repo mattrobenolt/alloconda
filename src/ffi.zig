@@ -224,6 +224,38 @@ pub fn classBaseSize() usize {
         @sizeOf(DefaultTypeStorage);
 }
 
+/// Offset from the start of an object to its inline payload storage.
+pub fn payloadOffset(alignment: usize) usize {
+    return mem.alignForward(usize, classBaseSize(), alignment);
+}
+
+/// Unchecked inline payload pointer for a known payload-class instance.
+pub fn payloadPtrFor(comptime Payload: type, obj: *c.PyObject) *Payload {
+    const offset = comptime payloadOffset(@alignOf(Payload));
+    const base_ptr: [*]u8 = @ptrCast(obj);
+    return @ptrCast(@alignCast(base_ptr + offset));
+}
+
+/// Checked inline payload pointer for a handler receiver.
+///
+/// Verifies the object's type basicsize covers the inline payload layout and
+/// raises TypeError instead of reading out of bounds when a handler is
+/// attached to the wrong class or a class without a payload.
+pub fn checkedPayloadPtr(comptime Payload: type, obj: *c.PyObject) errors.PyError!*Payload {
+    const offset = comptime payloadOffset(@alignOf(Payload));
+    const required = offset + @sizeOf(Payload);
+    const type_obj = PyType.typePtr(obj);
+    const basicsize = type_obj.tp_basicsize;
+    if (basicsize < 0 or @as(usize, @intCast(basicsize)) < required) {
+        return errors.raiseFmt(
+            .TypeError,
+            "object is too small to hold inline payload {s}",
+            .{@typeName(Payload)},
+        );
+    }
+    return payloadPtrFor(Payload, obj);
+}
+
 /// C API analog: PyObject_VisitManagedDict / PyObject_ClearManagedDict helpers.
 pub const PyManagedDict = if (@hasDecl(c, "PyObject_VisitManagedDict"))
     struct {

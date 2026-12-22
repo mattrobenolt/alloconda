@@ -174,6 +174,75 @@ fn box_get(self: py.Object) !i64 {
 }
 ```
 
+### Direct payload receivers
+
+Payload-class instance handlers can take `*Payload` as their first parameter
+instead of `self: py.Object`. The receiver points at the inline payload storage
+in the Python object, so there is no `payloadFrom` lookup in the handler body:
+
+```zig
+const BoxState = struct {
+    value: i64,
+};
+
+const Box = py.Class("Box", "Payload-backed class", .{
+    .__init__ = py.method(box_init, .{ .args = &.{"value"} }),
+    .get = py.method(box_get, .{}),
+    .value = py.property(.{
+        .doc = "Current payload value.",
+        .get = py.method(box_get, .{}),
+        .set = py.method(box_set, .{}),
+    }),
+}).withPayload(BoxState);
+
+fn box_init(state: *BoxState, value: i64) !void {
+    state.* = .{ .value = value };
+}
+
+fn box_get(state: *BoxState) !i64 {
+    return state.value;
+}
+
+fn box_set(state: *BoxState, value: i64) !void {
+    state.value = value;
+}
+```
+
+`*Payload` receivers work for `py.method`, `py.property` getters/setters/
+deleters, `__init__`, `__call__`, `__del__`, and unary/binary dunder slots.
+The wrapper resolves the pointer with the same layout as `payloadFrom` and
+checks the instance's `tp_basicsize` before reading; attaching such a handler to
+a class without a payload (or one too small for it) raises `TypeError` at call
+time instead of reading out of bounds. Existing `self: py.Object`,
+`?py.Object`, functions/staticmethods, and classmethod `cls: py.Object`
+receivers are unchanged.
+
+Add a hidden Python-self parameter by naming the second parameter `py_self`
+with type `py.Object` (or `?py.Object`); it is injected from the Python call
+and Python-visible arguments start after it:
+
+```zig
+fn box_add(state: *BoxState, py_self: py.Object, delta: i64) !py.Object {
+    state.value += delta;
+    try py_self.setAttr("last_delta", delta);
+    return py_self.incref();
+}
+
+const Box = py.Class("Box", "Payload-backed class", .{
+    .add = py.method(box_add, .{
+        .args = &.{"delta"},
+        .defaults = &.{py.default(1)},
+    }),
+}).withPayload(BoxState);
+```
+
+Both receiver parameters are excluded from `.args`, `.defaults`, and the
+Python-visible argument count. When comptime parameter names are unavailable
+(Zig 0.17.1 does not expose `param_names`), a second parameter typed
+`py.Object`/`?py.Object` after `*Payload` is treated as `py_self`; declare
+`.args` to disambiguate a visible `py.Object` argument. Fixed-arity dunder and
+property handlers disambiguate by total parameter count.
+
 To create an instance from Zig, use `Class.new()`:
 
 ```zig
@@ -241,9 +310,9 @@ fn widgetGetReadonly(self: py.Object) !i64 {
 
 Property handlers must be instance methods created with `py.method`:
 
-- `get`: `fn (self: py.Object) !T` (any supported return type)
-- `set`: `fn (self: py.Object, value: T) !void`
-- `del`: `fn (self: py.Object) !void`
+- `get`: `fn (self: py.Object) !T` or `fn (state: *Payload) !T`
+- `set`: `fn (self: py.Object, value: T) !void` or `fn (state: *Payload, value: T) !void`
+- `del`: `fn (self: py.Object) !void` or `fn (state: *Payload) !void`
 
 At least one of `get`, `set`, or `del` is required. Get-only, set-only, and
 delete-only properties are supported. Assigning to a property without a setter,
@@ -282,9 +351,7 @@ const State = struct {
     }
 
     pub fn deinit(self: *State) void {
-        const child = self.child;
-        self.child = null;
-        if (child) |obj| obj.deinit();
+        py.clearOptional(&self.child);
         self.* = undefined;
     }
 
@@ -293,9 +360,7 @@ const State = struct {
     }
 
     pub fn clear(self: *State) void {
-        const child = self.child;
-        self.child = null;
-        if (child) |obj| obj.deinit();
+        py.clearOptional(&self.child);
     }
 };
 ```
@@ -327,6 +392,10 @@ const State = struct {
 - When releasing owned Python references, clear or replace the payload field
   before releasing the old reference (`Py_CLEAR`/`Py_SETREF` order). A
   reentrant `__del__` can otherwise observe a dangling reference.
+  `py.clearOptional(&slot)` implements this order for optional slots (`?py.Object` and
+  generic optionals whose child declares `deinit`, such as `?py.List` or
+  `?py.Bytes`): it copies the value out, sets the slot to null, then deinits
+  the old value.
 - Payloads without any hooks keep the existing allocation and deallocation
   paths with no added GC tracking or callbacks.
 
@@ -453,6 +522,28 @@ the fully qualified name. Use `ParseError.new(.{msg})` to construct an instance,
 `ParseError.typeObject()` for an owned reference to the registered type. Calling
 these before registration raises a safe `RuntimeError`.
 
+## Error helpers
+
+- `py.clearError()` clears the current Python error indicator (`PyErr_Clear`).
+- `py.saveError()` captures the pending Python exception and clears it,
+  returning a `py.SavedError` guard. The common cleanup pattern is:
+
+  ```zig
+  const saved = py.saveError();
+  defer saved.restore();
+  ```
+
+  `restore()` puts the saved exception back (replacing any error raised during
+  cleanup) and is a no-op when no exception was saved. It uses
+  `PyErr_GetRaisedException`/`PyErr_SetRaisedException` on Python 3.12+ and
+  falls back to `PyErr_Fetch`/`PyErr_Restore` on Python 3.11. Use
+  `saved.discard()` instead of `restore()` to release the saved references
+  without restoring.
+- `py.newException(kind, args)` constructs a built-in exception instance with
+  the given arguments, for example `py.newException(.StopAsyncIteration, .{})`
+  or `py.newException(.ValueError, .{ "bad input", 42 })`. Raise the resulting
+  object with `py.raiseObject(kind, exc.ptr)` if needed.
+
 ## Releasing the GIL and checking signals
 
 Use `py.Gil.release()` to let other Python threads run during blocking or
@@ -495,7 +586,26 @@ Prefer the alloconda wrapper types (`py.Object`, `py.List`, `py.Dict`, `py.Tuple
 calls. Use `py.ffi.c` only when the wrappers do not expose what you need. For
 bytes-like inputs, `py.Bytes.fromObjectOwned` accepts bytes or buffer-capable
 objects, copying when needed to return owned bytes. Use `py.BytesView` for
-zero-copy access to bytes or buffer-backed inputs. `py.Sequence` wraps
+zero-copy access to bytes or buffer-backed inputs. `py.StrOrBytes` accepts
+`str`, `bytes`, `bytearray`, or `memoryview`: unicode inputs borrow the UTF-8
+slice, while bytes-like inputs own a `BytesView`/buffer view released by
+`deinit()`:
+
+```zig
+fn length(value: py.StrOrBytes) !usize {
+    var input = value;
+    defer input.deinit();
+    return input.len();
+}
+
+fn copyBytes(value: py.StrOrBytes) !py.Bytes {
+    var input = value;
+    defer input.deinit();
+    return .fromSlice(try input.slice());
+}
+```
+
+`py.Sequence` wraps
 `PySequence_Fast` for list/tuple iteration, `py.Iterator` wraps
 `PyObject_GetIter`/`PyIter_Next`, and `Object.mappingItems()` wraps
 `PyMapping_Items`. In payload `traverse` hooks, `py.visit(obj, visit, arg)` and

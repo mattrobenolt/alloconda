@@ -85,6 +85,48 @@ class TestBytesView:
             allotest.bytes_view_len("not-bytes")  # ty: ignore[invalid-argument-type]
 
 
+class TestStrOrBytes:
+    """Test py.StrOrBytes wrapper for str and bytes-like inputs."""
+
+    def test_str(self) -> None:
+        assert allotest.str_or_bytes_len("hello") == 5
+        assert allotest.str_or_bytes_copy("hello") == b"hello"
+        assert allotest.str_or_bytes_copy("unicode: \u00e9") == "unicode: \u00e9".encode()
+        assert allotest.str_or_bytes_len("") == 0
+        assert allotest.str_or_bytes_sum("abc") == ord("a") + ord("b") + ord("c")
+
+    def test_bytes(self) -> None:
+        assert allotest.str_or_bytes_len(b"hello") == 5
+        assert allotest.str_or_bytes_copy(b"hello") == b"hello"
+        assert allotest.str_or_bytes_sum(b"\x01\x02\x03") == 6
+
+    def test_bytearray(self) -> None:
+        assert allotest.str_or_bytes_len(bytearray(b"hello")) == 5
+        assert allotest.str_or_bytes_copy(bytearray(b"hello")) == b"hello"
+        assert allotest.str_or_bytes_sum(bytearray(b"\x01\x02\x03")) == 6
+
+    def test_memoryview(self) -> None:
+        assert allotest.str_or_bytes_len(memoryview(b"hello")) == 5
+        assert allotest.str_or_bytes_copy(memoryview(b"hello")[1:4]) == b"ell"
+        assert allotest.str_or_bytes_sum(memoryview(b"\x01\x02\x03")) == 6
+
+    def test_type_error(self) -> None:
+        with pytest.raises(TypeError, match="expected str, bytes, bytearray, or memoryview"):
+            allotest.str_or_bytes_len(123)  # ty: ignore[invalid-argument-type]
+        with pytest.raises(TypeError, match="expected str, bytes, bytearray, or memoryview"):
+            allotest.str_or_bytes_copy(["not", "bytes"])  # ty: ignore[invalid-argument-type]
+
+    def test_deinit_releases_buffer_view(self) -> None:
+        data = bytearray(b"abc")
+        assert allotest.str_or_bytes_copy(data) == b"abc"
+        data.append(ord("d"))
+        assert data == bytearray(b"abcd")
+        data2 = bytearray(b"xyz")
+        assert allotest.str_or_bytes_len(data2) == 3
+        data2.extend(b"!")
+        assert data2 == bytearray(b"xyz!")
+
+
 class TestIntConversion:
     """Test integer conversion helpers."""
 

@@ -1645,17 +1645,11 @@ fn payloadHooks(comptime Payload: type) PayloadHooks {
 }
 
 fn payloadOffset(info: PayloadInfo) usize {
-    return mem.alignForward(usize, ffi.classBaseSize(), info.alignment);
+    return ffi.payloadOffset(info.alignment);
 }
 
 fn payloadPtrFor(comptime Payload: type, obj: *c.PyObject) *Payload {
-    const info: PayloadInfo = .{
-        .size = @sizeOf(Payload),
-        .alignment = @alignOf(Payload),
-    };
-    const offset = comptime payloadOffset(info);
-    const base_ptr: [*]u8 = @ptrCast(obj);
-    return @ptrCast(@alignCast(base_ptr + offset));
+    return ffi.payloadPtrFor(Payload, obj);
 }
 
 fn classBasicSize(payload_info: ?PayloadInfo) usize {

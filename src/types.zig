@@ -428,6 +428,59 @@ pub const BytesView = struct {
     }
 };
 
+/// Wrapper for `str | bytes | bytearray | memoryview` inputs as bytes.
+///
+/// Unicode strings are borrowed as UTF-8 slices (the Python object must
+/// outlive the wrapper). Bytes-like objects are held through a `BytesView`
+/// that owns an incremented reference or an exported buffer view.
+pub const StrOrBytes = struct {
+    len_value: usize,
+    storage: Storage,
+
+    const Storage = union(enum) {
+        unicode: []const u8,
+        view: BytesView,
+    };
+
+    /// Wrap a unicode string or bytes-like object.
+    pub fn fromObject(obj: Object) PyError!StrOrBytes {
+        if (obj.isUnicode()) {
+            const bytes = try PyUnicode.slice(obj.ptr);
+            return .{ .len_value = bytes.len, .storage = .{ .unicode = bytes } };
+        }
+        if (!obj.isBytes() and !obj.isBuffer()) {
+            return raise(.TypeError, "expected str, bytes, bytearray, or memoryview");
+        }
+        var view: BytesView = try .fromObject(obj);
+        errdefer view.deinit();
+        return .{ .len_value = view.len(), .storage = .{ .view = view } };
+    }
+
+    /// Return the byte length.
+    pub fn len(self: *const StrOrBytes) usize {
+        return self.len_value;
+    }
+
+    /// Borrow the underlying bytes as a slice (valid while the wrapper lives).
+    pub fn slice(self: *const StrOrBytes) PyError![]const u8 {
+        return switch (self.storage) {
+            .unicode => |bytes| bytes,
+            .view => |view| view.slice(),
+        };
+    }
+
+    /// Release owned bytes or buffer-view references; no-op for strings.
+    pub fn deinit(self: StrOrBytes) void {
+        switch (self.storage) {
+            .unicode => {},
+            .view => |view| {
+                var owned = view;
+                owned.deinit();
+            },
+        }
+    }
+};
+
 /// Wrapper for Python binary reader objects via std.Io.Reader.
 pub const IoReader = struct {
     obj: Object,
@@ -1596,6 +1649,7 @@ pub fn fromPy(comptime T: type, obj: ?*c.PyObject) PyError!T {
         Object => Object.borrowed(ptr),
         Bytes => try Bytes.fromObject(.borrowed(ptr)),
         BytesView => try BytesView.fromObject(.borrowed(ptr)),
+        StrOrBytes => try StrOrBytes.fromObject(.borrowed(ptr)),
         Long => try Long.fromObject(.borrowed(ptr)),
         // BigInt/Int disabled for now; revisit once allocator boundary is explicit.
         Buffer => try Buffer.fromObject(.borrowed(ptr)),
@@ -1746,6 +1800,38 @@ pub fn visit(obj: Object, visit_fn: c.visitproc, arg: ?*anyopaque) c_int {
 pub fn visitOptional(obj: ?Object, visit_fn: c.visitproc, arg: ?*anyopaque) c_int {
     const value = obj orelse return 0;
     return visit(value, visit_fn, arg);
+}
+
+/// Clear an optional owning slot using `Py_CLEAR` order.
+///
+/// Reads the optional value, sets the slot to null, then releases the old
+/// value through its `deinit` method. Reentrant code triggered while
+/// releasing observes an already-null slot.
+pub fn clearOptional(slot: anytype) void {
+    const SlotPtr = @TypeOf(slot);
+    const ptr_info = @typeInfo(SlotPtr);
+    if (ptr_info != .pointer or ptr_info.pointer.size != .one) {
+        @compileError("clearOptional expects a pointer to an optional value");
+    }
+    const Optional = ptr_info.pointer.child;
+    const optional_info = @typeInfo(Optional);
+    if (optional_info != .optional) {
+        @compileError("clearOptional expects a pointer to an optional value");
+    }
+    const Child = optional_info.optional.child;
+    const has_deinit = switch (@typeInfo(Child)) {
+        .@"struct", .@"union", .@"enum", .@"opaque" => @hasDecl(Child, "deinit"),
+        else => false,
+    };
+    if (comptime !has_deinit) {
+        @compileError(fmt.comptimePrint(
+            "clearOptional requires {s} to declare deinit",
+            .{@typeName(Child)},
+        ));
+    }
+    var old = slot.*;
+    slot.* = null;
+    if (old) |*value| value.deinit();
 }
 
 /// Check if a type is optional.

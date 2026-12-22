@@ -13,6 +13,9 @@ pub const setError = errors.setError;
 pub const raiseObject = errors.raiseObject;
 pub const reraise = errors.reraise;
 pub const errorOccurred = errors.errorOccurred;
+pub const clearError = errors.clearError;
+pub const SavedError = errors.SavedError;
+pub const saveError = errors.saveError;
 pub const checkSignals = errors.checkSignals;
 pub const raiseError = errors.raiseError;
 pub const MakeErrorWrapper = errors.MakeErrorWrapper;
@@ -44,6 +47,7 @@ const types = @import("types.zig");
 pub const Object = types.Object;
 pub const Bytes = types.Bytes;
 pub const BytesView = types.BytesView;
+pub const StrOrBytes = types.StrOrBytes;
 pub const IoReader = types.IoReader;
 pub const IoWriter = types.IoWriter;
 pub const Buffer = types.Buffer;
@@ -70,5 +74,14 @@ pub const none = types.none;
 pub const notImplemented = types.notImplemented;
 pub const visit = types.visit;
 pub const visitOptional = types.visitOptional;
+pub const clearOptional = types.clearOptional;
+
+/// Instantiate a built-in Python exception with the given arguments.
+///
+/// Example: `py.newException(.ValueError, .{ "bad input", 42 })` or
+/// `py.newException(.StopAsyncIteration, .{})`.
+pub fn newException(comptime kind: Exception, args: anytype) PyError!Object {
+    return Object.borrowed(errors.exceptionPtr(kind)).call(args);
+}
 
 // TODO: BigInt/Int disabled for now; revisit once allocator boundary is explicit.

@@ -207,3 +207,10 @@ class TestRefCount:
         del result
         gc.collect()
         assert sys.getrefcount(obj) == initial_count
+
+
+class TestClearOptional:
+    """Test py.clearOptional on generic optional owning slots."""
+
+    def test_clear_optional_object_list_bytes(self) -> None:
+        assert allotest.clear_optional_check() == 6

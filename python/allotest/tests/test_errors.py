@@ -5,6 +5,36 @@ import pytest
 import allotest
 
 
+class TestErrorHelpers:
+    """Test py.clearError, SavedError, and py.newException."""
+
+    def test_clear_error_clears_pending_exception(self) -> None:
+        assert allotest.clear_error_after_raise() is False
+
+    def test_saved_error_restores_original_after_cleanup_error(self) -> None:
+        with pytest.raises(ValueError, match="original error"):
+            allotest.saved_error_restores_original()
+
+    def test_saved_error_no_pending(self) -> None:
+        assert allotest.saved_error_no_pending() is True
+        assert allotest.saved_error_no_pending_explicit() is True
+
+    def test_new_exception_stop_async_iteration(self) -> None:
+        exc = allotest.new_stop_async_iteration()
+        assert isinstance(exc, StopAsyncIteration)
+        assert exc.args == ()
+
+    def test_new_exception_value_error_with_args(self) -> None:
+        exc = allotest.new_value_error("bad value", 7)
+        assert isinstance(exc, ValueError)
+        assert exc.args == ("bad value", 7)
+
+    def test_raise_new_exception_value_error_with_args(self) -> None:
+        with pytest.raises(ValueError) as exc_info:
+            allotest.raise_new_value_error("bad value", 7)
+        assert exc_info.value.args == ("bad value", 7)
+
+
 class TestExceptionTypes:
     """Test that each exception type can be raised correctly."""
 

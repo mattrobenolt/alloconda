@@ -104,6 +104,77 @@ pub inline fn errorOccurred() bool {
     return c.PyErr_Occurred() != null;
 }
 
+/// Clear the current Python exception indicator.
+pub inline fn clearError() void {
+    c.PyErr_Clear();
+}
+
+fn hasRaisedExceptionApi() bool {
+    return @hasDecl(c, "PyErr_GetRaisedException") and @hasDecl(c, "PyErr_SetRaisedException");
+}
+
+fn ptrFromC(ptr: [*c]c.PyObject) ?*c.PyObject {
+    return if (ptr == null) null else @as(*c.PyObject, @ptrCast(ptr));
+}
+
+/// Saved Python exception state returned by `saveError`.
+///
+/// `saveError()` captures and clears the currently pending exception. Call
+/// `restore()` once to put it back; restoring when nothing was saved is a
+/// no-op. Use `discard()` only when intentionally dropping the saved error.
+pub const SavedError = struct {
+    exc: ?*c.PyObject = null,
+    type_obj: ?*c.PyObject = null,
+    value_obj: ?*c.PyObject = null,
+    traceback_obj: ?*c.PyObject = null,
+
+    /// Restore the saved exception, if any, replacing any current error.
+    pub fn restore(self: SavedError) void {
+        if (comptime hasRaisedExceptionApi()) {
+            const exc = self.exc orelse return;
+            if (c.PyErr_Occurred() != null) c.PyErr_Clear();
+            c.PyErr_SetRaisedException(exc);
+        } else {
+            if (self.type_obj == null and self.value_obj == null and self.traceback_obj == null) return;
+            if (c.PyErr_Occurred() != null) c.PyErr_Clear();
+            c.PyErr_Restore(self.type_obj, self.value_obj, self.traceback_obj);
+        }
+    }
+
+    /// Release saved references without restoring the exception.
+    pub fn discard(self: SavedError) void {
+        if (comptime hasRaisedExceptionApi()) {
+            if (self.exc) |exc| c.Py_DecRef(exc);
+        } else {
+            if (self.type_obj) |obj| c.Py_DecRef(obj);
+            if (self.value_obj) |obj| c.Py_DecRef(obj);
+            if (self.traceback_obj) |obj| c.Py_DecRef(obj);
+        }
+    }
+};
+
+/// Save and clear the current Python exception.
+///
+/// The common cleanup pattern is:
+/// ```zig
+/// const saved = py.saveError();
+/// defer saved.restore();
+/// ```
+pub fn saveError() SavedError {
+    if (comptime hasRaisedExceptionApi()) {
+        return .{ .exc = ptrFromC(c.PyErr_GetRaisedException()) };
+    }
+    var type_ptr: [*c]c.PyObject = null;
+    var value_ptr: [*c]c.PyObject = null;
+    var traceback_ptr: [*c]c.PyObject = null;
+    c.PyErr_Fetch(&type_ptr, &value_ptr, &traceback_ptr);
+    return .{
+        .type_obj = ptrFromC(type_ptr),
+        .value_obj = ptrFromC(value_ptr),
+        .traceback_obj = ptrFromC(traceback_ptr),
+    };
+}
+
 /// Check for pending signals and invoke their Python handlers.
 ///
 /// Returns error.PythonError when a signal handler raises (for example

@@ -8,6 +8,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Direct `*Payload` receivers for payload-class instance handlers:
+  `py.method`, `py.property` getters/setters/deleters, `__init__`, `__call__`,
+  `__del__`, and unary/binary dunder slots can take `*Payload` as the first
+  parameter instead of `self: py.Object`; the wrapper derives the payload type
+  from the handler and resolves the inline payload pointer with a runtime
+  `tp_basicsize` check that raises `TypeError` for wrong or payload-less
+  classes. An optional hidden Python-self parameter named `py_self` with type
+  `py.Object` or `?py.Object` can follow `*Payload` and is injected from the
+  call without shifting Python-visible arguments, `.args`, or `.defaults`.
+  Existing `Object`/`?Object` receivers, classmethod `cls`, functions, and
+  staticmethods are unchanged.
+- `py.StrOrBytes` wrapper for `str | bytes | bytearray | memoryview` inputs
+  with `fromObject`, `slice`, `len`, and `deinit`: unicode strings borrow their
+  UTF-8 slice and bytes-like inputs own a `BytesView`/buffer view that `deinit`
+  releases.
+- Error helpers: `py.clearError()` (`PyErr_Clear`), `py.SavedError` +
+  `py.saveError()` saving and clearing the pending exception with
+  `restore()`/`discard()` (`PyErr_Get/SetRaisedException` on Python 3.12+ with
+  `PyErr_Fetch/Restore` fallback on 3.11), and
+  `py.newException(kind, args)` for constructing built-in exceptions with
+  arguments.
+- `py.clearOptional(slot)` implementing `Py_CLEAR` order for optional slots:
+  copies the value out, sets the slot to null, then calls `deinit` on the old
+  value. Supports `*?py.Object` and generic optionals whose child has
+  `deinit`, such as `*?py.List` and `*?py.Bytes`.
+
 - Default argument values for bound methods
   ([#3](https://github.com/mattrobenolt/alloconda/issues/3)):
   `py.default(value)` creates a comptime `py.DefaultValue` from `null`,
