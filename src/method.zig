@@ -143,9 +143,27 @@ pub fn default(value: anytype) DefaultValue {
 pub const MethodOptions = struct {
     name: ?[:0]const u8 = null,
     doc: ?[:0]const u8 = null,
+    /// Python-visible parameter names in declaration order. When omitted, the
+    /// binding accepts positional arguments only and rejects keyword arguments.
+    ///
+    /// Entries may use Python-style signature markers:
+    /// - `"/"` marks the parameters before it as positional-only.
+    /// - `"*"` marks the parameters after it as keyword-only.
+    /// - `"*name"` captures extra positional arguments as a `py.Tuple` (or
+    ///   `?py.Tuple`, which receives `null` when no extra arguments are passed).
+    /// - `"**name"` captures extra keyword arguments as a `py.Dict` (or
+    ///   `?py.Dict`, which receives `null` when no extra keywords are passed).
+    ///
+    /// Marker entries do not consume a Zig handler parameter. Each named or
+    /// capture entry maps to the next Python-visible handler parameter,
+    /// excluding hidden `self`/`cls` and `py_self` receivers. For example,
+    /// `.args = &.{ "a", "/", "b", "*", "c", "**kwargs" }` binds
+    /// `fn(a, b, c, kwargs)` like `def f(a, /, b, *, c, **kwargs)`.
     args: ?[]const [:0]const u8 = null,
-    /// Default values for trailing parameters, excluding `self`/`cls`.
-    /// The array maps to the last `defaults.len` parameters.
+    /// Default values for trailing named parameters, excluding `self`/`cls`,
+    /// `py_self`, and variadic capture parameters. The array maps to the last
+    /// `defaults.len` named parameters in declaration order (including
+    /// positional-only and keyword-only parameters).
     defaults: ?[]const DefaultValue = null,
     /// Inject the Python `self` object as a hidden second parameter. Only
     /// valid for instance methods whose first parameter is a `*Payload`
@@ -411,7 +429,14 @@ pub fn callSlotFromSpec(
     const func = spec.func;
     const options = spec.options;
     validateArgNames(func, options.args, kind, options.py_self);
-    validateDefaultsFor(func, options.defaults, kind, options.py_self, options.name orelse "__call__");
+    validateDefaultsFor(
+        func,
+        options.args,
+        options.defaults,
+        kind,
+        options.py_self,
+        options.name orelse "__call__",
+    );
 
     const Wrapper = CallWrapperType(func, options.args, options.defaults, true, options.py_self);
     return @ptrCast(@constCast(&Wrapper.call));
@@ -783,7 +808,7 @@ fn buildMethodDef(
     const name = options.name orelse cstr(field_name);
     const include_self = kind.includesSelf();
     validateArgNames(func, options.args, kind, options.py_self);
-    validateDefaultsFor(func, options.defaults, kind, options.py_self, name);
+    validateDefaultsFor(func, options.args, options.defaults, kind, options.py_self, name);
     const mode = comptime compareMethodMode(field_name);
     const Wrapper = WrapperType(func, options.args, options.defaults, include_self, options.py_self, mode);
 
@@ -1675,17 +1700,19 @@ fn callImplKw(
 ) PyError!?*c.PyObject {
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
     const params = fn_info.param_types;
+    const sig = comptime parseSignature(arg_names);
 
     const param_type_list = comptime paramTypes(params);
     const arg_offset = comptime hiddenReceiverCount(func, include_self, py_self);
     const arg_type_list = comptime argTypes(param_type_list, arg_offset);
-    const min_args = comptime requiredArgCount(arg_type_list, defaults);
-    const defaults_len = comptime defaultsCount(defaults);
-    const first_default = arg_type_list.len - defaults_len;
-
-    if (arg_type_list.len != arg_names.len) {
+    if (sig.param_count != arg_type_list.len) {
         @compileError("arg_names must match parameter count");
     }
+
+    const defaults_len = comptime defaultsCount(defaults);
+    const first_default = sig.named_count - defaults_len;
+    const min_args = comptime minRequiredPositional(arg_type_list, sig, defaults);
+    const max_positional = sig.positional_count;
 
     var default_objs: [defaults_len]?*c.PyObject = undefined;
     inline for (&default_objs) |*slot| slot.* = null;
@@ -1698,61 +1725,124 @@ fn callImplKw(
     var tuple: meta.ArgsTuple(@TypeOf(func)) = undefined;
     try assignReceiver(func, include_self, py_self, self_obj, &tuple);
 
-    var values: [arg_type_list.len]?*c.PyObject = @splat(null);
-    var filled: [arg_type_list.len]bool = @splat(false);
+    var values: [sig.param_count]?*c.PyObject = @splat(null);
+    var filled: [sig.param_count]bool = @splat(false);
 
     const args_obj = args;
     const got: usize = if (args_obj) |obj| try PyTuple.size(obj) else 0;
 
-    if (got > arg_type_list.len) {
-        return setArgCountError(min_args, arg_type_list.len, got);
+    if (got > max_positional and sig.varargs_entry == null) {
+        if (comptime sig.keyword_only_count > 0) {
+            return setKeywordOnlyPositionalError(firstKeywordOnlyName(sig));
+        }
+        return setArgCountError(min_args, max_positional, got);
     }
 
-    for (values[0..got], 0..) |*slot, i| {
+    const positional_take = @min(got, max_positional);
+    for (0..positional_take) |i| {
         const item = try PyTuple.getItem(args_obj.?, i);
-        slot.* = item;
+        values[i] = item;
         filled[i] = true;
     }
 
+    var capture: ?*c.PyObject = null;
+    defer if (capture) |obj| PyObject.decRef(obj);
     if (kwargs) |kw| {
         var pos: c.Py_ssize_t = 0;
         while (PyDict.next(kw, &pos)) |entry| {
             const key_slice = try PyUnicode.slice(entry.key);
             var matched = false;
 
-            inline for (arg_names, 0..) |name, i| {
-                if (mem.eql(u8, key_slice, name)) {
-                    if (filled[i]) {
-                        return setDuplicateArgError(name);
+            inline for (sig.entries) |param| {
+                if (comptime (param.is_param and isKeywordMatchableKind(param.kind))) {
+                    if (mem.eql(u8, key_slice, param.name)) {
+                        if (filled[param.param_index]) {
+                            return setDuplicateArgError(param.name);
+                        }
+                        values[param.param_index] = entry.value;
+                        filled[param.param_index] = true;
+                        matched = true;
+                        break;
                     }
-                    values[i] = entry.value;
-                    filled[i] = true;
-                    matched = true;
-                    break;
                 }
             }
 
             if (!matched) {
-                return setUnexpectedKeywordError(key_slice);
+                inline for (sig.entries) |param| {
+                    if (comptime (param.is_param and param.kind == .positional_only)) {
+                        if (mem.eql(u8, key_slice, param.name)) {
+                            if (comptime sig.varkw_entry == null) {
+                                return setPositionalOnlyKeywordError(param.name);
+                            }
+                            if (capture == null) capture = try PyDict.new();
+                            try PyDict.setItem(capture.?, entry.key, entry.value);
+                            matched = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (!matched) {
+                if (comptime sig.varkw_entry != null) {
+                    if (capture == null) capture = try PyDict.new();
+                    try PyDict.setItem(capture.?, entry.key, entry.value);
+                } else {
+                    return setUnexpectedKeywordError(key_slice);
+                }
             }
         }
     }
 
-    inline for (arg_type_list, 0..) |T, i| {
-        const param_index = i + arg_offset;
-        if (filled[i]) {
-            const item = values[i].?;
-            const value = try fromPy(T, item);
-            tuple[param_index] = value;
-        } else if (comptime hasDefault(defaults, arg_type_list.len, i)) {
-            const default_value = comptime defaultForParam(defaults, arg_type_list.len, i).?;
-            const default_obj = try default_value.toPyObject();
-            default_objs[i - first_default] = default_obj;
-            tuple[param_index] = try fromPy(T, default_obj);
-        } else if (comptime isOptionalType(T)) {
-            tuple[param_index] = null;
-        } else {
-            return setMissingArgError(arg_names[i]);
+    var varargs_obj: ?*c.PyObject = null;
+    defer if (varargs_obj) |obj| PyObject.decRef(obj);
+
+    inline for (sig.entries) |param| {
+        if (comptime !param.is_param) continue;
+        const param_type = arg_type_list[param.param_index];
+        const tuple_index = arg_offset + param.param_index;
+        switch (comptime param.kind) {
+            .positional_only, .positional_or_keyword, .keyword_only => {
+                if (filled[param.param_index]) {
+                    tuple[tuple_index] = try fromPy(param_type, values[param.param_index].?);
+                } else if (comptime param.named_index >= first_default) {
+                    const default_index = comptime param.named_index - first_default;
+                    const default_value = comptime defaults.?[default_index];
+                    const default_obj = try default_value.toPyObject();
+                    default_objs[default_index] = default_obj;
+                    tuple[tuple_index] = try fromPy(param_type, default_obj);
+                } else if (comptime isOptionalType(param_type)) {
+                    tuple[tuple_index] = null;
+                } else if (comptime param.kind == .keyword_only) {
+                    return setMissingKeywordOnlyArgError(param.name);
+                } else {
+                    return setMissingArgError(param.name);
+                }
+            },
+            .varargs => {
+                const extra_count = if (got > max_positional) got - max_positional else 0;
+                if (extra_count == 0 and comptime isOptionalType(param_type)) {
+                    tuple[tuple_index] = null;
+                } else {
+                    varargs_obj = try PyTuple.new(extra_count);
+                    for (0..extra_count) |i| {
+                        const item = try PyTuple.getItem(args_obj.?, max_positional + i);
+                        PyObject.incRef(item);
+                        try PyTuple.setItem(varargs_obj.?, i, item);
+                    }
+                    tuple[tuple_index] = types.Tuple.borrowed(varargs_obj.?);
+                }
+            },
+            .varkw => {
+                if (capture) |captured| {
+                    tuple[tuple_index] = types.Dict.borrowed(captured);
+                } else if (comptime isOptionalType(param_type)) {
+                    tuple[tuple_index] = null;
+                } else {
+                    capture = try PyDict.new();
+                    tuple[tuple_index] = types.Dict.borrowed(capture.?);
+                }
+            },
         }
     }
 
@@ -1867,6 +1957,267 @@ fn rejectUnexpectedKwargs(kwargs: ?*c.PyObject) PyError!void {
     }
 }
 
+/// Kinds of Python-visible parameters described by `.args`.
+const ParamKind = enum {
+    positional_only,
+    positional_or_keyword,
+    keyword_only,
+    varargs,
+    varkw,
+};
+
+fn isNamedParamKind(comptime kind: ParamKind) bool {
+    return switch (kind) {
+        .positional_only, .positional_or_keyword, .keyword_only => true,
+        .varargs, .varkw => false,
+    };
+}
+
+fn isKeywordMatchableKind(comptime kind: ParamKind) bool {
+    return kind == .positional_or_keyword or kind == .keyword_only;
+}
+
+const SignatureMarker = enum { none, positional_only, keyword_only };
+
+const SignatureEntry = struct {
+    /// Underlying name without leading `*`/`**`; empty for separator markers.
+    name: []const u8 = "",
+    kind: ParamKind = .positional_or_keyword,
+    /// Index into the Python-visible handler parameter list.
+    param_index: usize = 0,
+    /// Index among named parameters in declaration order.
+    named_index: usize = 0,
+    marker: SignatureMarker = .none,
+    is_param: bool = true,
+};
+
+fn Signature(comptime count: usize) type {
+    return struct {
+        entries: [count]SignatureEntry,
+        param_count: usize,
+        positional_only_count: usize,
+        positional_count: usize,
+        keyword_only_count: usize,
+        named_count: usize,
+        varargs_entry: ?usize,
+        varkw_entry: ?usize,
+    };
+}
+
+fn parseSignature(comptime args: []const [:0]const u8) Signature(args.len) {
+    var posonly_marker_index: ?usize = null;
+    inline for (args, 0..) |raw, i| {
+        if (mem.eql(u8, raw, "/")) {
+            if (posonly_marker_index != null) {
+                @compileError(".args may contain at most one '/' marker");
+            }
+            posonly_marker_index = i;
+        }
+    }
+
+    var entries: [args.len]SignatureEntry = undefined;
+    var param_count: usize = 0;
+    var positional_count: usize = 0;
+    var positional_only_count: usize = 0;
+    var keyword_only_count: usize = 0;
+    var named_count: usize = 0;
+    var varargs_entry: ?usize = null;
+    var varkw_entry: ?usize = null;
+    var seen_star = false;
+    var seen_bare_star = false;
+    var seen_varkw = false;
+
+    inline for (args, 0..) |raw, i| {
+        if (seen_varkw) {
+            @compileError("'**' capture must be the last entry in .args");
+        }
+        if (mem.eql(u8, raw, "/")) {
+            if (seen_star) {
+                @compileError("'/' must appear before '*' or '*args'");
+            }
+            if (positional_count == 0) {
+                @compileError("'/' must follow at least one positional parameter");
+            }
+            positional_only_count = positional_count;
+            entries[i] = .{ .is_param = false, .marker = .positional_only };
+            continue;
+        }
+        if (mem.eql(u8, raw, "*")) {
+            if (seen_star) {
+                @compileError(".args may contain at most one '*' or '*args' separator");
+            }
+            seen_star = true;
+            seen_bare_star = true;
+            entries[i] = .{ .is_param = false, .marker = .keyword_only };
+            continue;
+        }
+        if (mem.startsWith(u8, raw, "**")) {
+            const name = raw[2..];
+            if (name.len == 0 or name[0] == '*') {
+                @compileError("'**' capture name must be a non-empty identifier");
+            }
+            entries[i] = .{
+                .name = name,
+                .kind = .varkw,
+                .param_index = param_count,
+                .is_param = true,
+            };
+            varkw_entry = i;
+            param_count += 1;
+            seen_varkw = true;
+            continue;
+        }
+        if (mem.startsWith(u8, raw, "*")) {
+            if (seen_star) {
+                @compileError(".args may contain at most one '*' or '*args' separator");
+            }
+            const name = raw[1..];
+            if (name.len == 0 or name[0] == '*') {
+                @compileError("'*' capture name must be a non-empty identifier");
+            }
+            entries[i] = .{
+                .name = name,
+                .kind = .varargs,
+                .param_index = param_count,
+                .is_param = true,
+            };
+            varargs_entry = i;
+            param_count += 1;
+            seen_star = true;
+            continue;
+        }
+        if (raw.len == 0) {
+            @compileError("arg_names entries must be non-empty");
+        }
+        const kind: ParamKind = if (seen_star)
+            .keyword_only
+        else if (posonly_marker_index != null and i < posonly_marker_index.?)
+            .positional_only
+        else
+            .positional_or_keyword;
+        entries[i] = .{
+            .name = raw,
+            .kind = kind,
+            .param_index = param_count,
+            .named_index = named_count,
+            .is_param = true,
+        };
+        param_count += 1;
+        named_count += 1;
+        switch (kind) {
+            .keyword_only => keyword_only_count += 1,
+            else => positional_count += 1,
+        }
+    }
+
+    if (seen_bare_star and keyword_only_count == 0) {
+        @compileError("'*' must be followed by at least one keyword-only parameter");
+    }
+
+    return .{
+        .entries = entries,
+        .param_count = param_count,
+        .positional_only_count = positional_only_count,
+        .positional_count = positional_count,
+        .keyword_only_count = keyword_only_count,
+        .named_count = named_count,
+        .varargs_entry = varargs_entry,
+        .varkw_entry = varkw_entry,
+    };
+}
+
+fn signatureHasSpecialEntries(comptime sig: anytype) bool {
+    inline for (sig.entries) |entry| {
+        if (comptime (entry.marker != .none or entry.kind == .varargs or entry.kind == .varkw)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn firstKeywordOnlyName(comptime sig: anytype) []const u8 {
+    inline for (sig.entries) |entry| {
+        if (comptime (entry.is_param and entry.kind == .keyword_only)) {
+            return entry.name;
+        }
+    }
+    @compileError("signature has no keyword-only parameter");
+}
+
+fn isTupleCaptureType(comptime T: type) bool {
+    if (T == types.Tuple) return true;
+    if (isOptionalType(T)) return @typeInfo(T).optional.child == types.Tuple;
+    return false;
+}
+
+fn isDictCaptureType(comptime T: type) bool {
+    if (T == types.Dict) return true;
+    if (isOptionalType(T)) return @typeInfo(T).optional.child == types.Dict;
+    return false;
+}
+
+fn minRequiredPositional(
+    comptime arg_types: []const type,
+    comptime sig: anytype,
+    comptime defaults: ?[]const DefaultValue,
+) usize {
+    const defaults_len = comptime defaultsCount(defaults);
+    const first_default = sig.named_count - defaults_len;
+    var required: usize = 0;
+    var seen_defaultable = false;
+    inline for (sig.entries) |entry| {
+        if (comptime (entry.is_param and (entry.kind == .positional_only or entry.kind == .positional_or_keyword))) {
+            const param_type = arg_types[entry.param_index];
+            const defaultable = comptime (isOptionalType(param_type) or entry.named_index >= first_default);
+            if (defaultable) {
+                seen_defaultable = true;
+            } else if (!seen_defaultable) {
+                required += 1;
+            }
+        }
+    }
+    return required;
+}
+
+fn validateDefaultsForSig(
+    comptime arg_types: []const type,
+    comptime sig: anytype,
+    comptime defaults: ?[]const DefaultValue,
+    comptime name: []const u8,
+) void {
+    const defaults_len = comptime defaultsCount(defaults);
+    if (defaults_len > sig.named_count) {
+        @compileError(fmt.comptimePrint(
+            "{s}: defaults length ({d}) exceeds argument count ({d})",
+            .{ name, defaults_len, sig.named_count },
+        ));
+    }
+    const first = sig.named_count - defaults_len;
+    var seen_defaultable = false;
+    inline for (sig.entries) |entry| {
+        if (comptime (entry.is_param and isNamedParamKind(entry.kind))) {
+            const param_type = arg_types[entry.param_index];
+            const defaultable = comptime (isOptionalType(param_type) or entry.named_index >= first);
+            if (defaultable) {
+                seen_defaultable = true;
+            } else if (seen_defaultable) {
+                @compileError(fmt.comptimePrint(
+                    "{s}: optional or defaulted parameters must be trailing",
+                    .{name},
+                ));
+            }
+            if (comptime entry.named_index >= first) {
+                const default_list = defaults orelse @compileError(fmt.comptimePrint(
+                    "{s}: missing defaults for parameter '{s}'",
+                    .{ name, entry.name },
+                ));
+                const default_value = default_list[entry.named_index - first];
+                validateDefaultForType(param_type, default_value, name, entry.named_index);
+            }
+        }
+    }
+}
+
 fn hasSpec(comptime value: anytype) bool {
     const info = @typeInfo(@TypeOf(value));
     return info == .@"struct" and @hasDecl(@TypeOf(value), "is_method_spec");
@@ -1930,6 +2281,7 @@ fn validateUnarySpec(
     const info = comptime receiverInfo(spec.func, kind, false);
     requireParamCount(Func, info.hidden, name);
     validateArgNames(spec.func, spec.options.args, kind, false);
+    rejectSignatureFeatures(spec.options.args, name);
     rejectDefaults(spec.options.defaults, name);
 }
 
@@ -1947,6 +2299,7 @@ fn validateBinarySpec(
     const info = comptime receiverInfo(spec.func, kind, false);
     requireParamCount(Func, info.hidden + 1, name);
     validateArgNames(spec.func, spec.options.args, kind, false);
+    rejectSignatureFeatures(spec.options.args, name);
     rejectDefaults(spec.options.defaults, name);
 }
 
@@ -1964,6 +2317,7 @@ fn validateTernarySpec(
     const info = comptime receiverInfo(spec.func, kind, false);
     requireParamCount(Func, info.hidden + 2, name);
     validateArgNames(spec.func, spec.options.args, kind, false);
+    rejectSignatureFeatures(spec.options.args, name);
     rejectDefaults(spec.options.defaults, name);
 }
 
@@ -1981,7 +2335,7 @@ fn validateInitSpec(
     const info = comptime receiverInfo(spec.func, kind, py_self);
     requireMinParamCount(Func, info.hidden, name);
     validateArgNames(spec.func, spec.options.args, kind, py_self);
-    validateDefaultsFor(spec.func, spec.options.defaults, kind, py_self, name);
+    validateDefaultsFor(spec.func, spec.options.args, spec.options.defaults, kind, py_self, name);
 }
 
 fn validateNewSpec(
@@ -1998,7 +2352,7 @@ fn validateNewSpec(
     const info = comptime receiverInfo(spec.func, kind, py_self);
     requireMinParamCount(Func, info.hidden, name);
     validateArgNames(spec.func, spec.options.args, kind, py_self);
-    validateDefaultsFor(spec.func, spec.options.defaults, kind, py_self, name);
+    validateDefaultsFor(spec.func, spec.options.args, spec.options.defaults, kind, py_self, name);
 }
 
 fn validateCompareReturnType(comptime Func: type, comptime name: []const u8) void {
@@ -2415,23 +2769,53 @@ fn validateArgNames(
 ) void {
     const params = @typeInfo(@TypeOf(func)).@"fn".param_types;
     const info = comptime receiverInfo(func, kind, py_self);
+    const names = arg_names orelse return;
 
-    if (arg_names) |names| {
-        const expected = params.len - info.hidden;
-        if (names.len != expected) {
-            @compileError("arg_names must match parameter count");
-        }
+    const all_types = comptime paramTypes(params);
+    const visible_types = comptime argTypes(all_types, info.hidden);
+    const sig = comptime parseSignature(names);
+    if (sig.param_count != visible_types.len) {
+        @compileError("arg_names must match parameter count");
+    }
 
-        inline for (names, 0..) |name, i| {
-            if (name.len == 0) {
-                @compileError("arg_names entries must be non-empty");
-            }
-            inline for (names[0..i]) |prev| {
-                if (mem.eql(u8, name, prev)) {
-                    @compileError("arg_names entries must be unique");
-                }
+    inline for (sig.entries, 0..) |entry, i| {
+        if (comptime !entry.is_param) continue;
+        inline for (sig.entries[0..i]) |prev| {
+            if (comptime (prev.is_param and mem.eql(u8, entry.name, prev.name))) {
+                @compileError("arg_names entries must be unique");
             }
         }
+    }
+
+    if (sig.varargs_entry) |idx| {
+        const param_type = visible_types[sig.entries[idx].param_index];
+        if (!isTupleCaptureType(param_type)) {
+            @compileError(fmt.comptimePrint(
+                "variadic '*{s}' parameter must have type alloconda.Tuple or ?alloconda.Tuple, got {s}",
+                .{ sig.entries[idx].name, @typeName(param_type) },
+            ));
+        }
+    }
+    if (sig.varkw_entry) |idx| {
+        const param_type = visible_types[sig.entries[idx].param_index];
+        if (!isDictCaptureType(param_type)) {
+            @compileError(fmt.comptimePrint(
+                "variadic '**{s}' parameter must have type alloconda.Dict or ?alloconda.Dict, got {s}",
+                .{ sig.entries[idx].name, @typeName(param_type) },
+            ));
+        }
+    }
+}
+
+fn rejectSignatureFeatures(comptime arg_names: ?[]const [:0]const u8, comptime name: []const u8) void {
+    const names = arg_names orelse return;
+    const sig = comptime parseSignature(names);
+    if (comptime signatureHasSpecialEntries(sig)) {
+        @compileError(fmt.comptimePrint(
+            "{s} does not support variadic arguments or '/'/'*' markers; " ++
+                "use py.function, py.method, __init__, __new__, or __call__",
+            .{name},
+        ));
     }
 }
 
@@ -2504,6 +2888,7 @@ fn rejectDefaults(comptime defaults: ?[]const DefaultValue, comptime name: []con
 
 fn validateDefaultsFor(
     comptime func: anytype,
+    comptime arg_names: ?[]const [:0]const u8,
     comptime defaults: ?[]const DefaultValue,
     comptime kind: MethodKind,
     comptime py_self: bool,
@@ -2513,7 +2898,12 @@ fn validateDefaultsFor(
     const all_types = comptime paramTypes(fn_info.param_types);
     const offset = comptime receiverInfo(func, kind, py_self).hidden;
     const arg_type_list = comptime argTypes(all_types, offset);
-    validateDefaultsForTypes(arg_type_list, defaults, name);
+    if (arg_names) |names| {
+        const sig = comptime parseSignature(names);
+        validateDefaultsForSig(arg_type_list, sig, defaults, name);
+    } else {
+        validateDefaultsForTypes(arg_type_list, defaults, name);
+    }
 }
 
 fn validateDefaultsForTypes(
@@ -2678,4 +3068,64 @@ fn setUnexpectedKeywordError(name: []const u8) PyError {
         0,
     ) catch fallback;
     return errors.raise(.TypeError, msg);
+}
+
+fn setPositionalOnlyKeywordError(name: []const u8) PyError {
+    return errors.raiseFmt(
+        .TypeError,
+        "positional-only argument '{s}' cannot be passed as a keyword argument",
+        .{name},
+    );
+}
+
+fn setKeywordOnlyPositionalError(name: []const u8) PyError {
+    return errors.raiseFmt(
+        .TypeError,
+        "keyword-only argument '{s}' cannot be passed positionally",
+        .{name},
+    );
+}
+
+fn setMissingKeywordOnlyArgError(name: []const u8) PyError {
+    return errors.raiseFmt(
+        .TypeError,
+        "missing required keyword-only argument '{s}'",
+        .{name},
+    );
+}
+
+test "parseSignature classifies signature markers and variadics" {
+    const sig = comptime parseSignature(&.{ "a", "/", "b", "*args", "c", "**kwargs" });
+    try std.testing.expectEqual(@as(usize, 5), sig.param_count);
+    try std.testing.expectEqual(@as(usize, 1), sig.positional_only_count);
+    try std.testing.expectEqual(@as(usize, 2), sig.positional_count);
+    try std.testing.expectEqual(@as(usize, 1), sig.keyword_only_count);
+    try std.testing.expectEqual(@as(usize, 3), sig.named_count);
+    try std.testing.expect(sig.varargs_entry != null);
+    try std.testing.expect(sig.varkw_entry != null);
+    try std.testing.expectEqual(ParamKind.positional_only, sig.entries[0].kind);
+    try std.testing.expectEqual(ParamKind.positional_or_keyword, sig.entries[2].kind);
+    try std.testing.expectEqual(ParamKind.varargs, sig.entries[3].kind);
+    try std.testing.expectEqual(ParamKind.keyword_only, sig.entries[4].kind);
+    try std.testing.expectEqual(ParamKind.varkw, sig.entries[5].kind);
+    try std.testing.expectEqualStrings("args", sig.entries[3].name);
+    try std.testing.expectEqualStrings("kwargs", sig.entries[5].name);
+}
+
+test "parseSignature accepts bare star and capture-only signatures" {
+    const kwonly = comptime parseSignature(&.{ "a", "/", "*", "c" });
+    try std.testing.expectEqual(@as(usize, 2), kwonly.param_count);
+    try std.testing.expectEqual(@as(usize, 1), kwonly.positional_only_count);
+    try std.testing.expectEqual(@as(usize, 1), kwonly.positional_count);
+    try std.testing.expectEqual(@as(usize, 1), kwonly.keyword_only_count);
+    try std.testing.expectEqual(@as(usize, 2), kwonly.named_count);
+    try std.testing.expect(kwonly.varargs_entry == null);
+    try std.testing.expect(kwonly.varkw_entry == null);
+
+    const captures = comptime parseSignature(&.{ "*items", "**options" });
+    try std.testing.expectEqual(@as(usize, 2), captures.param_count);
+    try std.testing.expectEqual(@as(usize, 0), captures.named_count);
+    try std.testing.expectEqual(@as(usize, 0), captures.positional_count);
+    try std.testing.expectEqual(ParamKind.varargs, captures.entries[0].kind);
+    try std.testing.expectEqual(ParamKind.varkw, captures.entries[1].kind);
 }

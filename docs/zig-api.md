@@ -80,15 +80,17 @@ fn greet(name: []const u8, prefix: []const u8, times: i64) []const u8 {
 }),
 ```
 
-Defaults map to the last `defaults.len` parameters, excluding `self`/`cls`;
-`defaults.len` must not exceed the parameter count, and optional or defaulted
-parameters must be trailing. Misuse is a compile error, including a default
-value that is incompatible with its parameter type. Defaults are applied when
-a positional or keyword argument is omitted by `py.function`, `py.method`,
+Defaults map to the last `defaults.len` named parameters, excluding
+`self`/`cls`, `py_self`, and variadic capture parameters; `defaults.len` must
+not exceed the named parameter count, and optional or defaulted parameters
+must be trailing. Misuse is a compile error, including a default value that is
+incompatible with its parameter type. Defaults are applied when a positional
+or keyword argument is omitted by `py.function`, `py.method`,
 `py.classmethod`, `py.staticmethod`, `__init__`, `__new__`, and `__call__`.
-When `.args` is present, `.args` still defines the keyword names and is
-unchanged. Fixed-arity dunder slots (such as `__repr__`, `__getitem__`, or
-comparison slots) reject `.defaults` with a compile error.
+When `.args` is present, it defines the Python-visible parameter names (see
+below for signature markers and variadic capture). Fixed-arity dunder slots
+(such as `__repr__`, `__getitem__`, or comparison slots) reject `.defaults`
+with a compile error.
 
 An omitted argument and an explicitly passed `None` remain distinct. A handler
 such as:
@@ -109,6 +111,70 @@ receives a borrowed string object for an omitted `src` (so `resolve()`
 returns `""`), while `resolve(None)` maps `None` to `null` (returning `None`).
 Optional parameters without a default keep their existing behavior: omitting
 them passes `null`.
+
+### Variadic arguments and keyword-only parameters
+
+`.args` entries follow Python's signature syntax, so a binding can declare
+positional-only (`/`) and keyword-only (`*`) parameters and capture `*args`
+and `**kwargs`:
+
+- `"/"` marks the parameters before it as positional-only.
+- `"*"` marks the parameters after it as keyword-only.
+- `"*name"` captures extra positional arguments as a `py.Tuple` (or
+  `?py.Tuple`, which receives `null` when no extra arguments are passed).
+- `"**name"` captures extra keyword arguments as a `py.Dict` (or `?py.Dict`,
+  which receives `null` when no extra keywords are passed).
+
+Marker entries do not consume a Zig handler parameter. The non-marker entries
+map to Python-visible handler parameters in declaration order, excluding
+hidden `self`/`cls` and `py_self` receivers. The `name` in `*name`/`**name` is
+signature metadata only; the handler receives the capture at that position:
+
+```zig
+fn mixed(a: i64, b: i64, c: i64, kwargs: py.Dict) !py.Tuple {
+    return py.Tuple.from(.{ a, b, c, kwargs });
+}
+
+.mixed = py.function(mixed, .{
+    .args = &.{ "a", "/", "b", "*", "c", "**kwargs" },
+    .defaults = &.{ py.default(1), py.default(2) },
+}),
+// Equivalent Python signature: def mixed(a, /, b=1, *, c=2, **kwargs)
+```
+
+`.defaults` continues to map to trailing named parameters in declaration
+order, skipping variadic captures; in the example it supplies defaults for `b`
+and `c`. Optional or defaulted named parameters must remain trailing. A bare
+`"*"` marker requires at least one keyword-only parameter after it, `*args`
+must precede keyword-only parameters, and `**kwargs` must be the final entry
+in `.args`. The capture parameter type must be `py.Tuple`/`?py.Tuple` for
+`*name` and `py.Dict`/`?py.Dict` for `**name`; other types are a compile
+error. Captured wrappers are borrowed for the duration of the call.
+
+Runtime dispatch follows Python's call rules:
+
+- Positional arguments fill positional-only and positional-or-keyword
+  parameters in order, then `*args` when present.
+- Keyword arguments bind positional-or-keyword and keyword-only parameters;
+  providing both a positional and keyword value for the same parameter raises
+  `TypeError`.
+- Passing a positional-only parameter by keyword raises `TypeError` unless
+  `**kwargs` captures it (in which case it is placed in the captured dict, as
+  in Python). With `**kwargs`, a positional-only name passed by keyword is a
+  normal keyword capture, so a required positional-only parameter may still be
+  reported as missing.
+- Passing a keyword-only parameter positionally raises `TypeError` naming the
+  argument; missing required keyword-only parameters raise a distinct
+  `TypeError` naming the argument as keyword-only.
+- Unknown keyword arguments are captured by `**kwargs` or rejected with
+  `TypeError`.
+
+The markers and captures work with `py.function`, `py.method`,
+`py.classmethod`, `py.staticmethod`, `__init__`, `__new__`, and `__call__`.
+Fixed-arity dunder slots (such as `__repr__`, `__getitem__`, or comparison
+slots) reject variadic captures and signature markers at compile time. When
+`.args` is omitted, the existing positional-only behavior is unchanged and
+keyword arguments are rejected.
 
 ### Rich comparison bindings
 

@@ -17,6 +17,27 @@ def defaults_none(value: int | None = ...) -> int | None: ...
 def defaults_positional(a: int, b: int = ..., c: int = ...) -> int: ...
 def defaults_all(value: int = ...) -> int: ...
 
+# Variadic capture and keyword-only signatures
+def varargs_collect(*args: Any) -> tuple[Any, ...]: ...
+def varargs_optional(*args: Any) -> tuple[Any, ...] | None: ...
+def kwargs_collect(**kwargs: Any) -> dict[str, Any]: ...
+def kwargs_optional(**kwargs: Any) -> dict[str, Any] | None: ...
+def mixed_args_kwargs(
+    a: int, *args: Any, **kwargs: Any
+) -> tuple[int, tuple[Any, ...], dict[str, Any]]: ...
+def mixed_args_no_kwargs(a: int, *args: Any) -> tuple[int, tuple[Any, ...]]: ...
+def varargs_with_defaults(
+    a: int, *args: Any, b: int = ...
+) -> tuple[int, tuple[Any, ...], int]: ...
+def posonly_trailing(a: int = ..., /) -> int: ...
+def posonly_kwonly_required(a: int, /, *, c: int) -> tuple[int, int]: ...
+def full_signature(
+    a: int, /, b: int = ..., *, c: int = ..., **kwargs: Any
+) -> tuple[int, int, int, dict[str, Any]]: ...
+def posonly_kwonly_no_kwargs(
+    a: int, /, b: int = ..., *, c: int = ...
+) -> tuple[int, int, int]: ...
+
 # Type conversions
 def identity_int(x: int) -> int: ...
 def identity_float(x: float) -> float: ...
@@ -429,6 +450,35 @@ class DefaultsCallable:
     def __init__(self) -> None: ...
     def __call__(self, value: int, extra: int = ...) -> int: ...
 
+class VariadicBox:
+    value: int
+    args: tuple[Any, ...]
+    label: str
+    kwargs: dict[str, Any]
+    def __init__(
+        self, value: int, *args: Any, label: str = ..., **kwargs: Any
+    ) -> None: ...
+    def method(
+        self, a: int, /, b: int = ..., *, c: int = ..., **kwargs: Any
+    ) -> tuple[int, int, int, dict[str, Any]]: ...
+    @staticmethod
+    def static_collect(
+        a: int, /, b: int = ..., *, c: int = ..., **kwargs: Any
+    ) -> tuple[int, int, int, dict[str, Any]]: ...
+    @classmethod
+    def class_collect(
+        cls, *args: Any, **kwargs: Any
+    ) -> tuple[str, tuple[Any, ...], dict[str, Any]]: ...
+    def __call__(
+        self, a: int, /, b: int = ..., *args: Any, c: int = ..., **kwargs: Any
+    ) -> tuple[int, int, tuple[Any, ...], int, dict[str, Any]]: ...
+
+class VariadicNewBox:
+    args: tuple[Any, ...]
+    kwargs: dict[str, Any]
+    def __new__(cls, *args: Any, **kwargs: Any) -> Self: ...
+    def summary(self) -> tuple[tuple[Any, ...], dict[str, Any]]: ...
+
 class NullableCompare:
     value: int
     def __init__(self, value: int) -> None: ...
@@ -480,6 +530,8 @@ __all__ = [
     "PropertyBox",
     "QualifiedError",
     "SubscriptBox",
+    "VariadicBox",
+    "VariadicNewBox",
     "add",
     "add3",
     "add_named",
@@ -518,6 +570,7 @@ __all__ = [
     "dict_set",
     "divide",
     "fast_sequence_len",
+    "full_signature",
     "get_del_count",
     "get_direct_del_count",
     "get_gc_clear_count",
@@ -551,6 +604,8 @@ __all__ = [
     "is_tuple",
     "is_unicode",
     "iterator_collect",
+    "kwargs_collect",
+    "kwargs_optional",
     "list_append",
     "list_create",
     "list_get",
@@ -566,6 +621,8 @@ __all__ = [
     "mapping_items",
     "mask_u32",
     "mask_u64",
+    "mixed_args_kwargs",
+    "mixed_args_no_kwargs",
     "my_error_type",
     "new_stop_async_iteration",
     "new_unregistered_error",
@@ -590,6 +647,9 @@ __all__ = [
     "payloadbox_is_instance",
     "payloadbox_payload_from",
     "payloadbox_payload_from_or_null",
+    "posonly_kwonly_no_kwargs",
+    "posonly_kwonly_required",
+    "posonly_trailing",
     "raise_attribute_error",
     "raise_base_exception",
     "raise_dynamic_slice",
@@ -635,6 +695,9 @@ __all__ = [
     "tuple_len",
     "tuple_owned_set",
     "unregistered_error_type",
+    "varargs_collect",
+    "varargs_optional",
+    "varargs_with_defaults",
     "write_all",
 ]
 

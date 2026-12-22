@@ -56,6 +56,56 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
         .defaults = &.{py.default(11)},
     }),
 
+    // Variadic capture and keyword-only signatures
+    .varargs_collect = py.function(varargsCollect, .{
+        .doc = "Return all positional arguments as a tuple",
+        .args = &.{"*args"},
+    }),
+    .varargs_optional = py.function(varargsOptional, .{
+        .doc = "Return all positional arguments as a tuple, or None when empty",
+        .args = &.{"*args"},
+    }),
+    .kwargs_collect = py.function(kwargsCollect, .{
+        .doc = "Return all keyword arguments as a dict",
+        .args = &.{"**kwargs"},
+    }),
+    .kwargs_optional = py.function(kwargsOptional, .{
+        .doc = "Return all keyword arguments as a dict, or None when empty",
+        .args = &.{"**kwargs"},
+    }),
+    .mixed_args_kwargs = py.function(mixedArgsKwargs, .{
+        .doc = "Return first argument plus captured *args and **kwargs",
+        .args = &.{ "a", "*args", "**kwargs" },
+    }),
+    .mixed_args_no_kwargs = py.function(mixedArgsNoKwargs, .{
+        .doc = "Return first argument plus captured *args, rejecting keywords",
+        .args = &.{ "a", "*args" },
+    }),
+    .varargs_with_defaults = py.function(varargsWithDefaults, .{
+        .doc = "Return a keyword-only defaulted parameter with captured *args",
+        .args = &.{ "a", "*args", "b" },
+        .defaults = &.{py.default(10)},
+    }),
+    .posonly_trailing = py.function(posonlyTrailing, .{
+        .doc = "Accept a single trailing positional-only parameter",
+        .args = &.{ "a", "/" },
+        .defaults = &.{py.default(5)},
+    }),
+    .posonly_kwonly_required = py.function(posonlyKwonlyRequired, .{
+        .doc = "Accept positional-only and required keyword-only parameters",
+        .args = &.{ "a", "/", "*", "c" },
+    }),
+    .full_signature = py.function(fullSignature, .{
+        .doc = "Exercise positional-only, keyword-only, defaults, and **kwargs",
+        .args = &.{ "a", "/", "b", "*", "c", "**kwargs" },
+        .defaults = &.{ py.default(1), py.default(2) },
+    }),
+    .posonly_kwonly_no_kwargs = py.function(posonlyKwonlyNoKwargs, .{
+        .doc = "Exercise positional-only and keyword-only parameters without **kwargs",
+        .args = &.{ "a", "/", "b", "*", "c" },
+        .defaults = &.{ py.default(1), py.default(2) },
+    }),
+
     // Type conversions
     .identity_int = py.function(identityInt, .{ .doc = "Return an integer unchanged" }),
     .identity_float = py.function(identityFloat, .{ .doc = "Return a float unchanged" }),
@@ -428,6 +478,8 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .DefaultsBox = DefaultsBox,
     .DefaultsNewBox = DefaultsNewBox,
     .DefaultsCallable = DefaultsCallable,
+    .VariadicBox = VariadicBox,
+    .VariadicNewBox = VariadicNewBox,
     .NullableCompare = NullableCompare,
     .DirectPayload = DirectPayload,
     .NoPayloadReceiver = NoPayloadReceiver,
@@ -477,6 +529,50 @@ fn defaultsNone(value: ?i64) ?i64 {
 
 fn defaultsAll(value: i64) i64 {
     return value;
+}
+
+fn varargsCollect(args: py.Tuple) py.Tuple {
+    return args;
+}
+
+fn varargsOptional(args: ?py.Tuple) ?py.Tuple {
+    return args;
+}
+
+fn kwargsCollect(kwargs: py.Dict) py.Dict {
+    return kwargs;
+}
+
+fn kwargsOptional(kwargs: ?py.Dict) ?py.Dict {
+    return kwargs;
+}
+
+fn mixedArgsKwargs(a: i64, args: py.Tuple, kwargs: py.Dict) !py.Tuple {
+    return py.Tuple.from(.{ a, args, kwargs });
+}
+
+fn mixedArgsNoKwargs(a: i64, args: py.Tuple) !py.Tuple {
+    return py.Tuple.from(.{ a, args });
+}
+
+fn varargsWithDefaults(a: i64, args: py.Tuple, b: i64) !py.Tuple {
+    return py.Tuple.from(.{ a, args, b });
+}
+
+fn posonlyTrailing(a: i64) i64 {
+    return a;
+}
+
+fn posonlyKwonlyRequired(a: i64, c: i64) !py.Tuple {
+    return py.Tuple.from(.{ a, c });
+}
+
+fn fullSignature(a: i64, b: i64, c: i64, kwargs: py.Dict) !py.Tuple {
+    return py.Tuple.from(.{ a, b, c, kwargs });
+}
+
+fn posonlyKwonlyNoKwargs(a: i64, b: i64, c: i64) !py.Tuple {
+    return py.Tuple.from(.{ a, b, c });
 }
 
 // ============================================================================
@@ -1789,6 +1885,98 @@ const DefaultsCallable = py.Class("DefaultsCallable", "Callable class with defau
 
 fn defaultsCallableCall(_: py.Object, value: i64, extra: i64) i64 {
     return value + extra;
+}
+
+const VariadicBox = py.Class("VariadicBox", "Class exercising variadic and keyword-only signatures.", .{
+    .__init__ = py.method(variadicBoxInit, .{
+        .doc = "Initialize with a value, *args, keyword-only label default, and **kwargs",
+        .args = &.{ "value", "*args", "label", "**kwargs" },
+        .defaults = &.{py.default("box")},
+    }),
+    .method = py.method(variadicBoxMethod, .{
+        .doc = "Return positional-only, keyword-only, defaults, and **kwargs",
+        .args = &.{ "a", "/", "b", "*", "c", "**kwargs" },
+        .defaults = &.{ py.default(1), py.default(2) },
+    }),
+    .static_collect = py.staticmethod(variadicBoxStaticCollect, .{
+        .doc = "Return positional-only, keyword-only, defaults, and **kwargs",
+        .args = &.{ "a", "/", "b", "*", "c", "**kwargs" },
+        .defaults = &.{ py.default(1), py.default(2) },
+    }),
+    .class_collect = py.classmethod(variadicBoxClassCollect, .{
+        .doc = "Return class name plus captured *args and **kwargs",
+        .args = &.{ "*args", "**kwargs" },
+    }),
+    .__call__ = py.method(variadicBoxCall, .{
+        .doc = "Return positional-only, keyword-only, *args, defaults, and **kwargs",
+        .args = &.{ "a", "/", "b", "*args", "c", "**kwargs" },
+        .defaults = &.{ py.default(1), py.default(2) },
+    }),
+});
+
+fn variadicBoxInit(
+    self: py.Object,
+    value: i64,
+    args: py.Tuple,
+    label: []const u8,
+    kwargs: py.Dict,
+) !void {
+    try self.setAttr("value", value);
+    try self.setAttr("args", args);
+    try self.setAttr("label", label);
+    try self.setAttr("kwargs", kwargs);
+}
+
+fn variadicBoxMethod(_: py.Object, a: i64, b: i64, c: i64, kwargs: py.Dict) !py.Tuple {
+    return py.Tuple.from(.{ a, b, c, kwargs });
+}
+
+fn variadicBoxStaticCollect(a: i64, b: i64, c: i64, kwargs: py.Dict) !py.Tuple {
+    return py.Tuple.from(.{ a, b, c, kwargs });
+}
+
+fn variadicBoxClassCollect(cls: py.Object, args: py.Tuple, kwargs: py.Dict) !py.Tuple {
+    const name_obj = try cls.getAttr("__name__");
+    defer name_obj.deinit();
+    const name = try name_obj.as([]const u8);
+    return py.Tuple.from(.{ name, args, kwargs });
+}
+
+fn variadicBoxCall(
+    _: py.Object,
+    a: i64,
+    b: i64,
+    args: py.Tuple,
+    c: i64,
+    kwargs: py.Dict,
+) !py.Tuple {
+    return py.Tuple.from(.{ a, b, args, c, kwargs });
+}
+
+const VariadicNewBox = py.Class("VariadicNewBox", "Class exercising variadic __new__ capture.", .{
+    .__new__ = py.classmethod(variadicNewBoxNew, .{
+        .doc = "Allocate and record captured *args and **kwargs",
+        .args = &.{ "*args", "**kwargs" },
+    }),
+    .summary = py.method(variadicNewBoxSummary, .{ .doc = "Return recorded variadic capture" }),
+});
+
+fn variadicNewBoxNew(cls: py.Object, args: py.Tuple, kwargs: py.Dict) !py.Object {
+    var instance = try cls.newInstance(null, null);
+    errdefer instance.deinit();
+    try instance.setAttr("args", args);
+    try instance.setAttr("kwargs", kwargs);
+    return instance;
+}
+
+fn variadicNewBoxSummary(self: py.Object) !py.Tuple {
+    const args_obj = try self.getAttr("args");
+    defer args_obj.deinit();
+    const kwargs_obj = try self.getAttr("kwargs");
+    defer kwargs_obj.deinit();
+    const args: py.Tuple = try .fromObject(args_obj);
+    const kwargs: py.Dict = try .fromObject(kwargs_obj);
+    return py.Tuple.from(.{ args, kwargs });
 }
 
 // Rich comparison binding whose handler returns ?bool; null maps to
