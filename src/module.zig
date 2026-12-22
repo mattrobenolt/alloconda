@@ -115,7 +115,22 @@ pub const Module = struct {
 
     /// Build and attach methods from a struct literal.
     pub fn with(self: Module, comptime methods: anytype) Module {
-        const defs = comptime buildMethodDefs(methods);
+        const defs = comptime blk: {
+            const info = @typeInfo(@TypeOf(methods));
+            if (info != .@"struct") {
+                @compileError("methods must be a struct literal");
+            }
+            for (info.@"struct".field_names) |field_name| {
+                if (method_mod.isPropertySpec(@field(methods, field_name))) {
+                    @compileError(fmt.comptimePrint(
+                        "py.property '{s}' cannot be used in module methods; " ++
+                            "define properties on a py.Class or py.BaseClass",
+                        .{field_name},
+                    ));
+                }
+            }
+            break :blk buildMethodDefs(methods);
+        };
         return self.withMethods(&defs);
     }
 
@@ -344,6 +359,14 @@ const PyClass = struct {
     /// Attach a Zig payload type stored inline with the Python object.
     pub fn withPayload(comptime self: PyClass, comptime Payload: type) PyClass {
         const hooks = comptime payloadHooks(Payload);
+        if (comptime hooks.init and self.slot_config.new != null) {
+            @compileError(fmt.comptimePrint(
+                "payload type {s} defines 'init', but class '{s}' defines a custom __new__; " ++
+                    "payload init cannot be combined with custom __new__: " ++
+                    "initialize the payload in __new__ or remove init",
+                .{ @typeName(Payload), self.name },
+            ));
+        }
         var next = self;
         next.payload = .{
             .size = @sizeOf(Payload),
@@ -1428,11 +1451,52 @@ const PayloadHooks = struct {
     gc: bool = false,
 };
 
+fn validatePayloadHook(
+    comptime Payload: type,
+    comptime Expected: type,
+    comptime name: []const u8,
+    comptime expected_text: []const u8,
+) void {
+    const Actual = @TypeOf(@field(Payload, name));
+    if (Actual != Expected) {
+        @compileError(fmt.comptimePrint(
+            "payload type {s} has invalid '{s}' hook: expected `{s}`, found `{s}`",
+            .{ @typeName(Payload), name, expected_text, @typeName(Actual) },
+        ));
+    }
+}
+
 fn payloadHooks(comptime Payload: type) PayloadHooks {
     if (Payload == void) return .{};
 
-    const has_init = @hasDecl(Payload, "init");
-    const has_deinit = @hasDecl(Payload, "deinit");
+    // Only containers can declare hooks. Payloads like integers or pointers
+    // have no declarations and keep the default lifecycle path.
+    switch (@typeInfo(Payload)) {
+        .@"struct", .@"union", .@"enum", .@"opaque" => {},
+        else => return .{},
+    }
+
+    var hooks: PayloadHooks = .{};
+
+    if (@hasDecl(Payload, "init")) {
+        validatePayloadHook(
+            Payload,
+            fn (*Payload) void,
+            "init",
+            fmt.comptimePrint("fn (*{s}) void", .{@typeName(Payload)}),
+        );
+        hooks.init = true;
+    }
+    if (@hasDecl(Payload, "deinit")) {
+        validatePayloadHook(
+            Payload,
+            fn (*Payload) void,
+            "deinit",
+            fmt.comptimePrint("fn (*{s}) void", .{@typeName(Payload)}),
+        );
+        hooks.deinit = true;
+    }
+
     const has_traverse = @hasDecl(Payload, "traverse");
     const has_clear = @hasDecl(Payload, "clear");
     if (has_traverse and !has_clear) {
@@ -1447,11 +1511,25 @@ fn payloadHooks(comptime Payload: type) PayloadHooks {
             .{@typeName(Payload)},
         ));
     }
-    return .{
-        .init = has_init,
-        .deinit = has_deinit,
-        .gc = has_traverse and has_clear,
-    };
+    if (has_traverse and has_clear) {
+        validatePayloadHook(
+            Payload,
+            fn (*Payload, c.visitproc, ?*anyopaque) c_int,
+            "traverse",
+            fmt.comptimePrint(
+                "fn (*{s}, c.visitproc, ?*anyopaque) c_int",
+                .{@typeName(Payload)},
+            ),
+        );
+        validatePayloadHook(
+            Payload,
+            fn (*Payload) void,
+            "clear",
+            fmt.comptimePrint("fn (*{s}) void", .{@typeName(Payload)}),
+        );
+        hooks.gc = true;
+    }
+    return hooks;
 }
 
 fn payloadOffset(info: PayloadInfo) usize {
@@ -1553,22 +1631,29 @@ fn traverseObject(
     arg: ?*anyopaque,
 ) c_int {
     const obj = self orelse return 0;
+    const visit_fn = visit orelse return 0;
     const hooks = comptime payloadHooks(Payload);
 
+    // CPython requires heap types to visit their type object. Without this
+    // edge, cycles through a Python subclass are not collected and the type
+    // can be freed while a base traverse still references it.
+    const type_obj: *c.PyObject = @ptrCast(PyType.typePtr(obj));
+    const type_rc = visit_fn(type_obj, arg);
+    if (type_rc != 0) return type_rc;
+
     if (comptime managedDictGcEnabled()) {
-        const rc = PyManagedDict.visit(obj, visit, arg);
+        const rc = PyManagedDict.visit(obj, visit_fn, arg);
         if (rc != 0) return rc;
     } else if (comptime hooks.gc) {
         // Python <3.12 stores the instance dict inline in the object.
         if (inlineDictSlot(obj).*) |dict| {
-            const visit_fn = visit orelse return 0;
             const rc = visit_fn(dict, arg);
             if (rc != 0) return rc;
         }
     }
 
     if (comptime hooks.gc) {
-        return payloadPtrFor(Payload, obj).traverse(visit, arg);
+        return payloadPtrFor(Payload, obj).traverse(visit_fn, arg);
     }
     return 0;
 }

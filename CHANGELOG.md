@@ -24,6 +24,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ([#24](https://github.com/mattrobenolt/alloconda/issues/24)).
 - Payload-backed classes via `.withPayload(...)`, typed `payloadFrom` accessors,
   and `Class.new()`.
+- Property descriptors via `py.property(...)` in class methods structs, with
+  `get`/`set`/`del` handlers, docstrings, comptime validation, and
+  `AttributeError` semantics for unsupported operations
+  ([#5](https://github.com/mattrobenolt/alloconda/issues/5)).
+- Payload lifecycle and GC hooks (`init`/`deinit`/`traverse`/`clear`) for
+  `.withPayload(...)` types, including heap-type traversal for Python
+  subclasses and GC support on Python 3.11
+  ([#42](https://github.com/mattrobenolt/alloconda/issues/42)).
 - `py.BaseClass` for subclassable Python types, `__call__` and additional dunder
   slot support, and module attributes via `.withAttrs(...)`.
 - Method binding helpers for functions, instance methods, class methods, and

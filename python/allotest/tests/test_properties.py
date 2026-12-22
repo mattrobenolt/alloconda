@@ -77,6 +77,22 @@ class TestPropertyAccessModes:
         with pytest.raises(AttributeError):
             del box.writeonly
 
+    def test_deleteonly_delete(self) -> None:
+        box = allotest.PropertyBox()
+        box.writeonly = 5
+        del box.deleteonly
+        assert box.stored == 42
+
+    def test_deleteonly_get_raises(self) -> None:
+        box = allotest.PropertyBox()
+        with pytest.raises(AttributeError):
+            _ = box.deleteonly
+
+    def test_deleteonly_set_raises(self) -> None:
+        box = allotest.PropertyBox()
+        with pytest.raises(AttributeError):
+            box.deleteonly = 1
+
 
 class TestPropertyErrors:
     """Test error propagation from property getters and setters."""
@@ -99,6 +115,10 @@ class TestPropertyMetadata:
         assert allotest.PropertyBox.value.__doc__ == "Read, write, and delete the current value."
         assert allotest.PropertyBox.readonly.__doc__ == "Read-only value derived from the stored value."
         assert allotest.PropertyBox.writeonly.__doc__ == "Write-only value stored separately."
+        assert (
+            allotest.PropertyBox.deleteonly.__doc__
+            == "Delete-only property; reading or writing raises AttributeError."
+        )
 
 
 class TestPropertySubclassing:

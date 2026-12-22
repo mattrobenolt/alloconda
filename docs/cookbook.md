@@ -62,10 +62,12 @@ fn pointMagnitude(self: py.Object) !i64 {
 
 Getter, setter, and deleter are validated at comptime and must be instance
 methods with signatures `(self)`, `(self, value)`, and `(self)`. At least one
-is required; get-only and set-only are allowed. The property field name becomes
-the Python attribute name, and `.doc` is exposed as the descriptor `__doc__`.
-Assigning to a get-only property or deleting one without a deleter raises
-`AttributeError`.
+is required; get-only, set-only, and delete-only properties are allowed. The
+property field name becomes the Python attribute name, and `.doc` is exposed as
+the descriptor `__doc__`. Assigning to a property without a setter, deleting
+one without a deleter, or reading a delete-only property raises
+`AttributeError`. Properties are only valid in class methods structs; using
+`py.property` in module methods is a compile error.
 
 ## Payload resources and reference cycles
 
@@ -83,8 +85,12 @@ const State = struct {
     }
 
     pub fn deinit(self: *State) void {
-        if (self.stream) |*writer| writer.deinit();
-        if (self.owner) |obj| obj.deinit();
+        var stream = self.stream;
+        const owner = self.owner;
+        self.stream = null;
+        self.owner = null;
+        if (stream) |*writer| writer.deinit();
+        if (owner) |obj| obj.deinit();
         self.* = undefined;
     }
 
@@ -97,19 +103,27 @@ const State = struct {
     }
 
     pub fn clear(self: *State) void {
-        if (self.owner) |obj| obj.deinit();
+        const owner = self.owner;
         self.owner = null;
+        if (owner) |obj| obj.deinit();
     }
 };
 ```
 
-`init` runs after the payload is allocated and zeroed on the `tp_new` path
-(and `Class.new()`), but not from `Class.newWithPayload`, which installs an
-already-initialized value. `deinit` runs in `tp_dealloc` after finalizers and
+Hooks must be `pub`, and `init`/`deinit`/`traverse`/`clear` are reserved names
+with validated signatures. `init` runs after the payload is allocated and
+zeroed on the `tp_new` path (and `Class.new()`), but not from
+`Class.newWithPayload`, which installs an already-initialized value. A payload
+`init` cannot be combined with a custom `__new__`; initialize the payload in
+`__new__` or remove `init`. `deinit` runs in `tp_dealloc` after finalizers and
 dict cleanup; make it safe for zero-initialized state because construction can
 fail before `init`. If `traverse`/`clear` are present the class is GC-tracked
 on every supported Python version, including 3.11, and participates in cycles
-alongside `__dict__` attributes. `clear` should release owned references and
+alongside `__dict__` attributes. A payload holding Python references needs both
+`deinit` and `traverse`/`clear`; `traverse`/`clear` without `deinit` leaks on
+ordinary deallocation. Clear or replace owned reference fields before releasing
+the old reference (`Py_CLEAR`/`Py_SETREF` order) so a reentrant `__del__` cannot
+observe a dangling reference. `clear` should release owned references and
 leave the payload safe for a later `deinit`.
 
 ## Error handling patterns

@@ -113,7 +113,9 @@ pub const PropertySpec = struct {
 /// Define a Python property (getset descriptor) for a class methods struct.
 ///
 /// At least one of `get`, `set`, or `del` must be provided. All handlers must
-/// be instance methods created with `py.method`.
+/// be instance methods created with `py.method`. Assigning to a property
+/// without a setter and deleting one without a deleter both raise
+/// `AttributeError`.
 pub fn property(comptime options: anytype) PropertySpec {
     const Options = @TypeOf(options);
     const info = @typeInfo(Options);
@@ -234,7 +236,7 @@ fn propertySetterFromSpecs(comptime Specs: type) c.setter {
                 return 0;
             }
 
-            errors.setError(.TypeError, "attribute is not writable");
+            errors.setError(.AttributeError, "attribute is not writable");
             return -1;
         }
     };

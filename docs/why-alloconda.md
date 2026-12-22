@@ -102,10 +102,10 @@ The binding library covers the common shape of a CPython extension:
   `__new__`, `__del__`, `__repr__`, `__str__`, `__hash__`, attribute access
   hooks, descriptors, comparisons, numeric and in-place operators, container
   protocol slots, iteration, context managers, `__call__`, and `py.property`
-  getset descriptors.
+  getset descriptors ([#5](https://github.com/mattrobenolt/alloconda/issues/5)).
 - Inline payload storage for per-instance Zig state, with typed `payloadFrom`
   accessors and optional `init`/`deinit`/`traverse`/`clear` lifecycle and GC
-  hooks.
+  hooks ([#42](https://github.com/mattrobenolt/alloconda/issues/42)).
 - Conversions for booleans, integers, floats, optional types, strings
   (`[]const u8`), and wrapper types for `py.Object`, `py.Bytes`, `py.BytesView`,
   `py.List`, `py.Dict`, `py.Tuple`, and `py.Buffer`.
@@ -158,10 +158,8 @@ notable gaps, with the relevant issues:
 - Stub generation ([#9](https://github.com/mattrobenolt/alloconda/issues/9)) and
   ABI3 wheels ([#10](https://github.com/mattrobenolt/alloconda/issues/10)) are
   not implemented yet.
-- Publishing is manual: the CLI has no publish command, publish workflow docs
-  need expansion ([#11](https://github.com/mattrobenolt/alloconda/issues/11)),
-  and PyPI releases are not automated
-  ([#14](https://github.com/mattrobenolt/alloconda/issues/14)).
+- The CLI has no `publish` command; publishing uses `twine` or the documented
+  GitHub Actions release workflow.
 - Windows is not supported; the CLI and wheel targets cover macOS and Linux
   only.
 

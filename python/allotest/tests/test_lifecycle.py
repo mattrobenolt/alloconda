@@ -1,8 +1,25 @@
 """Tests for payload lifecycle hooks and GC integration."""
 
 import gc
+import weakref
+from typing import Any
 
 import allotest
+
+
+class _WeakTarget:
+    """Weak-referenceable Python object for release assertions."""
+
+
+class _Reentrant:
+    """Call back into a GcBox when finalized, observing reference order."""
+
+    def __init__(self, box: allotest.GcBox, seen: list[Any]) -> None:
+        self.box = box
+        self.seen = seen
+
+    def __del__(self) -> None:
+        self.seen.append(self.box.get_ref())
 
 
 class TestPayloadLifecycle:
@@ -54,6 +71,22 @@ class TestPayloadLifecycle:
         gc.collect()
         assert allotest.get_lifecycle_deinit_count() == 5
 
+    def test_custom_new_with_payload_deinit(self) -> None:
+        allotest.reset_newpayload_counts()
+        box = allotest.NewPayloadBox(12)
+        assert box.get() == 12
+        del box
+        gc.collect()
+        assert allotest.get_newpayload_deinit_count() == 1
+
+    def test_non_struct_payload(self) -> None:
+        box = allotest.IntBox(41)
+        assert box.get() == 41
+        box.set(99)
+        assert box.get() == 99
+        del box
+        gc.collect()
+
 
 class TestPayloadGC:
     """Test payload traverse/clear hooks with reference cycles."""
@@ -80,27 +113,83 @@ class TestPayloadGC:
         assert allotest.get_gc_clear_count() >= 1
         assert allotest.get_gc_deinit_count() >= 1
 
+    def test_subclass_payload_hooks(self) -> None:
+        allotest.reset_gc_counts()
+
+        class Derived(allotest.GcBox):
+            pass
+
+        box = Derived()
+        assert isinstance(box, allotest.GcBox)
+        assert allotest.get_gc_init_count() == 1
+        cycle = [box]
+        box.set_ref(cycle)
+        assert box.get_ref() is cycle
+        del box
+        del cycle
+        gc.collect()
+        assert allotest.get_gc_clear_count() >= 1
+        assert allotest.get_gc_deinit_count() >= 1
+
+    def test_subclass_type_cycle_is_collected(self) -> None:
+        allotest.reset_gc_counts()
+
+        class Derived(allotest.GcBox):
+            pass
+
+        class_ref = weakref.ref(Derived)
+        obj = Derived()
+        Derived.holder = obj  # type: ignore
+        del obj
+        del Derived
+        gc.collect()
+        assert class_ref() is None
+        assert allotest.get_gc_deinit_count() >= 1
+
     def test_reference_released_on_dealloc(self) -> None:
         allotest.reset_gc_counts()
         box = allotest.GcBox()
-        data = {"nested": [1, 2, 3]}
+        data = _WeakTarget()
+        data_ref = weakref.ref(data)
         box.set_ref(data)
         assert box.get_ref() is data
         del data
+        assert data_ref() is not None
         del box
         gc.collect()
+        assert data_ref() is None
         assert allotest.get_gc_deinit_count() >= 1
 
     def test_replace_reference(self) -> None:
         allotest.reset_gc_counts()
         box = allotest.GcBox()
-        first = [1]
-        second = [2]
+        first = _WeakTarget()
+        first_ref = weakref.ref(first)
+        second = _WeakTarget()
+        second_ref = weakref.ref(second)
         box.set_ref(first)
-        box.set_ref(second)
-        assert box.get_ref() is second
-        assert box.get_ref() is not first
         del first
+        assert first_ref() is not None
+        box.set_ref(second)
+        assert first_ref() is None
+        assert box.get_ref() is second
+        del second
+        del box
+        gc.collect()
+        assert second_ref() is None
+        assert allotest.get_gc_deinit_count() >= 1
+
+    def test_replace_reference_reentrant_del(self) -> None:
+        allotest.reset_gc_counts()
+        box = allotest.GcBox()
+        seen: list[Any] = []
+        first = _Reentrant(box, seen)
+        box.set_ref(first)
+        del first
+        second = _WeakTarget()
+        box.set_ref(second)
+        assert len(seen) == 1
+        assert seen[0] is second
         del second
         del box
         gc.collect()

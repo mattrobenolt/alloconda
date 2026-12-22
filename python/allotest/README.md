@@ -19,7 +19,7 @@ across Python versions and platforms.
 | `test_gil.py` | GIL release guards and signal checks |
 | `test_objects.py` | Object methods, attributes, callables, type checks |
 | `test_classes.py` | Class definitions, self parameter, multiple classes |
-| `test_properties.py` | Property descriptors (get/set/delete, read-only, write-only) |
+| `test_properties.py` | Property descriptors (get/set/delete, read-only, write-only, delete-only) |
 | `test_lifecycle.py` | Payload lifecycle hooks and GC integration |
 | `test_interop.py` | Python module imports and method calls |
 | `test_gc.py` | Garbage collection edge cases and stress tests |

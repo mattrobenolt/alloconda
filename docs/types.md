@@ -255,8 +255,9 @@ const State = struct {
     }
 
     pub fn deinit(self: *State) void {
-        if (self.child) |obj| obj.deinit();
+        const child = self.child;
         self.child = null;
+        if (child) |obj| obj.deinit();
         self.* = undefined;
     }
 
@@ -269,26 +270,43 @@ const State = struct {
     }
 
     pub fn clear(self: *State) void {
-        if (self.child) |obj| obj.deinit();
+        const child = self.child;
         self.child = null;
+        if (child) |obj| obj.deinit();
     }
 };
 ```
 
+- Hooks must be `pub`; private declarations are ignored. `init`, `deinit`,
+  `traverse`, and `clear` are reserved names on payload types, and a hook with
+  the wrong signature is a compile error (`fn (*Payload) void` for
+  `init`/`deinit`/`clear`, and
+  `fn (*Payload, c.visitproc, ?*anyopaque) c_int` for `traverse`).
 - `init` runs after new payload storage is allocated and zeroed on the `tp_new`
   path (and in `Class.new()`). `Class.newWithPayload(value)` skips `init` because
-  the value is already initialized.
+  the value is already initialized. A payload `init` cannot be combined with a
+  custom `__new__`; that combination is a compile error. Initialize the payload
+  in `__new__` or remove `init`.
 - `deinit` runs during `tp_dealloc` after finalizers and instance-dict cleanup.
   Write it so it is safe on a zero-initialized payload if construction failed
   before `init` (for example, avoid assuming owned references are non-null).
 - `traverse` and `clear` must be provided together. Their presence makes the
   type GC-tracked, even on Python 3.11, and they run alongside instance-dict
-  traversal/clearing. `clear` must release the payload's owned references and
-  leave the payload safe for a later `deinit`.
+  traversal/clearing. Traversal visits the type object first, as CPython
+  requires for heap types, so cycles through Python subclasses collect safely.
+  `clear` must release the payload's owned references and leave the payload
+  safe for a later `deinit`.
+- A payload that owns Python references needs both `deinit` and
+  `traverse`/`clear`; defining `traverse`/`clear` without `deinit` leaks on
+  ordinary deallocation because GC hooks are not called on refcount teardown.
 - Do not store borrowed Python objects in a payload across calls; hold owned
   references (`.incref()`) and release them in both `clear` and `deinit`.
+- Release owned references in `Py_CLEAR`/`Py_SETREF` order: clear or replace the
+  payload field before decrementing the old reference. A reentrant `__del__`
+  can otherwise re-enter the object and observe a dangling field.
 - Payloads without hooks keep the existing non-GC behavior with no extra
-  callbacks.
+  callbacks. Non-container payload types such as `i64` or pointers are
+  supported and treated as hook-free.
 
 ## Creating containers
 

@@ -175,6 +175,11 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .get_gc_clear_count = py.function(getGcClearCount, .{ .doc = "Return GC payload clear call count" }),
     .get_gc_deinit_count = py.function(getGcDeinitCount, .{ .doc = "Return GC payload deinit call count" }),
     .reset_gc_counts = py.function(resetGcCounts, .{ .doc = "Reset GC payload counters" }),
+    .get_newpayload_deinit_count = py.function(
+        getNewPayloadDeinitCount,
+        .{ .doc = "Return custom __new__ payload deinit call count" },
+    ),
+    .reset_newpayload_counts = py.function(resetNewPayloadCounts, .{ .doc = "Reset custom __new__ payload counters" }),
 }).withAttrs(.{
     .VERSION = module_version,
     .DEFAULT_SIZE = default_size,
@@ -204,6 +209,8 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .PropertyBox = PropertyBox,
     .LifecycleBox = LifecycleBox,
     .GcBox = GcBox,
+    .IntBox = IntBox,
+    .NewPayloadBox = NewPayloadBox,
 }).withExceptions(.{
     .MyError = my_error,
 });
@@ -935,6 +942,10 @@ const PropertyBox: type = py.BaseClass("PropertyBox", "Class with property descr
         .doc = "Write-only value stored separately.",
         .set = py.method(propertySetWriteonly, .{}),
     }),
+    .deleteonly = py.property(.{
+        .doc = "Delete-only property; reading or writing raises AttributeError.",
+        .del = py.method(propertyDeleteOnly, .{}),
+    }),
     .stored = py.property(.{
         .doc = "Return the value written through writeonly.",
         .get = py.method(propertyGetStored, .{}),
@@ -968,6 +979,11 @@ fn propertyGetReadonly(self: py.Object) !i64 {
 fn propertySetWriteonly(self: py.Object, value: i64) !void {
     const state = try PropertyBox.payloadFrom(self);
     state.stored = value;
+}
+
+fn propertyDeleteOnly(self: py.Object) !void {
+    const state = try PropertyBox.payloadFrom(self);
+    state.stored = 42;
 }
 
 fn propertyGetStored(self: py.Object) !i64 {
@@ -1058,10 +1074,9 @@ const GcState = struct {
     }
 
     pub fn deinit(self: *GcState) void {
-        if (self.ref) |obj| {
-            obj.deinit();
-            self.ref = null;
-        }
+        const ref = self.ref;
+        self.ref = null;
+        if (ref) |obj| obj.deinit();
         gc_deinit_count += 1;
         self.* = undefined;
     }
@@ -1075,25 +1090,26 @@ const GcState = struct {
     }
 
     pub fn clear(self: *GcState) void {
-        if (self.ref) |obj| {
-            obj.deinit();
-            self.ref = null;
-        }
+        const ref = self.ref;
+        self.ref = null;
+        if (ref) |obj| obj.deinit();
         gc_clear_count += 1;
     }
 };
 
 // py.Class returns a type; ziglint cannot see through the .withPayload call.
 // ziglint-ignore: Z006
-const GcBox: type = py.Class("GcBox", "Class with GC-aware payload references.", .{
+const GcBox: type = py.BaseClass("GcBox", "Class with GC-aware payload references.", .{
     .set_ref = py.method(gcboxSetRef, .{ .doc = "Store an owned Python reference", .args = &.{"value"} }),
     .get_ref = py.method(gcboxGetRef, .{ .doc = "Return the stored Python reference or None" }),
 }).withPayload(GcState);
 
 fn gcboxSetRef(self: py.Object, value: py.Object) !void {
     const state = try GcBox.payloadFrom(self);
-    if (state.ref) |old| old.deinit();
-    state.ref = value.incref();
+    const next = value.incref();
+    const old = state.ref;
+    state.ref = next;
+    if (old) |obj| obj.deinit();
 }
 
 fn gcboxGetRef(self: py.Object) !?py.Object {
@@ -1118,6 +1134,75 @@ fn resetGcCounts() void {
     gc_init_count = 0;
     gc_clear_count = 0;
     gc_deinit_count = 0;
+}
+
+// ============================================================================
+// Non-struct payload and custom __new__ payload hooks
+// ============================================================================
+
+// py.Class returns a type; ziglint cannot see through the .withPayload call.
+// ziglint-ignore: Z006
+const IntBox: type = py.Class("IntBox", "Class with an integer payload.", .{
+    .__init__ = py.method(intboxInit, .{ .doc = "Initialize payload value", .args = &.{"value"} }),
+    .get = py.method(intboxGet, .{ .doc = "Return payload value" }),
+    .set = py.method(intboxSet, .{ .doc = "Set payload value", .args = &.{"value"} }),
+}).withPayload(i64);
+
+fn intboxInit(self: py.Object, value: i64) !void {
+    const state = try IntBox.payloadFrom(self);
+    state.* = value;
+}
+
+fn intboxGet(self: py.Object) !i64 {
+    const state = try IntBox.payloadFrom(self);
+    return state.*;
+}
+
+fn intboxSet(self: py.Object, value: i64) !void {
+    const state = try IntBox.payloadFrom(self);
+    state.* = value;
+}
+
+var newpayload_deinit_count: usize = 0;
+
+const NewPayloadState = struct {
+    value: i64,
+
+    pub fn deinit(self: *NewPayloadState) void {
+        newpayload_deinit_count += 1;
+        self.* = undefined;
+    }
+};
+
+// py.Class returns a type; ziglint cannot see through the .withPayload call.
+// ziglint-ignore: Z006
+const NewPayloadBox: type = py.Class("NewPayloadBox", "Class with custom __new__ and payload deinit.", .{
+    .__new__ = py.classmethod(
+        newPayloadNew,
+        .{ .doc = "Allocate and initialize the payload", .args = &.{"value"} },
+    ),
+    .get = py.method(newPayloadGet, .{ .doc = "Return payload value" }),
+}).withPayload(NewPayloadState);
+
+fn newPayloadNew(cls: py.Object, value: i64) !py.Object {
+    var instance = try cls.newInstance(null, null);
+    errdefer instance.deinit();
+    const state = try NewPayloadBox.payloadFrom(instance);
+    state.* = .{ .value = value };
+    return instance;
+}
+
+fn newPayloadGet(self: py.Object) !i64 {
+    const state = try NewPayloadBox.payloadFrom(self);
+    return state.value;
+}
+
+fn getNewPayloadDeinitCount() usize {
+    return newpayload_deinit_count;
+}
+
+fn resetNewPayloadCounts() void {
+    newpayload_deinit_count = 0;
 }
 
 // Class for classmethod/staticmethod testing

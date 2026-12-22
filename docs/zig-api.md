@@ -165,14 +165,15 @@ Property handlers must be instance methods created with `py.method`:
 - `set`: `fn (self: py.Object, value: T) !void`
 - `del`: `fn (self: py.Object) !void`
 
-At least one of `get`, `set`, or `del` is required. Get-only and set-only
-properties are supported. Assigning to a property without a setter raises
-CPython's `AttributeError` (or a `TypeError` when only a deleter is defined),
-and deleting a property without a deleter raises `AttributeError`. Property
-specs are excluded from `PyMethodDef` (they are exposed through a
-`Py_tp_getset` descriptor array), and `.doc` becomes the descriptor's
-`__doc__`. Setter conversions and hook errors propagate as Python exceptions.
-Properties work with `py.BaseClass` and are inherited by Python subclasses.
+At least one of `get`, `set`, or `del` is required. Get-only, set-only, and
+delete-only properties are supported. Assigning to a property without a setter,
+deleting a property without a deleter, and reading a delete-only property all
+raise `AttributeError`. Property specs are excluded from `PyMethodDef` (they
+are exposed through a `Py_tp_getset` descriptor array), and `.doc` becomes the
+descriptor's `__doc__`. Setter conversions and hook errors propagate as Python
+exceptions. Properties work with `py.BaseClass` and are inherited by Python
+subclasses. Properties can only be declared in class methods structs; using
+`py.property` in a module method table is a compile error.
 
 ### Payload lifecycle and GC hooks
 
@@ -188,10 +189,9 @@ const State = struct {
     }
 
     pub fn deinit(self: *State) void {
-        if (self.child) |obj| {
-            obj.deinit();
-            self.child = null;
-        }
+        const child = self.child;
+        self.child = null;
+        if (child) |obj| obj.deinit();
         self.* = undefined;
     }
 
@@ -204,17 +204,23 @@ const State = struct {
     }
 
     pub fn clear(self: *State) void {
-        if (self.child) |obj| {
-            obj.deinit();
-            self.child = null;
-        }
+        const child = self.child;
+        self.child = null;
+        if (child) |obj| obj.deinit();
     }
 };
 ```
 
+- Hook declarations must be `pub`; private declarations are ignored. The names
+  `init`, `deinit`, `traverse`, and `clear` are reserved on payload types.
+  Declaring `init`, `deinit`, or `clear` with a signature other than
+  `fn (*Payload) void`, or `traverse` with a signature other than
+  `fn (*Payload, c.visitproc, ?*anyopaque) c_int`, is a compile error.
 - `init` runs after a new instance's payload storage is allocated and zeroed
   on the `tp_new` path (and in `Class.new()`). It does not run for
   `Class.newWithPayload`, because the supplied value is already initialized.
+  Combining a payload `init` hook with a custom `__new__` is a compile error;
+  initialize the payload in `__new__` or remove `init`.
 - `deinit` runs in `tp_dealloc` after finalizers and instance-dict cleanup,
   before the object memory is freed. It must be safe on a zero-initialized
   payload in case construction failed before `init` ran (for example, check
@@ -223,7 +229,15 @@ const State = struct {
   compile error. When both are present the type is GC-tracked with
   `tp_traverse`, `tp_clear`, and `tp_free`, including on Python 3.11 where
   managed-dict GC is unavailable. Traversal and clearing run alongside the
-  type's managed-dict (or inline `__dict__`) handling.
+  type's managed-dict (or inline `__dict__`) handling. `tp_traverse` visits the
+  object's type first, as CPython requires for heap types, so cycles involving
+  Python subclasses are collected safely.
+- A payload that owns Python references needs both `deinit` and
+  `traverse`/`clear`. `traverse`/`clear` without `deinit` leaks on ordinary
+  deallocation because GC hooks do not run when the last reference drops.
+- When releasing owned Python references, clear or replace the payload field
+  before releasing the old reference (`Py_CLEAR`/`Py_SETREF` order). A
+  reentrant `__del__` can otherwise observe a dangling reference.
 - Payloads without any hooks keep the existing allocation and deallocation
   paths with no added GC tracking or callbacks.
 

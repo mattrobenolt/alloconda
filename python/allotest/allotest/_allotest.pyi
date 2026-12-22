@@ -131,6 +131,10 @@ def get_gc_clear_count() -> int: ...
 def get_gc_deinit_count() -> int: ...
 def reset_gc_counts() -> None: ...
 
+# Custom __new__ payload hooks
+def get_newpayload_deinit_count() -> int: ...
+def reset_newpayload_counts() -> None: ...
+
 # Module attributes
 VERSION: str
 DEFAULT_SIZE: int
@@ -169,6 +173,7 @@ class PropertyBox:
     value: int
     readonly: int
     writeonly: int
+    deleteonly: int
     stored: int
     fail: int
     def __init__(self) -> None: ...
@@ -182,6 +187,15 @@ class GcBox:
     def __init__(self) -> None: ...
     def set_ref(self, value: Any) -> None: ...
     def get_ref(self) -> Any: ...
+
+class IntBox:
+    def __init__(self, value: int) -> None: ...
+    def get(self) -> int: ...
+    def set(self, value: int) -> None: ...
+
+class NewPayloadBox:
+    def __new__(cls, value: int) -> Self: ...
+    def get(self) -> int: ...
 
 class MethodKinds:
     def __init__(self) -> None: ...
@@ -332,11 +346,13 @@ __all__ = [
     "DunderBasics",
     "GcBox",
     "InitBox",
+    "IntBox",
     "IterCounter",
     "LifecycleBox",
     "MethodKinds",
     "MyError",
     "NewBox",
+    "NewPayloadBox",
     "NumberBox",
     "PayloadBox",
     "PropertyBox",
@@ -370,6 +386,7 @@ __all__ = [
     "get_gc_init_count",
     "get_lifecycle_deinit_count",
     "get_lifecycle_init_count",
+    "get_newpayload_deinit_count",
     "gil_probe_mark",
     "gil_release_probe",
     "gil_restore_then_deinit",
@@ -435,6 +452,7 @@ __all__ = [
     "reset_del_count",
     "reset_gc_counts",
     "reset_lifecycle_counts",
+    "reset_newpayload_counts",
     "tuple_create",
     "tuple_create_manual",
     "tuple_get",

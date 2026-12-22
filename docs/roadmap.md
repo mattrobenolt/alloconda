@@ -17,11 +17,15 @@ complete:
   Python 3.11 through 3.15 extension targets. The `alloconda` CLI and build
   backend require Python 3.14+.
 - The binding library covers modules, functions, methods, classes and base
-  classes, slot methods, inline payload storage, wrappers for common Python
-  objects, error mapping, buffer input, and IO adapters.
-- GIL release (`py.Gil.release()` and `py.checkSignals()`, [#8](https://github.com/mattrobenolt/alloconda/issues/8))
-  and custom exception types (`py.exception` / `.withExceptions`,
-  [#24](https://github.com/mattrobenolt/alloconda/issues/24)) are implemented.
+  classes, slot methods, property descriptors, inline payload storage with
+  lifecycle/GC hooks, wrappers for common Python objects, error mapping, buffer
+  input, and IO adapters.
+- GIL release (`py.Gil.release()` and `py.checkSignals()`, [#8](https://github.com/mattrobenolt/alloconda/issues/8)),
+  custom exception types (`py.exception` / `.withExceptions`,
+  [#24](https://github.com/mattrobenolt/alloconda/issues/24)), property
+  descriptors ([#5](https://github.com/mattrobenolt/alloconda/issues/5)), and
+  payload lifecycle/GC hooks ([#42](https://github.com/mattrobenolt/alloconda/issues/42))
+  are implemented.
 - The CLI covers scaffolding, builds, editable installs, single wheels,
   cross-compiled wheel matrices, inspection, and Python header caching.
 - `ziglang` PyPI resolution and a `uvx` fallback make it possible to build
@@ -43,11 +47,6 @@ conversions that most extension modules need.
 - [#12 Multi-phase module init (PEP 489)](https://github.com/mattrobenolt/alloconda/issues/12):
   investigate multi-phase module initialization for subinterpreter
   compatibility.
-- [#5 Support @property getters and setters](https://github.com/mattrobenolt/alloconda/issues/5):
-  property descriptors on classes.
-- [#42 Add payload lifecycle hooks and GC integration](https://github.com/mattrobenolt/alloconda/issues/42):
-  optional init/deinit/traverse/clear hooks for payload-backed types that hold
-  resources or Python references.
 - [#3 Support default values for method arguments](https://github.com/mattrobenolt/alloconda/issues/3):
   optional parameters with defaults in binding declarations.
 - [#4 Support *args and **kwargs capture](https://github.com/mattrobenolt/alloconda/issues/4):
@@ -56,8 +55,10 @@ conversions that most extension modules need.
   broader `fromPy`/`toPy` coverage for Zig tuples, arrays, slices, structs, and
   bytes/list conversions.
 
-GIL release ([#8](https://github.com/mattrobenolt/alloconda/issues/8)) and
-custom exception types ([#24](https://github.com/mattrobenolt/alloconda/issues/24))
+GIL release ([#8](https://github.com/mattrobenolt/alloconda/issues/8)),
+custom exception types ([#24](https://github.com/mattrobenolt/alloconda/issues/24)),
+property descriptors ([#5](https://github.com/mattrobenolt/alloconda/issues/5)),
+and payload lifecycle/GC hooks ([#42](https://github.com/mattrobenolt/alloconda/issues/42))
 from this milestone have landed.
 
 ### 0.3: Async and interop
@@ -89,13 +90,11 @@ steps between a working module and published wheels.
   generate Python type stubs from Zig module definitions.
 - [#10 ABI3 wheel support](https://github.com/mattrobenolt/alloconda/issues/10):
   build stable-ABI wheels for forward compatibility across Python versions.
-- [#11 Expand publish workflow docs](https://github.com/mattrobenolt/alloconda/issues/11):
-  document wheel publishing with `twine`, authentication, and CI examples.
-- [#14 Automate PyPI releases from GitHub Actions](https://github.com/mattrobenolt/alloconda/issues/14):
-  trusted-publishing workflow on release tags.
-
-Windows support ([#15](https://github.com/mattrobenolt/alloconda/issues/15)) has
-been removed.
+Publish workflow docs ([#11](https://github.com/mattrobenolt/alloconda/issues/11)),
+automated PyPI releases from GitHub Actions
+([#14](https://github.com/mattrobenolt/alloconda/issues/14)), and removal of
+Windows support ([#15](https://github.com/mattrobenolt/alloconda/issues/15))
+have landed.
 
 ## Tracking and contributing
 
