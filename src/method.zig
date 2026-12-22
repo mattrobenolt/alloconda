@@ -10,8 +10,10 @@ const ffi = @import("ffi.zig");
 const c = ffi.c;
 const cPtr = ffi.cPtr;
 const cstr = ffi.cstr;
+const PyBool = ffi.PyBool;
 const PyDict = ffi.PyDict;
 const PyErr = ffi.PyErr;
+const PyFloat = ffi.PyFloat;
 const PyLong = ffi.PyLong;
 const pyNoneOwned = ffi.pyNoneOwned;
 const pyNotImplementedOwned = ffi.pyNotImplementedOwned;
@@ -39,11 +41,112 @@ pub const MethodKind = enum {
     }
 };
 
+/// How the return value of a bound function is converted to Python.
+const CallMode = enum {
+    /// Standard Python return conversion (`?T` maps to `T` or `None`).
+    python,
+    /// Rich comparison conversion (`?bool` maps `null` to `NotImplemented`).
+    compare,
+};
+
+/// A Python default value for a bound method parameter.
+///
+/// Create one with `default` (re-exported as `py.default`) and pass a trailing
+/// array through `MethodOptions.defaults`. Supported comptime values are
+/// `null` (Python `None`), booleans, signed and unsigned integers, floats, and
+/// string slices.
+pub const DefaultValue = union(enum) {
+    none,
+    boolean: bool,
+    int: i64,
+    uint: u64,
+    float: f64,
+    string: []const u8,
+
+    /// Materialize this default as a new Python reference.
+    fn toPyObject(self: DefaultValue) PyError!*c.PyObject {
+        return switch (self) {
+            .none => pyNoneOwned(),
+            .boolean => |value| PyBool.fromBool(value),
+            .int => |value| PyLong.fromLongLong(value),
+            .uint => |value| PyLong.fromUnsignedLongLong(value),
+            .float => |value| PyFloat.fromDouble(value),
+            .string => |value| PyUnicode.fromSlice(value),
+        };
+    }
+};
+
+/// Create a default value for a bound method parameter.
+///
+/// `value` must be comptime-known: `null`, a bool, a signed or unsigned
+/// integer, a float, or a string slice/literal. For example:
+///
+/// ```zig
+/// .defaults = &.{ py.default("fallback"), py.default(3) }
+/// ```
+pub fn default(value: anytype) DefaultValue {
+    const T = @TypeOf(value);
+    if (T == DefaultValue) return value;
+    return switch (@typeInfo(T)) {
+        .null => .none,
+        .bool => .{ .boolean = value },
+        .int => |info| switch (info.signedness) {
+            .signed => .{ .int = @intCast(value) },
+            .unsigned => .{ .uint = @intCast(value) },
+        },
+        .comptime_int => blk: {
+            if (value < 0) {
+                if (value < std.math.minInt(i64)) {
+                    @compileError("default integer value is out of range for i64");
+                }
+                break :blk .{ .int = @intCast(value) };
+            }
+            if (value <= std.math.maxInt(i64)) {
+                break :blk .{ .int = @intCast(value) };
+            }
+            if (value <= std.math.maxInt(u64)) {
+                break :blk .{ .uint = @intCast(value) };
+            }
+            @compileError("default integer value is out of range for u64");
+        },
+        .float => .{ .float = @floatCast(value) },
+        .comptime_float => .{ .float = @floatCast(value) },
+        .optional => if (value) |inner| default(inner) else .none,
+        .pointer => |ptr| switch (ptr.size) {
+            .slice => if (ptr.child == u8)
+                .{ .string = value }
+            else
+                @compileError("default string values must be byte slices"),
+            .one => blk: {
+                const child = @typeInfo(ptr.child);
+                if (child == .array and child.array.child == u8) {
+                    break :blk .{ .string = value[0..value.len] };
+                }
+                @compileError(fmt.comptimePrint(
+                    "unsupported default value type: {s}",
+                    .{@typeName(T)},
+                ));
+            },
+            else => @compileError(fmt.comptimePrint(
+                "unsupported default value type: {s}",
+                .{@typeName(T)},
+            )),
+        },
+        else => @compileError(fmt.comptimePrint(
+            "unsupported default value type: {s}",
+            .{@typeName(T)},
+        )),
+    };
+}
+
 /// Options for configuring a Python method binding.
 pub const MethodOptions = struct {
     name: ?[:0]const u8 = null,
     doc: ?[:0]const u8 = null,
     args: ?[]const [:0]const u8 = null,
+    /// Default values for trailing parameters, excluding `self`/`cls`.
+    /// The array maps to the last `defaults.len` parameters.
+    defaults: ?[]const DefaultValue = null,
 
     pub const init: MethodOptions = .{};
 };
@@ -302,8 +405,9 @@ pub fn callSlotFromSpec(
     const func = spec.func;
     const options = spec.options;
     validateArgNames(func, options.args, true);
+    validateDefaultsFor(func, options.defaults, true, options.name orelse "__call__");
 
-    const Wrapper = CallWrapperType(func, options.args, true);
+    const Wrapper = CallWrapperType(func, options.args, options.defaults, true);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -314,7 +418,7 @@ pub fn newSlotFromSpec(
     comptime spec: MethodSpec(Func, kind),
 ) ?*anyopaque {
     validateNewSpec(Func, kind, spec, "__new__");
-    const Wrapper = NewWrapperType(spec.func, spec.options.args);
+    const Wrapper = NewWrapperType(spec.func, spec.options.args, spec.options.defaults);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -336,7 +440,7 @@ pub fn initSlotFromSpec(
     comptime spec: MethodSpec(Func, kind),
 ) ?*anyopaque {
     validateInitSpec(Func, kind, spec, "__init__");
-    const Wrapper = InitWrapperType(spec.func, spec.options.args);
+    const Wrapper = InitWrapperType(spec.func, spec.options.args, spec.options.defaults);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -673,7 +777,9 @@ fn buildMethodDef(
     const name = options.name orelse cstr(field_name);
     const include_self = kind.includesSelf();
     validateArgNames(func, options.args, include_self);
-    const Wrapper = WrapperType(func, options.args, include_self);
+    validateDefaultsFor(func, options.defaults, include_self, name);
+    const mode = comptime compareMethodMode(field_name);
+    const Wrapper = WrapperType(func, options.args, options.defaults, include_self, mode);
 
     return .{
         .ml_name = name,
@@ -686,6 +792,7 @@ fn buildMethodDef(
 fn CallWrapperType(
     comptime func: anytype,
     comptime arg_names: ?[]const [:0]const u8,
+    comptime defaults: ?[]const DefaultValue,
     comptime include_self: bool,
 ) type {
     return struct {
@@ -695,7 +802,7 @@ fn CallWrapperType(
             kwargs: ?*c.PyObject,
         ) callconv(.c) ?*c.PyObject {
             if (arg_names) |names| {
-                return callImplKw(func, self, args, kwargs, names, include_self) catch |err| {
+                return callImplKw(func, self, args, kwargs, names, include_self, defaults, .python) catch |err| {
                     errors.setPythonError(err);
                     return null;
                 };
@@ -706,7 +813,7 @@ fn CallWrapperType(
                 return null;
             };
 
-            return callImpl(func, self, args, include_self) catch |err| {
+            return callImpl(func, self, args, include_self, defaults, .python) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -717,7 +824,9 @@ fn CallWrapperType(
 fn WrapperType(
     comptime func: anytype,
     comptime arg_names: ?[]const [:0]const u8,
+    comptime defaults: ?[]const DefaultValue,
     comptime include_self: bool,
+    comptime mode: CallMode,
 ) type {
     const has_keywords = arg_names != null;
     if (has_keywords) {
@@ -727,7 +836,7 @@ fn WrapperType(
                 args: ?*c.PyObject,
                 kwargs: ?*c.PyObject,
             ) callconv(.c) ?*c.PyObject {
-                return callImplKw(func, self, args, kwargs, arg_names.?, include_self) catch |err| {
+                return callImplKw(func, self, args, kwargs, arg_names.?, include_self, defaults, mode) catch |err| {
                     errors.setPythonError(err);
                     return null;
                 };
@@ -739,7 +848,7 @@ fn WrapperType(
             self: ?*c.PyObject,
             args: ?*c.PyObject,
         ) callconv(.c) ?*c.PyObject {
-            return callImpl(func, self, args, include_self) catch |err| {
+            return callImpl(func, self, args, include_self, defaults, mode) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -750,6 +859,7 @@ fn WrapperType(
 fn InitWrapperType(
     comptime func: anytype,
     comptime arg_names: ?[]const [:0]const u8,
+    comptime defaults: ?[]const DefaultValue,
 ) type {
     return struct {
         fn call(
@@ -758,7 +868,7 @@ fn InitWrapperType(
             kwargs: ?*c.PyObject,
         ) callconv(.c) c_int {
             const result = if (arg_names) |names|
-                callImplKw(func, self, args, kwargs, names, true) catch |err| {
+                callImplKw(func, self, args, kwargs, names, true, defaults, .python) catch |err| {
                     errors.setPythonError(err);
                     return -1;
                 }
@@ -767,7 +877,7 @@ fn InitWrapperType(
                     errors.setPythonError(err);
                     return -1;
                 };
-                break :blk callImpl(func, self, args, true) catch |err| {
+                break :blk callImpl(func, self, args, true, defaults, .python) catch |err| {
                     errors.setPythonError(err);
                     return -1;
                 };
@@ -787,6 +897,7 @@ fn InitWrapperType(
 fn NewWrapperType(
     comptime func: anytype,
     comptime arg_names: ?[]const [:0]const u8,
+    comptime defaults: ?[]const DefaultValue,
 ) type {
     return struct {
         fn call(
@@ -795,7 +906,7 @@ fn NewWrapperType(
             kwargs: ?*c.PyObject,
         ) callconv(.c) ?*c.PyObject {
             if (arg_names) |names| {
-                return callImplKw(func, type_obj, args, kwargs, names, true) catch |err| {
+                return callImplKw(func, type_obj, args, kwargs, names, true, defaults, .python) catch |err| {
                     errors.setPythonError(err);
                     return null;
                 };
@@ -806,7 +917,7 @@ fn NewWrapperType(
                 return null;
             };
 
-            return callImpl(func, type_obj, args, true) catch |err| {
+            return callImpl(func, type_obj, args, true, defaults, .python) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -850,7 +961,7 @@ fn callSlotUnary(
     comptime func: anytype,
     self_obj: ?*c.PyObject,
 ) PyError!?*c.PyObject {
-    return callImpl(func, self_obj, null, true);
+    return callImpl(func, self_obj, null, true, null, .python);
 }
 
 /// Call a binary slot (self, arg) by packing args into a tuple and dispatching.
@@ -862,7 +973,7 @@ fn callSlotBinary(
 ) PyError!?*c.PyObject {
     const args_obj = try tupleFromArgs(1, .{arg0});
     defer PyObject.decRef(args_obj);
-    return callImpl(func, self_obj, args_obj, true);
+    return callImpl(func, self_obj, args_obj, true, null, .python);
 }
 
 /// Call a ternary slot (self, arg0, arg1) using a positional tuple.
@@ -875,7 +986,7 @@ fn callSlotTernary(
 ) PyError!?*c.PyObject {
     const args_obj = try tupleFromArgs(2, .{ arg0, arg1 });
     defer PyObject.decRef(args_obj);
-    return callImpl(func, self_obj, args_obj, true);
+    return callImpl(func, self_obj, args_obj, true, null, .python);
 }
 
 /// Call an index-based slot where Python passes a Py_ssize_t index.
@@ -894,7 +1005,7 @@ fn callSlotBinaryIndex(
     try PyTuple.setItem(args_obj, 0, index_obj.?);
     index_obj = null;
 
-    return callImpl(func, self_obj, args_obj, true);
+    return callImpl(func, self_obj, args_obj, true, null, .python);
 }
 
 fn tupleFromIndexValue(
@@ -1075,7 +1186,7 @@ fn SeqAssItemWrapperType(comptime Specs: type) type {
                         return -1;
                     };
                     defer PyObject.decRef(args_obj);
-                    const result = callImpl(func, self, args_obj, true) catch |err| {
+                    const result = callImpl(func, self, args_obj, true, null, .python) catch |err| {
                         errors.setPythonError(err);
                         return -1;
                     };
@@ -1094,7 +1205,7 @@ fn SeqAssItemWrapperType(comptime Specs: type) type {
                     return -1;
                 };
                 defer PyObject.decRef(args_obj);
-                const result = callImpl(func, self, args_obj, true) catch |err| {
+                const result = callImpl(func, self, args_obj, true, null, .python) catch |err| {
                     errors.setPythonError(err);
                     return -1;
                 };
@@ -1136,7 +1247,7 @@ fn callSlotPow(
 ) PyError!?*c.PyObject {
     const args_obj = try tupleFromArgsAllowNoneLast(arg0, arg1);
     defer PyObject.decRef(args_obj);
-    return callImpl(func, self_obj, args_obj, true);
+    return callImpl(func, self_obj, args_obj, true, null, .python);
 }
 
 fn PowWrapperType(comptime func: anytype) type {
@@ -1156,6 +1267,18 @@ fn PowWrapperType(comptime func: anytype) type {
 
 fn returnNotImplemented() ?*c.PyObject {
     return pyNotImplementedOwned();
+}
+
+/// Call a rich comparison handler, mapping a null `?bool` result to Python
+/// `NotImplemented` during return conversion.
+fn callSlotCompare(
+    comptime func: anytype,
+    self_obj: ?*c.PyObject,
+    arg0: ?*c.PyObject,
+) PyError!?*c.PyObject {
+    const args_obj = try tupleFromArgs(1, .{arg0});
+    defer PyObject.decRef(args_obj);
+    return callImpl(func, self_obj, args_obj, true, null, .compare);
 }
 
 fn RichCompareWrapperType(comptime Specs: type) type {
@@ -1185,7 +1308,7 @@ fn compareCall(
 ) ?*c.PyObject {
     if (comptime !hasSpec(spec)) return returnNotImplemented();
     const func = spec.func;
-    return callSlotBinary(func, self_obj, other_obj) catch |err| {
+    return callSlotCompare(func, self_obj, other_obj) catch |err| {
         errors.setPythonError(err);
         return null;
     };
@@ -1359,7 +1482,7 @@ fn DescrGetWrapperType(comptime func: anytype) type {
                 return null;
             };
             defer PyObject.decRef(args_obj);
-            return callImpl(func, self, args_obj, true) catch |err| {
+            return callImpl(func, self, args_obj, true, null, .python) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -1383,7 +1506,7 @@ fn DescrSetWrapperType(comptime Specs: type) type {
                         return -1;
                     };
                     defer PyObject.decRef(args_obj);
-                    const result = callImpl(func, self, args_obj, true) catch |err| {
+                    const result = callImpl(func, self, args_obj, true, null, .python) catch |err| {
                         errors.setPythonError(err);
                         return -1;
                     };
@@ -1402,7 +1525,7 @@ fn DescrSetWrapperType(comptime Specs: type) type {
                     return -1;
                 };
                 defer PyObject.decRef(args_obj);
-                const result = callImpl(func, self, args_obj, true) catch |err| {
+                const result = callImpl(func, self, args_obj, true, null, .python) catch |err| {
                     errors.setPythonError(err);
                     return -1;
                 };
@@ -1446,6 +1569,8 @@ fn callImpl(
     self_obj: ?*c.PyObject,
     args: ?*c.PyObject,
     comptime include_self: bool,
+    comptime defaults: ?[]const DefaultValue,
+    comptime mode: CallMode,
 ) PyError!?*c.PyObject {
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
     const params = fn_info.param_types;
@@ -1460,18 +1585,28 @@ fn callImpl(
             const self_val = try fromPy(param_type_list[0], self_obj);
             tuple[0] = self_val;
         }
-        return callAndConvert(func, tuple);
+        return callAndConvert(func, tuple, mode);
     }
 
     const arg_type_list = comptime argTypes(param_type_list, arg_offset);
-    const min_args = comptime requiredParamCount(arg_type_list);
+    const min_args = comptime requiredArgCount(arg_type_list, defaults);
     const max_args = arg_type_list.len;
+    const defaults_len = comptime defaultsCount(defaults);
+    const first_default = max_args - defaults_len;
 
     const args_obj = args;
     const got: usize = if (args_obj) |obj| try PyTuple.size(obj) else 0;
 
     if (got < min_args or got > max_args) {
         return setArgCountError(min_args, max_args, got);
+    }
+
+    var default_objs: [defaults_len]?*c.PyObject = undefined;
+    inline for (&default_objs) |*slot| slot.* = null;
+    defer {
+        inline for (&default_objs) |*slot| {
+            if (slot.*) |obj| PyObject.decRef(obj);
+        }
     }
 
     var tuple: meta.ArgsTuple(@TypeOf(func)) = undefined;
@@ -1486,16 +1621,19 @@ fn callImpl(
             const item = try PyTuple.getItem(args_obj.?, i);
             const value = try fromPy(T, item);
             tuple[param_index] = value;
+        } else if (comptime hasDefault(defaults, arg_count, i)) {
+            const default_value = comptime defaultForParam(defaults, arg_count, i).?;
+            const default_obj = try default_value.toPyObject();
+            default_objs[i - first_default] = default_obj;
+            tuple[param_index] = try fromPy(T, default_obj);
+        } else if (comptime isOptionalType(T)) {
+            tuple[param_index] = null;
         } else {
-            if (comptime isOptionalType(T)) {
-                tuple[param_index] = null;
-            } else {
-                return setArgCountError(min_args, max_args, got);
-            }
+            return setArgCountError(min_args, max_args, got);
         }
     }
 
-    return callAndConvert(func, tuple);
+    return callAndConvert(func, tuple, mode);
 }
 
 fn callImplKw(
@@ -1505,6 +1643,8 @@ fn callImplKw(
     kwargs: ?*c.PyObject,
     comptime arg_names: []const [:0]const u8,
     comptime include_self: bool,
+    comptime defaults: ?[]const DefaultValue,
+    comptime mode: CallMode,
 ) PyError!?*c.PyObject {
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
     const params = fn_info.param_types;
@@ -1512,10 +1652,20 @@ fn callImplKw(
     const param_type_list = comptime paramTypes(params);
     const arg_offset: usize = if (include_self) 1 else 0;
     const arg_type_list = comptime argTypes(param_type_list, arg_offset);
-    const min_args = comptime requiredParamCount(arg_type_list);
+    const min_args = comptime requiredArgCount(arg_type_list, defaults);
+    const defaults_len = comptime defaultsCount(defaults);
+    const first_default = arg_type_list.len - defaults_len;
 
     if (arg_type_list.len != arg_names.len) {
         @compileError("arg_names must match parameter count");
+    }
+
+    var default_objs: [defaults_len]?*c.PyObject = undefined;
+    inline for (&default_objs) |*slot| slot.* = null;
+    defer {
+        inline for (&default_objs) |*slot| {
+            if (slot.*) |obj| PyObject.decRef(obj);
+        }
     }
 
     var tuple: meta.ArgsTuple(@TypeOf(func)) = undefined;
@@ -1566,9 +1716,15 @@ fn callImplKw(
 
     inline for (arg_type_list, 0..) |T, i| {
         const param_index = i + arg_offset;
-        if (values[i]) |item| {
+        if (filled[i]) {
+            const item = values[i].?;
             const value = try fromPy(T, item);
             tuple[param_index] = value;
+        } else if (comptime hasDefault(defaults, arg_type_list.len, i)) {
+            const default_value = comptime defaultForParam(defaults, arg_type_list.len, i).?;
+            const default_obj = try default_value.toPyObject();
+            default_objs[i - first_default] = default_obj;
+            tuple[param_index] = try fromPy(T, default_obj);
         } else if (comptime isOptionalType(T)) {
             tuple[param_index] = null;
         } else {
@@ -1576,16 +1732,26 @@ fn callImplKw(
         }
     }
 
-    return callAndConvert(func, tuple);
+    return callAndConvert(func, tuple, mode);
 }
 
-fn callAndConvert(comptime func: anytype, args_tuple: anytype) ?*c.PyObject {
+fn callAndConvert(comptime func: anytype, args_tuple: anytype, comptime mode: CallMode) ?*c.PyObject {
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
     const ret_type = fn_info.return_type orelse @compileError("method must return a value");
     const ret_info = @typeInfo(ret_type);
 
     if (ret_info == .error_union) {
         const payload = ret_info.error_union.payload;
+        if (comptime mode == .compare and isOptionalBoolType(payload)) {
+            const value = @call(.auto, func, args_tuple) catch |err| {
+                errors.setPythonError(err);
+                return null;
+            };
+            return optionalBoolToPy(value) catch |err| {
+                errors.setPythonError(err);
+                return null;
+            };
+        }
         if (payload == void) {
             _ = @call(.auto, func, args_tuple) catch |err| {
                 errors.setPythonError(err);
@@ -1616,6 +1782,17 @@ fn callAndConvert(comptime func: anytype, args_tuple: anytype) ?*c.PyObject {
     }
 
     const value = @call(.auto, func, args_tuple);
+    if (comptime mode == .compare and isOptionalBoolType(ret_type)) {
+        if (value == null and errors.errorOccurred()) {
+            PyErr.clear();
+            errors.setError(.RuntimeError, "optional returns cannot signal errors; use PyError!T");
+            return null;
+        }
+        return optionalBoolToPy(value) catch |err| {
+            errors.setPythonError(err);
+            return null;
+        };
+    }
     // Optional return values cannot signal errors; enforce error unions instead.
     if (comptime isOptionalType(ret_type)) {
         if (value == null and errors.errorOccurred()) {
@@ -1628,6 +1805,29 @@ fn callAndConvert(comptime func: anytype, args_tuple: anytype) ?*c.PyObject {
         errors.setPythonError(err);
         return null;
     };
+}
+
+fn optionalBoolToPy(value: ?bool) PyError!*c.PyObject {
+    const flag = value orelse return pyNotImplementedOwned();
+    return PyBool.fromBool(flag);
+}
+
+fn isOptionalBoolType(comptime T: type) bool {
+    if (isOptionalType(T)) return @typeInfo(T).optional.child == bool;
+    return false;
+}
+
+fn compareMethodMode(comptime field_name: []const u8) CallMode {
+    if (mem.eql(u8, field_name, "__eq__") or
+        mem.eql(u8, field_name, "__ne__") or
+        mem.eql(u8, field_name, "__lt__") or
+        mem.eql(u8, field_name, "__le__") or
+        mem.eql(u8, field_name, "__gt__") or
+        mem.eql(u8, field_name, "__ge__"))
+    {
+        return .compare;
+    }
+    return .python;
 }
 
 // ============================================================================
@@ -1698,6 +1898,7 @@ fn validateUnarySpec(
     requireInstanceMethod(kind, name);
     requireParamCount(Func, 1, name);
     validateArgNames(spec.func, spec.options.args, true);
+    rejectDefaults(spec.options.defaults, name);
 }
 
 fn validateBinarySpec(
@@ -1712,6 +1913,7 @@ fn validateBinarySpec(
     requireInstanceMethod(kind, name);
     requireParamCount(Func, 2, name);
     validateArgNames(spec.func, spec.options.args, true);
+    rejectDefaults(spec.options.defaults, name);
 }
 
 fn validateTernarySpec(
@@ -1726,6 +1928,7 @@ fn validateTernarySpec(
     requireInstanceMethod(kind, name);
     requireParamCount(Func, 3, name);
     validateArgNames(spec.func, spec.options.args, true);
+    rejectDefaults(spec.options.defaults, name);
 }
 
 fn validateInitSpec(
@@ -1740,6 +1943,7 @@ fn validateInitSpec(
     requireInstanceMethod(kind, name);
     requireMinParamCount(Func, 1, name);
     validateArgNames(spec.func, spec.options.args, true);
+    validateDefaultsFor(spec.func, spec.options.defaults, true, name);
 }
 
 fn validateNewSpec(
@@ -1754,32 +1958,54 @@ fn validateNewSpec(
     requireClassMethod(kind, name);
     requireMinParamCount(Func, 1, name);
     validateArgNames(spec.func, spec.options.args, true);
+    validateDefaultsFor(spec.func, spec.options.defaults, true, name);
+}
+
+fn validateCompareReturnType(comptime Func: type, comptime name: []const u8) void {
+    const ret_type = @typeInfo(Func).@"fn".return_type orelse
+        @compileError(fmt.comptimePrint("{s} must return a value", .{name}));
+    const payload = switch (@typeInfo(ret_type)) {
+        .error_union => |info| info.payload,
+        else => ret_type,
+    };
+    if (payload != bool and !isOptionalBoolType(payload)) {
+        @compileError(fmt.comptimePrint(
+            "{s} must return bool or ?bool (optionally with an error union), got {s}",
+            .{ name, @typeName(ret_type) },
+        ));
+    }
 }
 
 fn validateCompareSpecs(comptime Specs: type) void {
     if (comptime hasSpec(Specs.eq)) {
         const spec = Specs.eq;
         validateBinarySpec(@TypeOf(spec.func), @TypeOf(spec).kind, spec, "__eq__");
+        validateCompareReturnType(@TypeOf(spec.func), "__eq__");
     }
     if (comptime hasSpec(Specs.ne)) {
         const spec = Specs.ne;
         validateBinarySpec(@TypeOf(spec.func), @TypeOf(spec).kind, spec, "__ne__");
+        validateCompareReturnType(@TypeOf(spec.func), "__ne__");
     }
     if (comptime hasSpec(Specs.lt)) {
         const spec = Specs.lt;
         validateBinarySpec(@TypeOf(spec.func), @TypeOf(spec).kind, spec, "__lt__");
+        validateCompareReturnType(@TypeOf(spec.func), "__lt__");
     }
     if (comptime hasSpec(Specs.le)) {
         const spec = Specs.le;
         validateBinarySpec(@TypeOf(spec.func), @TypeOf(spec).kind, spec, "__le__");
+        validateCompareReturnType(@TypeOf(spec.func), "__le__");
     }
     if (comptime hasSpec(Specs.gt)) {
         const spec = Specs.gt;
         validateBinarySpec(@TypeOf(spec.func), @TypeOf(spec).kind, spec, "__gt__");
+        validateCompareReturnType(@TypeOf(spec.func), "__gt__");
     }
     if (comptime hasSpec(Specs.ge)) {
         const spec = Specs.ge;
         validateBinarySpec(@TypeOf(spec.func), @TypeOf(spec).kind, spec, "__ge__");
+        validateCompareReturnType(@TypeOf(spec.func), "__ge__");
     }
 }
 
@@ -2071,17 +2297,173 @@ fn isSelfParam(comptime T: type) bool {
 }
 
 pub fn requiredParamCount(comptime param_types: []const type) usize {
+    return requiredArgCount(param_types, null);
+}
+
+fn requiredArgCount(
+    comptime param_types: []const type,
+    comptime defaults: ?[]const DefaultValue,
+) usize {
+    const defaults_len = comptime defaultsCount(defaults);
+    if (defaults_len > param_types.len) {
+        @compileError(fmt.comptimePrint(
+            "defaults length ({d}) exceeds argument count ({d})",
+            .{ defaults_len, param_types.len },
+        ));
+    }
+    const first_default = param_types.len - defaults_len;
     var first_optional: ?usize = null;
     inline for (param_types, 0..) |T, i| {
-        if (isOptionalType(T)) {
+        const defaultable = isOptionalType(T) or i >= first_default;
+        if (defaultable) {
             if (first_optional == null) {
                 first_optional = i;
             }
         } else if (first_optional != null) {
-            @compileError("optional parameters must be trailing");
+            @compileError("optional or defaulted parameters must be trailing");
         }
     }
     return first_optional orelse param_types.len;
+}
+
+fn defaultsCount(comptime defaults: ?[]const DefaultValue) usize {
+    if (defaults) |list| return list.len;
+    return 0;
+}
+
+fn hasDefault(
+    comptime defaults: ?[]const DefaultValue,
+    comptime param_count: usize,
+    comptime index: usize,
+) bool {
+    const list = defaults orelse return false;
+    return index >= param_count - list.len;
+}
+
+fn defaultForParam(
+    comptime defaults: ?[]const DefaultValue,
+    comptime param_count: usize,
+    comptime index: usize,
+) ?DefaultValue {
+    const list = defaults orelse return null;
+    const first = param_count - list.len;
+    if (index < first) return null;
+    return list[index - first];
+}
+
+fn rejectDefaults(comptime defaults: ?[]const DefaultValue, comptime name: []const u8) void {
+    if (defaults) |list| {
+        if (list.len != 0) {
+            @compileError(fmt.comptimePrint(
+                "{s} does not support default values; use py.function, py.method, " ++
+                    "__init__, __new__, or __call__",
+                .{name},
+            ));
+        }
+    }
+}
+
+fn validateDefaultsFor(
+    comptime func: anytype,
+    comptime defaults: ?[]const DefaultValue,
+    comptime include_self: bool,
+    comptime name: []const u8,
+) void {
+    const fn_info = @typeInfo(@TypeOf(func)).@"fn";
+    const all_types = comptime paramTypes(fn_info.param_types);
+    const offset: usize = if (include_self) 1 else 0;
+    const arg_type_list = comptime argTypes(all_types, offset);
+    validateDefaultsForTypes(arg_type_list, defaults, name);
+}
+
+fn validateDefaultsForTypes(
+    comptime arg_type_list: []const type,
+    comptime defaults: ?[]const DefaultValue,
+    comptime name: []const u8,
+) void {
+    const defaults_len = comptime defaultsCount(defaults);
+    if (defaults_len > arg_type_list.len) {
+        @compileError(fmt.comptimePrint(
+            "{s}: defaults length ({d}) exceeds argument count ({d})",
+            .{ name, defaults_len, arg_type_list.len },
+        ));
+    }
+    const first = arg_type_list.len - defaults_len;
+
+    if (defaults) |list| {
+        inline for (0..defaults_len) |j| {
+            validateDefaultForType(arg_type_list[first + j], list[j], name, first + j);
+        }
+    }
+
+    var seen_defaultable = false;
+    inline for (arg_type_list, 0..) |T, i| {
+        const defaultable = isOptionalType(T) or i >= first;
+        if (defaultable) {
+            seen_defaultable = true;
+        } else if (seen_defaultable) {
+            @compileError(fmt.comptimePrint(
+                "{s}: optional or defaulted parameters must be trailing",
+                .{name},
+            ));
+        }
+    }
+}
+
+fn validateDefaultForType(
+    comptime T: type,
+    comptime value: DefaultValue,
+    comptime name: []const u8,
+    comptime index: usize,
+) void {
+    const optional = comptime isOptionalType(T);
+    const param_type = comptime if (optional) @typeInfo(T).optional.child else T;
+    if (param_type == Object) return;
+    switch (value) {
+        .none => {
+            if (optional) return;
+            incompatibleDefault(T, name, index, "None");
+        },
+        .boolean => {
+            if (param_type == bool or param_type == types.Long or isNumericType(param_type)) return;
+            incompatibleDefault(T, name, index, "bool");
+        },
+        .int, .uint => {
+            if (param_type == bool or param_type == types.Long or isNumericType(param_type)) return;
+            incompatibleDefault(T, name, index, "integer");
+        },
+        .float => {
+            if (param_type == bool or isFloatType(param_type)) return;
+            incompatibleDefault(T, name, index, "float");
+        },
+        .string => {
+            if (param_type == []const u8 or param_type == [:0]const u8) return;
+            incompatibleDefault(T, name, index, "string");
+        },
+    }
+}
+
+fn incompatibleDefault(
+    comptime T: type,
+    comptime name: []const u8,
+    comptime index: usize,
+    comptime kind: []const u8,
+) noreturn {
+    @compileError(fmt.comptimePrint(
+        "{s}: default value for argument {d} ({s}) is incompatible with parameter type {s}",
+        .{ name, index, kind, @typeName(T) },
+    ));
+}
+
+fn isNumericType(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .int, .float => true,
+        else => false,
+    };
+}
+
+fn isFloatType(comptime T: type) bool {
+    return @typeInfo(T) == .float;
 }
 
 pub fn methodCount(comptime methods: anytype) usize {

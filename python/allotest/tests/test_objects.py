@@ -292,3 +292,34 @@ class TestTypeChecks:
         assert allotest.is_dict({"a": 1}) is True
         assert allotest.is_dict([]) is False
         assert allotest.is_dict("hello") is False
+
+
+class TestObjectReprAndEquals:
+    """Test Object.repr, Object.equals, and py.notImplemented."""
+
+    def test_repr_matches_python_repr(self) -> None:
+        for value in ["hi", 42, [1, 2], None, True]:
+            assert allotest.obj_repr(value) == repr(value)
+
+    def test_repr_uses_custom_dunder_repr(self) -> None:
+        obj = allotest.DunderBasics()
+        obj.value = 3
+        assert allotest.obj_repr(obj) == "DunderBasics(3)"
+
+    def test_equals_uses_rich_compare_bool(self) -> None:
+        assert allotest.obj_equals(1, 1) is True
+        assert allotest.obj_equals(1, 2) is False
+        assert allotest.obj_equals(1, "1") is False
+        assert allotest.obj_equals([1, 2], [1, 2]) is True
+        assert allotest.obj_equals(None, None) is True
+
+    def test_equals_with_custom_rich_compare(self) -> None:
+        a = allotest.NullableCompare(5)
+        b = allotest.NullableCompare(5)
+        c = allotest.NullableCompare(6)
+        assert allotest.obj_equals(a, b) is True
+        assert allotest.obj_equals(a, c) is False
+        assert allotest.obj_equals(a, "x") is False
+
+    def test_not_implemented_helper(self) -> None:
+        assert allotest.get_not_implemented() is NotImplemented

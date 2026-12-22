@@ -212,3 +212,21 @@ class TestDelSlot:
         del box
         gc.collect()
         assert allotest.get_del_count() == 1
+
+
+class TestNullableCompare:
+    def test_eq_returns_bool_for_same_type(self) -> None:
+        a = allotest.NullableCompare(5)
+        b = allotest.NullableCompare(5)
+        c = allotest.NullableCompare(6)
+        assert a == b
+        assert (a == c) is False
+        assert a != c
+
+    def test_eq_returns_not_implemented_for_other_types(self) -> None:
+        a = allotest.NullableCompare(5)
+        assert a.__eq__("x") is NotImplemented
+        assert a.__eq__(a) is True
+        assert (a == "x") is False
+        assert (a != "x") is True
+        assert ("x" == a) is False

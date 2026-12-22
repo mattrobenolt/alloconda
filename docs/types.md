@@ -456,6 +456,24 @@ fn items(obj: py.Object) py.PyError!py.List {
 }
 ```
 
+## Object helpers: repr, equality, and NotImplemented
+
+`Object.repr()` calls `PyObject_Repr` and returns an owned `py.Object` holding
+the representation string. `Object.equals(other)` calls
+`PyObject_RichCompareBool` with `Py_EQ` and returns a `bool`. `py.notImplemented()`
+borrows Python's `NotImplemented` singleton, similar to `py.none()`:
+
+```zig
+const repr_obj = try value.repr();
+defer repr_obj.deinit();
+
+if (try value.equals(other)) {
+    // equal according to Python's == operator
+}
+
+const not_impl = py.notImplemented();  // borrowed; do not deinit
+```
+
 ## Calling Python objects
 
 ```zig

@@ -1,5 +1,6 @@
 const std = @import("std");
 const fmt = std.fmt;
+const heap = std.heap;
 const mem = std.mem;
 
 const c = @import("ffi.zig").c;
@@ -27,14 +28,66 @@ pub const Exception = enum {
 pub const PyError = error{ PythonError, OutOfMemory };
 
 /// Raise a Python exception of a given kind.
-pub inline fn raise(comptime kind: Exception, msg: [:0]const u8) PyError {
+///
+/// Accepts any UTF-8 slice, including dynamic slices without a trailing NUL.
+pub inline fn raise(comptime kind: Exception, msg: []const u8) PyError {
     setError(kind, msg);
     return error.PythonError;
 }
 
 /// Set a Python exception of a given kind without returning an error.
-pub inline fn setError(comptime kind: Exception, msg: [:0]const u8) void {
-    _ = c.PyErr_SetString(exceptionPtr(kind), msg);
+///
+/// Accepts any UTF-8 slice, including dynamic slices without a trailing NUL.
+pub inline fn setError(comptime kind: Exception, msg: []const u8) void {
+    setErrorOnExceptionType(exceptionPtr(kind), msg);
+}
+
+/// Raise a Python exception with a runtime-formatted message.
+///
+/// The message is built with `fmt` and `args` at runtime. Long messages fall
+/// back from a stack buffer to heap allocation so they are never truncated.
+pub fn raiseFmt(comptime kind: Exception, comptime format: []const u8, args: anytype) PyError {
+    setErrorFmt(kind, format, args);
+    return error.PythonError;
+}
+
+/// Set a Python exception with a runtime-formatted message.
+pub fn setErrorFmt(comptime kind: Exception, comptime format: []const u8, args: anytype) void {
+    setErrorFmtOnExceptionType(exceptionPtr(kind), format, args);
+}
+
+/// Set an exception with a UTF-8 message on a specific exception type object.
+pub fn setErrorOnExceptionType(type_ptr: *c.PyObject, msg: []const u8) void {
+    const text = unicodeFromSlice(msg);
+    if (text == null) return;
+    defer c.Py_DecRef(text);
+    c.PyErr_SetObject(type_ptr, text);
+}
+
+/// Set an exception with a runtime-formatted message on a specific exception
+/// type object.
+pub fn setErrorFmtOnExceptionType(
+    type_ptr: *c.PyObject,
+    comptime format: []const u8,
+    args: anytype,
+) void {
+    var buf: [256]u8 = undefined;
+    if (mem.print(&buf, format, args)) |msg| {
+        setErrorOnExceptionType(type_ptr, msg);
+        return;
+    } else |_| {}
+
+    const heap_msg = heap.c_allocator.print(format, args) catch {
+        setErrorOnExceptionType(type_ptr, "out of memory");
+        return;
+    };
+    defer heap.c_allocator.free(heap_msg);
+    setErrorOnExceptionType(type_ptr, heap_msg);
+}
+
+fn unicodeFromSlice(msg: []const u8) [*c]c.PyObject {
+    const ptr: [*c]const u8 = if (msg.len == 0) null else msg.ptr;
+    return c.PyUnicode_FromStringAndSize(ptr, @intCast(msg.len));
 }
 
 /// Raise a Python exception of a given kind with a Python object as its value.

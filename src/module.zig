@@ -510,11 +510,27 @@ fn ClassImpl(comptime Payload: type, comptime base: PyClass) type {
             return fromPyInner(obj, true);
         }
 
+        /// Return true if `obj` is an instance of this class or a subclass.
+        pub fn isInstance(obj: Object) bool {
+            const type_ptr = type_ref orelse return false;
+            return PyType.isSubtype(obj.ptr, type_ptr);
+        }
+
         /// Return the payload pointer after type-checking the object.
         pub fn payloadFrom(obj: Object) PyError!*Payload {
             if (Payload == void) @compileError("class has no payload");
             const inst = try fromPy(obj);
             return inst.payload();
+        }
+
+        /// Return the payload pointer when `obj` is an instance of this class
+        /// or a subclass, or null otherwise without raising an exception.
+        ///
+        /// Only compiles for classes declared with `.withPayload`.
+        pub fn payloadFromOrNull(obj: Object) ?*Payload {
+            if (Payload == void) @compileError("class has no payload");
+            if (!isInstance(obj)) return null;
+            return payloadPtr(obj.ptr);
         }
 
         fn fromPyInner(obj: Object, comptime exact: bool) PyError!Ref {

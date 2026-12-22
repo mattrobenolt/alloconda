@@ -161,6 +161,32 @@ class TestPayloadBox:
             allotest.payloadbox_expect(allotest.Adder())
 
 
+class TestClassHelpers:
+    """Test ClassImpl.isInstance and payloadFromOrNull helpers."""
+
+    def test_payload_from_or_null_returns_payload(self) -> None:
+        box = allotest.PayloadBox(12)
+        assert allotest.payloadbox_payload_from_or_null(box) == 12
+
+    def test_payload_from_or_null_returns_none_for_non_instance(self) -> None:
+        assert allotest.payloadbox_payload_from_or_null(allotest.Adder()) is None
+        assert allotest.payloadbox_payload_from_or_null("not a box") is None
+        assert allotest.payloadbox_payload_from_or_null(None) is None
+
+    def test_is_instance(self) -> None:
+        assert allotest.payloadbox_is_instance(allotest.PayloadBox(1)) is True
+        assert allotest.payloadbox_is_instance(allotest.Adder()) is False
+        assert allotest.payloadbox_is_instance("not a box") is False
+
+    def test_is_instance_accepts_subclasses(self) -> None:
+        class PyAdder(allotest.BaseAdder):
+            pass
+
+        assert allotest.baseadder_is_instance(allotest.BaseAdder()) is True
+        assert allotest.baseadder_is_instance(PyAdder()) is True
+        assert allotest.baseadder_is_instance(allotest.Adder()) is False
+
+
 class TestMultipleClasses:
     """Test having multiple classes in one module."""
 

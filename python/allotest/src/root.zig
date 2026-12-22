@@ -26,6 +26,35 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .add = py.function(add, .{ .doc = "Add two integers" }),
     .add3 = py.function(add3, .{ .doc = "Add two or three integers" }),
     .add_named = py.function(addNamed, .{ .doc = "Add named integers", .args = &.{ "a", "b", "c" } }),
+    .defaults_add = py.function(defaultsAdd, .{
+        .doc = "Add three integers with defaults for the trailing two",
+        .args = &.{ "a", "b", "c" },
+        .defaults = &.{ py.default(2), py.default(3) },
+    }),
+    .defaults_types = py.function(defaultsTypes, .{
+        .doc = "Return defaults of several supported types as a tuple",
+        .args = &.{ "flag", "count", "ratio", "name" },
+        .defaults = &.{ py.default(true), py.default(-3), py.default(1.5), py.default("default") },
+    }),
+    .defaults_unsigned = py.function(defaultsUnsigned, .{
+        .doc = "Return an unsigned integer with a default",
+        .args = &.{"value"},
+        .defaults = &.{py.default(@as(u64, 42))},
+    }),
+    .defaults_none = py.function(defaultsNone, .{
+        .doc = "Return an optional integer with a None default",
+        .args = &.{"value"},
+        .defaults = &.{py.default(null)},
+    }),
+    .defaults_positional = py.function(defaultsAdd, .{
+        .doc = "Add three integers with positional-only trailing defaults",
+        .defaults = &.{ py.default(2), py.default(3) },
+    }),
+    .defaults_all = py.function(defaultsAll, .{
+        .doc = "Return an integer that always has a default",
+        .args = &.{"value"},
+        .defaults = &.{py.default(11)},
+    }),
 
     // Type conversions
     .identity_int = py.function(identityInt, .{ .doc = "Return an integer unchanged" }),
@@ -175,6 +204,15 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .obj_callmethod1 = py.function(objCallmethod1, .{ .doc = "Call method with one arg" }),
     .obj_is_callable = py.function(objIsCallable, .{ .doc = "Check if object is callable" }),
     .obj_is_none = py.function(objIsNone, .{ .doc = "Check if object is None" }),
+    .obj_repr = py.function(objRepr, .{ .doc = "Return repr(obj) via Object.repr", .args = &.{"obj"} }),
+    .obj_equals = py.function(
+        objEquals,
+        .{ .doc = "Compare objects via Object.equals", .args = &.{ "a", "b" } },
+    ),
+    .get_not_implemented = py.function(
+        getNotImplemented,
+        .{ .doc = "Return Python NotImplemented via py.notImplemented" },
+    ),
 
     // Type checking
     .is_unicode = py.function(isUnicode, .{ .doc = "Check if object is unicode string" }),
@@ -219,6 +257,26 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .unregistered_error_type = py.function(unregisteredErrorType, .{ .doc = "Get an unregistered exception type" }),
     .divide = py.function(divide, .{ .doc = "Divide two floats, raises ZeroDivisionError if b=0" }),
     .raise_mapped = py.function(raiseMapped, .{ .doc = "Test error mapping" }),
+    .raise_dynamic_slice = py.function(raiseDynamicSlice, .{
+        .doc = "Raise ValueError from a non-NUL-terminated dynamic slice",
+        .args = &.{"msg"},
+    }),
+    .raise_set_error_dynamic = py.function(raiseSetErrorDynamic, .{
+        .doc = "Raise RuntimeError via py.setError with a dynamic slice",
+        .args = &.{"msg"},
+    }),
+    .raise_fmt = py.function(raiseFormatted, .{
+        .doc = "Raise ValueError with a formatted message",
+        .args = &.{ "value", "name" },
+    }),
+    .raise_my_error_dynamic = py.function(raiseMyErrorDynamic, .{
+        .doc = "Raise MyError from a non-NUL-terminated dynamic slice",
+        .args = &.{"msg"},
+    }),
+    .raise_my_error_fmt = py.function(raiseMyErrorFmt, .{
+        .doc = "Raise MyError with a formatted message",
+        .args = &.{ "msg", "code" },
+    }),
     .get_del_count = py.function(getDelCount, .{ .doc = "Return __del__ call count" }),
     .reset_del_count = py.function(resetDelCount, .{ .doc = "Reset __del__ call count" }),
 
@@ -238,6 +296,18 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .payloadbox_payload_from = py.function(
         payloadboxPayloadFrom,
         .{ .doc = "Return payload value via PayloadBox.payloadFrom", .args = &.{"obj"} },
+    ),
+    .baseadder_is_instance = py.function(
+        baseadderIsInstance,
+        .{ .doc = "Check BaseAdder.isInstance on an object", .args = &.{"obj"} },
+    ),
+    .payloadbox_is_instance = py.function(
+        payloadboxIsInstance,
+        .{ .doc = "Check PayloadBox.isInstance on an object", .args = &.{"obj"} },
+    ),
+    .payloadbox_payload_from_or_null = py.function(
+        payloadboxPayloadFromOrNull,
+        .{ .doc = "Return payload value via PayloadBox.payloadFromOrNull, or None", .args = &.{"obj"} },
     ),
 
     // Python interop
@@ -318,6 +388,10 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .GcBox = GcBox,
     .IntBox = IntBox,
     .NewPayloadBox = NewPayloadBox,
+    .DefaultsBox = DefaultsBox,
+    .DefaultsNewBox = DefaultsNewBox,
+    .DefaultsCallable = DefaultsCallable,
+    .NullableCompare = NullableCompare,
 }).withExceptions(.{
     .MyError = my_error,
     .QualifiedError = qualified_error,
@@ -344,6 +418,26 @@ fn add3(a: i64, b: i64, c: ?i64) i64 {
 
 fn addNamed(a: i64, b: i64, c: ?i64) i64 {
     return a + b + (c orelse 0);
+}
+
+fn defaultsAdd(a: i64, b: i64, c: i64) i64 {
+    return a + b + c;
+}
+
+fn defaultsTypes(flag: bool, count: i64, ratio: f64, name: []const u8) !py.Tuple {
+    return py.Tuple.from(.{ flag, count, ratio, name });
+}
+
+fn defaultsUnsigned(value: u64) u64 {
+    return value;
+}
+
+fn defaultsNone(value: ?i64) ?i64 {
+    return value;
+}
+
+fn defaultsAll(value: i64) i64 {
+    return value;
 }
 
 // ============================================================================
@@ -903,6 +997,18 @@ fn objIsNone(obj: py.Object) bool {
     return obj.isNone();
 }
 
+fn objRepr(obj: py.Object) !py.Object {
+    return obj.repr();
+}
+
+fn objEquals(a: py.Object, b: py.Object) !bool {
+    return a.equals(b);
+}
+
+fn getNotImplemented() py.Object {
+    return py.notImplemented().incref();
+}
+
 // ============================================================================
 // Type Checking
 // ============================================================================
@@ -1062,6 +1168,40 @@ fn raiseMapped(kind: []const u8) py.PyError {
         .{ .err = error.NotFound, .kind = .KeyError, .msg = "item not found" },
         .{ .err = error.InvalidInput, .kind = .ValueError, .msg = "invalid input" },
     });
+}
+
+fn copyNonNul(input: []const u8, buffer: []u8) []const u8 {
+    @memset(buffer, '#');
+    const len = @min(input.len, buffer.len);
+    @memcpy(buffer[0..len], input[0..len]);
+    return buffer[0..len];
+}
+
+fn raiseDynamicSlice(msg: []const u8) py.PyError {
+    var buffer: [512]u8 = undefined;
+    const dynamic = copyNonNul(msg, &buffer);
+    return py.raise(.ValueError, dynamic);
+}
+
+fn raiseSetErrorDynamic(msg: []const u8) py.PyError {
+    var buffer: [512]u8 = undefined;
+    const dynamic = copyNonNul(msg, &buffer);
+    py.setError(.RuntimeError, dynamic);
+    return error.PythonError;
+}
+
+fn raiseFormatted(value: i64, name: []const u8) py.PyError {
+    return py.raiseFmt(.ValueError, "value {d} for '{s}'", .{ value, name });
+}
+
+fn raiseMyErrorDynamic(msg: []const u8) py.PyError {
+    var buffer: [512]u8 = undefined;
+    const dynamic = copyNonNul(msg, &buffer);
+    return my_error.raise(dynamic);
+}
+
+fn raiseMyErrorFmt(msg: []const u8, code: i64) py.PyError {
+    return my_error.raiseFmt("bad input '{s}' ({d})", .{ msg, code });
 }
 
 fn getDelCount() usize {
@@ -1262,6 +1402,135 @@ fn payloadboxExpect(obj: py.Object) !bool {
 fn payloadboxPayloadFrom(obj: py.Object) !i64 {
     const state = try PayloadBox.payloadFrom(obj);
     return state.value;
+}
+
+fn baseadderIsInstance(obj: py.Object) bool {
+    return BaseAdder.isInstance(obj);
+}
+
+fn payloadboxIsInstance(obj: py.Object) bool {
+    return PayloadBox.isInstance(obj);
+}
+
+fn payloadboxPayloadFromOrNull(obj: py.Object) ?i64 {
+    const state = PayloadBox.payloadFromOrNull(obj) orelse return null;
+    return state.value;
+}
+
+// Class with default argument values on __init__, methods, classmethod, and
+// staticmethod.
+const DefaultsBox = py.Class("DefaultsBox", "Class exercising default argument values.", .{
+    .__init__ = py.method(defaultsBoxInit, .{
+        .doc = "Initialize with optional value and label",
+        .args = &.{ "value", "label" },
+        .defaults = &.{ py.default(7), py.default("box") },
+    }),
+    .get = py.method(defaultsBoxGet, .{ .doc = "Return stored value" }),
+    .label = py.method(defaultsBoxLabel, .{ .doc = "Return stored label" }),
+    .resolve = py.method(defaultsResolve, .{
+        .doc = "Return optional source as string, or None when explicitly None",
+        .args = &.{"src"},
+        .defaults = &.{py.default("")},
+    }),
+    .scaled = py.classmethod(defaultsScaled, .{
+        .doc = "Return value multiplied by factor",
+        .args = &.{ "value", "factor" },
+        .defaults = &.{py.default(2)},
+    }),
+    .sum = py.staticmethod(defaultsSum, .{
+        .doc = "Add two integers with a default second value",
+        .args = &.{ "a", "b" },
+        .defaults = &.{py.default(10)},
+    }),
+});
+
+fn defaultsBoxInit(self: py.Object, value: i64, label: []const u8) !void {
+    try self.setAttr("_value", value);
+    try self.setAttr("_label", label);
+}
+
+fn defaultsBoxGet(self: py.Object) !i64 {
+    const value_obj = try self.getAttr("_value");
+    defer value_obj.deinit();
+    return value_obj.as(i64);
+}
+
+fn defaultsBoxLabel(self: py.Object) ![]const u8 {
+    const label_obj = try self.getAttr("_label");
+    defer label_obj.deinit();
+    return label_obj.as([]const u8);
+}
+
+fn defaultsResolve(_: py.Object, src: ?py.Object) !?[]const u8 {
+    if (src) |obj| {
+        const value = try obj.as([]const u8);
+        return value;
+    }
+    return null;
+}
+
+fn defaultsScaled(_: py.Object, value: i64, factor: i64) i64 {
+    return value * factor;
+}
+
+fn defaultsSum(a: i64, b: i64) i64 {
+    return a + b;
+}
+
+const DefaultsNewBox = py.Class("DefaultsNewBox", "Class exercising __new__ default arguments.", .{
+    .__new__ = py.classmethod(defaultsNewboxNew, .{
+        .doc = "Allocate with required value and default extra",
+        .args = &.{ "value", "extra" },
+        .defaults = &.{py.default(9)},
+    }),
+    .get = py.method(defaultsNewboxGet, .{ .doc = "Return stored value" }),
+});
+
+fn defaultsNewboxNew(cls: py.Object, value: i64, extra: i64) !py.Object {
+    var instance = try cls.newInstance(null, null);
+    errdefer instance.deinit();
+    try instance.setAttr("value", value + extra);
+    return instance;
+}
+
+fn defaultsNewboxGet(self: py.Object) !i64 {
+    const value_obj = try self.getAttr("value");
+    defer value_obj.deinit();
+    return value_obj.as(i64);
+}
+
+const DefaultsCallable = py.Class("DefaultsCallable", "Callable class with default arguments.", .{
+    .__call__ = py.method(defaultsCallableCall, .{
+        .doc = "Add value and optional extra",
+        .args = &.{ "value", "extra" },
+        .defaults = &.{py.default(5)},
+    }),
+});
+
+fn defaultsCallableCall(_: py.Object, value: i64, extra: i64) i64 {
+    return value + extra;
+}
+
+// Rich comparison binding whose handler returns ?bool; null maps to
+// NotImplemented.
+const NullableCompare = py.Class("NullableCompare", "Class with a rich compare returning ?bool.", .{
+    .__init__ = py.method(nullableCompareInit, .{ .doc = "Initialize value", .args = &.{"value"} }),
+    .__eq__ = py.method(nullableCompareEq, .{ .doc = "Compare equality with another NullableCompare" }),
+});
+
+fn nullableCompareInit(self: py.Object, value: i64) !void {
+    try self.setAttr("value", value);
+}
+
+fn nullableCompareValue(obj: py.Object) !i64 {
+    const value_obj = try obj.getAttr("value");
+    defer value_obj.deinit();
+    return value_obj.as(i64);
+}
+
+fn nullableCompareEq(self: py.Object, other: py.Object) !?bool {
+    if (!NullableCompare.isInstance(other)) return null;
+    return (try nullableCompareValue(self)) == (try nullableCompareValue(other));
 }
 
 // ============================================================================

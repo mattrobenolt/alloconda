@@ -8,6 +8,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Default argument values for bound methods
+  ([#3](https://github.com/mattrobenolt/alloconda/issues/3)):
+  `py.default(value)` creates a comptime `py.DefaultValue` from `null`,
+  booleans, signed or unsigned integers, floats, and string slices, and
+  `MethodOptions.defaults` attaches trailing defaults. Defaults apply to
+  `py.function`, `py.method`, `py.classmethod`, `py.staticmethod`, `__init__`,
+  `__new__`, and `__call__` for positional and keyword calls, with comptime
+  validation for length, trailing parameters, and parameter compatibility.
+  Omitted arguments remain distinguishable from explicit `None`, and existing
+  optional-without-default and `.args` behavior is unchanged.
+- `Object.repr()` (`PyObject_Repr`, owned result), `Object.equals(other)`
+  (`PyObject_RichCompareBool` with `Py_EQ`), and `py.notImplemented()` for a
+  borrowed Python `NotImplemented` object, with matching FFI helpers.
+- Rich comparison handlers (`__eq__`, `__ne__`, `__lt__`, `__le__`, `__gt__`,
+  `__ge__`) may return `?bool`, where `null` maps to Python `NotImplemented`;
+  existing `bool` returns keep working and other return types are rejected at
+  compile time.
+- Generated class helpers `isInstance(obj)` (accepts subclasses) and
+  `payloadFromOrNull(obj)` (returns `null` instead of raising for non-instances
+  and compiles only for payload classes), alongside the existing
+  `payloadFrom(obj)` behavior.
+- Dynamic error messages: `py.raise`, `py.setError`, and `ExceptionDef.raise`
+  now accept regular `[]const u8` slices safely, including non-NUL-terminated
+  dynamic slices. New `py.raiseFmt` and `ExceptionDef.raiseFmt` helpers format
+  runtime messages without fixed truncation.
 - PEP 639 license metadata in the build backend: a string `[project] license`
   value emits `License-Expression` with `Metadata-Version: 2.4`, and
   `[project] license-files` glob patterns emit `License-File` fields. Matched

@@ -63,6 +63,74 @@ If a method is defined on a class and needs `self`, use `py.method` and include
 and accept `cls: py.Object`. For static methods, use `py.staticmethod` and omit
 `self`/`cls`.
 
+### Default argument values
+
+Pass `.defaults` to give trailing parameters default values. `py.default(...)`
+builds a comptime `DefaultValue` from `null` (Python `None`), a bool, a signed
+or unsigned integer, a float, or a string slice/literal:
+
+```zig
+fn greet(name: []const u8, prefix: []const u8, times: i64) []const u8 {
+    return name;
+}
+
+.hello = py.function(greet, .{
+    .args = &.{ "name", "prefix", "times" },
+    .defaults = &.{ py.default("Hello"), py.default(1) },
+}),
+```
+
+Defaults map to the last `defaults.len` parameters, excluding `self`/`cls`;
+`defaults.len` must not exceed the parameter count, and optional or defaulted
+parameters must be trailing. Misuse is a compile error, including a default
+value that is incompatible with its parameter type. Defaults are applied when
+a positional or keyword argument is omitted by `py.function`, `py.method`,
+`py.classmethod`, `py.staticmethod`, `__init__`, `__new__`, and `__call__`.
+When `.args` is present, `.args` still defines the keyword names and is
+unchanged. Fixed-arity dunder slots (such as `__repr__`, `__getitem__`, or
+comparison slots) reject `.defaults` with a compile error.
+
+An omitted argument and an explicitly passed `None` remain distinct. A handler
+such as:
+
+```zig
+fn resolve(_: py.Object, src: ?py.Object) !?[]const u8 {
+    if (src) |obj| return try obj.as([]const u8);
+    return null;
+}
+
+.resolve = py.method(resolve, .{
+    .args = &.{"src"},
+    .defaults = &.{py.default("")},
+}),
+```
+
+receives a borrowed string object for an omitted `src` (so `resolve()`
+returns `""`), while `resolve(None)` maps `None` to `null` (returning `None`).
+Optional parameters without a default keep their existing behavior: omitting
+them passes `null`.
+
+### Rich comparison bindings
+
+`__eq__`, `__ne__`, `__lt__`, `__le__`, `__gt__`, and `__ge__` accept handlers
+that return `bool`, `?bool`, or an error union wrapping either. A `null` result
+from a `?bool` handler maps to Python's `NotImplemented`, which lets Python try
+the reflected operation or fall back to identity comparison:
+
+```zig
+fn pointEq(self: py.Object, other: py.Object) !?bool {
+    if (!Point.isInstance(other)) return null;
+    return (try pointValue(self)) == (try pointValue(other));
+}
+
+const Point = py.Class("Point", "Point class", .{
+    .__eq__ = py.method(pointEq, .{}),
+});
+```
+
+Plain `bool` handlers continue to work unchanged. Return values other than
+`bool` or `?bool` (optionally in an error union) are a compile error.
+
 ## Classes
 
 Define classes with `py.Class` and attach them via `.withTypes`:
@@ -120,6 +188,17 @@ value and want to move it into a new instance:
 ```zig
 const obj = try Box.newWithPayload(.{ .value = 42 });
 ```
+
+Generated class wrappers also provide instance and payload checks:
+
+- `Class.isInstance(obj: py.Object) bool` returns true when `obj` is an
+  instance of the class or a subclass, using `PyType_IsSubtype`.
+- `Class.payloadFromOrNull(obj: py.Object) ?*Payload` returns the payload
+  pointer for instances (including subclasses) and `null` for other objects
+  without raising an exception. It is available only for classes declared with
+  `.withPayload`; calling it on a class without a payload is a compile error.
+  `Class.payloadFrom(obj)` keeps its existing checked behavior and raises
+  `TypeError` for non-instances.
 
 ### Properties
 

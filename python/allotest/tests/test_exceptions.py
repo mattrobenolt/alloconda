@@ -74,6 +74,27 @@ class TestCustomExceptionRaising:
         assert caught
 
 
+class TestCustomExceptionDynamicMessages:
+    def test_raise_dynamic_slice(self) -> None:
+        with pytest.raises(allotest.MyError) as exc_info:
+            allotest.raise_my_error_dynamic("custom dynamic")
+        assert str(exc_info.value) == "custom dynamic"
+        assert exc_info.value.args == ("custom dynamic",)
+
+    def test_raise_fmt(self) -> None:
+        with pytest.raises(allotest.MyError) as exc_info:
+            allotest.raise_my_error_fmt("oops", 7)
+        assert str(exc_info.value) == "bad input 'oops' (7)"
+        assert exc_info.value.args == ("bad input 'oops' (7)",)
+
+    def test_raise_fmt_long_message_not_truncated(self) -> None:
+        message = "m" * 300
+        expected = f"bad input '{message}' (1)"
+        with pytest.raises(allotest.MyError) as exc_info:
+            allotest.raise_my_error_fmt(message, 1)
+        assert str(exc_info.value) == expected
+
+
 class TestUnregisteredException:
     def test_raise_before_registration_is_safe(self) -> None:
         with pytest.raises(RuntimeError, match="not registered"):

@@ -103,6 +103,25 @@ return py.raise(.ValueError, "value out of range");
 return py.raise(.KeyError, "missing key");
 ```
 
+`py.raise` and `py.setError` accept any UTF-8 `[]const u8` slice, including
+dynamic slices that are not NUL-terminated; the length is preserved when the
+Python exception value is constructed. `py.setError` sets the exception
+without returning an error, which is useful inside slot callbacks that use a
+separate return-code convention.
+
+For runtime-formatted messages, use `py.raiseFmt`:
+
+```zig
+fn check(value: i64, name: []const u8) py.PyError {
+    if (value < 0) {
+        return py.raiseFmt(.ValueError, "invalid {s}: {d}", .{ name, value });
+    }
+}
+```
+
+`raiseFmt` formats with Zig's `std.fmt` syntax into a bounded stack buffer and
+falls back to heap allocation for long messages, so messages are not truncated.
+
 Available exception types: `BaseException`, `Exception`, `KeyboardInterrupt`,
 `TypeError`, `ValueError`, `RuntimeError`, `KeyError`, `IndexError`,
 `AttributeError`, `OverflowError`, `ZeroDivisionError`, `MemoryError`,
@@ -145,7 +164,15 @@ fn run() py.PyError!void {
 ```
 
 The base can be any built-in exception kind, such as `.Exception`,
-`.BaseException`, `.ValueError`, or `.KeyboardInterrupt`.
+`.BaseException`, `.ValueError`, or `.KeyboardInterrupt`. `ExceptionDef.raise`
+accepts regular `[]const u8` slices as well as sentinel-terminated strings, and
+`ExceptionDef.raiseFmt` formats dynamic messages:
+
+```zig
+fn fail(code: i64) py.PyError {
+    return MyError.raiseFmt("processing failed with code {d}", .{code});
+}
+```
 
 Use `new` to construct an instance with an args tuple, set attributes, and
 `raiseObject` to raise it with `PyErr_SetObject`:

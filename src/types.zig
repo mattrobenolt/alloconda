@@ -195,6 +195,19 @@ pub const Object = struct {
         return .owned(try PyObject.str(self.ptr));
     }
 
+    /// Return the official representation of an object (`PyObject_Repr`).
+    ///
+    /// The returned `Object` is owned.
+    pub fn repr(self: Object) PyError!Object {
+        return .owned(try PyObject.repr(self.ptr));
+    }
+
+    /// Rich-compare this object with another using `==`
+    /// (`PyObject_RichCompareBool` with `Py_EQ`).
+    pub fn equals(self: Object, other: Object) PyError!bool {
+        return PyObject.richCompareBool(self.ptr, other.ptr, c.Py_EQ);
+    }
+
     /// Call with arguments from a Zig tuple (use .{} for no arguments).
     pub fn call(self: Object, args: anytype) PyError!Object {
         const Args = @TypeOf(args);
@@ -1329,9 +1342,22 @@ pub const ExceptionDef = struct {
     }
 
     /// Raise this exception with a message.
-    pub fn raise(self: ExceptionDef, msg: [:0]const u8) PyError {
+    ///
+    /// Accepts any UTF-8 slice, including dynamic slices without a trailing NUL.
+    pub fn raise(self: ExceptionDef, msg: []const u8) PyError {
         const type_ptr = self.registeredPtr() orelse return self.raiseUnregistered();
-        _ = c.PyErr_SetString(type_ptr, msg);
+        errors.setErrorOnExceptionType(type_ptr, msg);
+        return error.PythonError;
+    }
+
+    /// Raise this exception with a runtime-formatted message.
+    pub fn raiseFmt(
+        self: ExceptionDef,
+        comptime format: []const u8,
+        args: anytype,
+    ) PyError {
+        const type_ptr = self.registeredPtr() orelse return self.raiseUnregistered();
+        errors.setErrorFmtOnExceptionType(type_ptr, format, args);
         return error.PythonError;
     }
 
@@ -1698,6 +1724,11 @@ pub fn toPyNewRef(comptime T: type, value: T) PyError!*c.PyObject {
 /// Borrow Python None as an Object.
 pub fn none() Object {
     return .borrowed(ffi.pyNone());
+}
+
+/// Borrow Python NotImplemented as an Object.
+pub fn notImplemented() Object {
+    return .borrowed(ffi.pyNotImplemented());
 }
 
 /// Visit an object from a GC `traverse` hook.

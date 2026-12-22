@@ -124,6 +124,19 @@ pub const PyObject = struct {
     pub inline fn str(obj: *c.PyObject) !*c.PyObject {
         return objectOrError(c.PyObject_Str(obj));
     }
+
+    /// New reference: call `PyObject_Repr`.
+    pub inline fn repr(obj: *c.PyObject) !*c.PyObject {
+        return objectOrError(c.PyObject_Repr(obj));
+    }
+
+    /// Compare two objects with a rich comparison operator (for example
+    /// `c.Py_EQ`), returning the boolean result.
+    pub inline fn richCompareBool(obj: *c.PyObject, other: *c.PyObject, op: c_int) !bool {
+        const result = c.PyObject_RichCompareBool(obj, other, op);
+        if (result < 0) return error.PythonError;
+        return result != 0;
+    }
 };
 
 /// C API analog: PyMem_* helpers.

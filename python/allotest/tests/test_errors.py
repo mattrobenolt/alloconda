@@ -170,3 +170,41 @@ class TestExceptionContext:
             allotest.raise_value_error()
         except ValueError as e:
             assert "test value error" in str(e)
+
+
+class TestDynamicRaise:
+    """Test dynamic slice and formatted message raises."""
+
+    def test_raise_dynamic_slice(self) -> None:
+        with pytest.raises(ValueError) as exc_info:
+            allotest.raise_dynamic_slice("dynamic message")
+        assert str(exc_info.value) == "dynamic message"
+        assert exc_info.value.args == ("dynamic message",)
+
+    def test_raise_dynamic_slice_empty(self) -> None:
+        with pytest.raises(ValueError) as exc_info:
+            allotest.raise_dynamic_slice("")
+        assert str(exc_info.value) == ""
+
+    def test_raise_dynamic_slice_long(self) -> None:
+        message = "long-" + "x" * 400
+        with pytest.raises(ValueError) as exc_info:
+            allotest.raise_dynamic_slice(message)
+        assert str(exc_info.value) == message
+
+    def test_set_error_dynamic_slice(self) -> None:
+        with pytest.raises(RuntimeError) as exc_info:
+            allotest.raise_set_error_dynamic("set error message")
+        assert str(exc_info.value) == "set error message"
+
+    def test_raise_fmt(self) -> None:
+        with pytest.raises(ValueError) as exc_info:
+            allotest.raise_fmt(7, "widget")
+        assert str(exc_info.value) == "value 7 for 'widget'"
+
+    def test_raise_fmt_long_message_not_truncated(self) -> None:
+        name = "n" * 300
+        expected = f"value 42 for '{name}'"
+        with pytest.raises(ValueError) as exc_info:
+            allotest.raise_fmt(42, name)
+        assert str(exc_info.value) == expected
