@@ -762,14 +762,15 @@ Never touch Python objects or borrow Python slices while the GIL is released.
 ## Wrapper types
 
 Prefer the alloconda wrapper types (`py.Object`, `py.List`, `py.Dict`, `py.Tuple`,
-`py.Bytes`, `py.BytesView`, `py.Buffer`, `py.BufferView`, `py.BufferRef`,
-`py.BufferFlags`, `py.Sequence`, `py.Iterator`) instead of raw CPython calls. Use `py.ffi.c` only when the wrappers do not expose what you need. For
-bytes-like inputs, `py.Bytes.fromObjectOwned` accepts bytes or buffer-capable
-objects, copying when needed to return owned bytes. Use `py.BytesView` for
-zero-copy access to bytes or buffer-backed inputs. `py.StrOrBytes` accepts
-`str`, `bytes`, `bytearray`, or `memoryview`: unicode inputs borrow the UTF-8
-slice, while bytes-like inputs own a `BytesView`/buffer view released by
-`deinit()`:
+`py.Set`, `py.FrozenSet`, `py.Bytes`, `py.ByteArray`, `py.BytesView`,
+`py.Buffer`, `py.BufferView`, `py.BufferRef`, `py.BufferFlags`, `py.Sequence`,
+`py.Iterator`) instead of raw CPython calls. Use `py.ffi.c` only when the
+wrappers do not expose what you need. For bytes-like inputs,
+`py.Bytes.fromObjectOwned` accepts bytes or buffer-capable objects, copying
+when needed to return owned bytes. Use `py.BytesView` for zero-copy access to
+bytes or buffer-backed inputs. `py.StrOrBytes` accepts `str`, `bytes`,
+`bytearray`, or `memoryview`: unicode inputs borrow the UTF-8 slice, while
+bytes-like inputs own a `BytesView`/buffer view released by `deinit()`:
 
 ```zig
 fn length(value: py.StrOrBytes) !usize {
@@ -791,6 +792,116 @@ fn copyBytes(value: py.StrOrBytes) !py.Bytes {
 `PyMapping_Items`. In payload `traverse` hooks, `py.visit(obj, visit, arg)` and
 `py.visitOptional(obj, visit, arg)` handle the null `visitproc` check and
 propagate the visit return code.
+
+## Richer type conversions
+
+`fromPy`/`toPy` convert Zig tuple structs, fixed arrays, non-byte slices (on
+return), and named structs in addition to scalars and wrappers:
+
+```zig
+const Pair = struct { i64, []const u8 };
+const Point = struct { x: i64, y: i64, label: []const u8 = "origin" };
+
+fn transformPair(pair: Pair) Pair {
+    return .{ pair[0] * 2, pair[1] };
+}
+
+fn sumArray(values: [4]i64) i64 {
+    var total: i64 = 0;
+    for (values) |value| total += value;
+    return total;
+}
+
+fn echoPoint(point: Point) Point {
+    return point;
+}
+```
+
+- A Zig tuple becomes a Python `tuple` and requires an exact-length Python
+  tuple on input.
+- A fixed array `[N]T` accepts any Python sequence of length `N` and returns a
+  Python `list`.
+- A returned slice (`[]const T` or `[]T`, `T != u8`) becomes a Python `list`.
+- A named struct becomes a Python `dict` keyed by field names; missing keys use
+  Zig field defaults when declared, and extra keys are ignored.
+- `[]const u8`, `[]u8`, and sentinel variants keep their existing Python `str`
+  mapping. Use `py.Bytes`/`py.ByteArray`/`py.BytesView` for byte data.
+
+Incoming slice parameters are not converted automatically because Python
+containers do not store contiguous Zig values. Use `py.fromPyAlloc` with an
+allocator inside a helper:
+
+```zig
+fn sumValues(obj: py.Object) py.PyError!i64 {
+    const values = try py.fromPyAlloc([]const i64, obj.ptr, py.memAllocator);
+    defer py.memAllocator.free(values);
+    var total: i64 = 0;
+    for (values) |value| total += value;
+    return total;
+}
+```
+
+`fromPyAlloc` materializes Python sequences into newly allocated slices, and
+copies `str`/bytes-like inputs into `[]u8`/`[]const u8` (and sentinel)
+allocations. The caller owns the slice and must free it with the same
+allocator. See [Working with Python types](types.md#tuple-array-slice-and-struct-conversions)
+for defaults, error behavior, and limitations.
+
+`py.Set`, `py.FrozenSet`, and `py.ByteArray` follow the same wrapper patterns as
+`List`/`Dict`/`Tuple`: borrowed on method arguments, owned when constructed:
+
+```zig
+var values: py.Set = try .init();
+defer values.deinit();
+try values.add(1);
+if (try values.contains(1)) {
+    const as_list: py.List = try .fromSlice(i64, &.{1});
+    defer as_list.deinit();
+}
+
+var buffer: py.ByteArray = try .fromSlice("abc");
+defer buffer.deinit();
+try buffer.appendSlice("def");
+const bytes = try buffer.slice();  // valid until resize/deinit
+if (bytes.len > 0) bytes[0] = 'A';
+try buffer.resize(2);
+```
+
+## Python memory allocators
+
+`py.allocator` stays the default libc allocator. Three additional
+`std.mem.Allocator` constants route Zig allocations through CPython's memory
+domains:
+
+- `py.memAllocator` — `PyMem_Malloc`/`PyMem_Realloc`/`PyMem_Free`; hold the GIL.
+- `py.rawAllocator` — `PyMem_RawMalloc`/`PyMem_RawRealloc`/`PyMem_RawFree`;
+  thread-safe and usable with the GIL released.
+- `py.objAllocator` — `PyObject_Malloc`/`PyObject_Realloc`/`PyObject_Free`;
+  hold the GIL.
+
+```zig
+fn buildList() py.PyError!i64 {
+    var list: std.ArrayList(i64) = .empty;
+    defer list.deinit(py.memAllocator);
+    for (0..100) |i| try list.append(py.memAllocator, @intCast(i));
+    return list.items.len;
+}
+
+fn rawWork() py.PyError!i64 {
+    var release = py.Gil.release();
+    defer release.deinit();
+    var list: std.ArrayList(i64) = .empty;
+    defer list.deinit(py.rawAllocator);
+    try list.append(py.rawAllocator, 42);
+    return list.items.len;
+}
+```
+
+The allocators implement Zig 0.17's `alloc`/`resize`/`remap`/`free` vtable,
+including over-aligned requests and OOM mapped to `error.OutOfMemory`. Always
+free memory through the same domain/allocator that allocated it; never mix
+Python domains with libc `free` or each other. See
+[Working with Python types](types.md#python-memory-allocators) for details.
 
 ## IO Adapters
 

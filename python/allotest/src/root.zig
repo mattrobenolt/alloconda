@@ -478,6 +478,114 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
         .{ .doc = "Return plain no-dict payload deinit count" },
     ),
     .reset_nodict_plain_counts = py.function(resetNodictPlainCounts, .{ .doc = "Reset plain no-dict counters" }),
+
+    // Python memory allocators
+    .allocator_container_sum = py.function(
+        allocatorContainerSum,
+        .{ .doc = "Use each Python allocator with Zig ArrayList containers" },
+    ),
+    .allocator_alignment_check = py.function(
+        allocatorAlignmentCheck,
+        .{ .doc = "Exercise aligned alloc/realloc/resize/free on each Python allocator" },
+    ),
+    .allocator_oom_check = py.function(
+        allocatorOomCheck,
+        .{ .doc = "Verify huge allocations return error.OutOfMemory on each Python allocator" },
+    ),
+    .allocator_raw_without_gil = py.function(
+        allocatorRawWithoutGil,
+        .{ .doc = "Use the raw Python allocator with the GIL released" },
+    ),
+
+    // Set, frozenset, and bytearray wrappers
+    .is_set = py.function(isSet, .{ .doc = "Check if object is a set" }),
+    .is_frozenset = py.function(isFrozenSet, .{ .doc = "Check if object is a frozenset" }),
+    .is_bytearray = py.function(isByteArray, .{ .doc = "Check if object is a bytearray" }),
+    .set_len = py.function(setLen, .{ .doc = "Return length of a set" }),
+    .set_contains = py.function(setContains, .{ .doc = "Check set membership" }),
+    .set_add = py.function(setAdd, .{ .doc = "Add a key to a set" }),
+    .set_discard = py.function(setDiscard, .{ .doc = "Discard a key from a set" }),
+    .set_clear = py.function(setClear, .{ .doc = "Clear a set" }),
+    .set_create = py.function(setCreate, .{ .doc = "Create a set from three integers" }),
+    .set_owned_add = py.function(setOwnedAdd, .{ .doc = "Add an owned wrapper twice and verify reuse" }),
+    .set_iter_collect = py.function(setIterCollect, .{ .doc = "Collect set items via Set.iter" }),
+    .set_to_slice_sum = py.function(setToSliceSum, .{ .doc = "Sum set items via Set.toSlice" }),
+    .set_to_object_ref = py.function(setToObjectRef, .{ .doc = "Return an owned Object sharing an input set" }),
+    .set_into_borrowed = py.function(setIntoBorrowed, .{ .doc = "Borrow a set and return it via intoObject" }),
+    .frozenset_len = py.function(frozensetLen, .{ .doc = "Return length of a frozenset" }),
+    .frozenset_contains = py.function(frozensetContains, .{ .doc = "Check frozenset membership" }),
+    .frozenset_create = py.function(frozensetCreate, .{ .doc = "Create a frozenset from three integers" }),
+    .frozenset_mixed = py.function(frozensetMixed, .{ .doc = "Create a frozenset from a mixed tuple literal" }),
+    .frozenset_iter_collect = py.function(
+        frozensetIterCollect,
+        .{ .doc = "Collect frozenset items via FrozenSet.iter" },
+    ),
+    .frozenset_to_slice_sum = py.function(frozensetToSliceSum, .{ .doc = "Sum frozenset items via FrozenSet.toSlice" }),
+    .frozenset_into_owned = py.function(
+        frozensetIntoOwned,
+        .{ .doc = "Build an owned frozenset and return it via intoObject" },
+    ),
+    .frozenset_to_object_ref = py.function(
+        frozensetToObjectRef,
+        .{ .doc = "Return an owned Object sharing an input frozenset" },
+    ),
+    .bytearray_create = py.function(byteArrayCreate, .{ .doc = "Create a bytearray from a string" }),
+    .bytearray_from_object = py.function(
+        byteArrayFromObject,
+        .{ .doc = "Copy a bytes-like object into an owned bytearray" },
+    ),
+    .bytearray_len = py.function(byteArrayLen, .{ .doc = "Return bytearray length" }),
+    .bytearray_sum = py.function(byteArraySum, .{ .doc = "Sum bytearray bytes" }),
+    .bytearray_mutate = py.function(byteArrayMutate, .{ .doc = "Mutate one byte of a bytearray" }),
+    .bytearray_resize = py.function(byteArrayResize, .{ .doc = "Resize a bytearray" }),
+    .bytearray_append = py.function(byteArrayAppend, .{ .doc = "Append bytes to a bytearray" }),
+    .bytearray_self_append = py.function(
+        byteArraySelfAppend,
+        .{ .doc = "Append a bytearray to itself" },
+    ),
+    .bytearray_clear = py.function(byteArrayClear, .{ .doc = "Clear a bytearray" }),
+    .bytearray_iter_collect = py.function(
+        byteArrayIterCollect,
+        .{ .doc = "Collect bytearray items via ByteArray.iter" },
+    ),
+    .bytearray_into_owned = py.function(
+        byteArrayIntoOwned,
+        .{ .doc = "Create a bytearray and return it via intoObject" },
+    ),
+    .bytearray_to_object_ref = py.function(
+        byteArrayToObjectRef,
+        .{ .doc = "Return an owned Object sharing an input bytearray" },
+    ),
+
+    // Tuple, array, slice, and struct conversions
+    .tuple_literal = py.function(tupleLiteral, .{ .doc = "Build a tuple from a mixed literal" }),
+    .tuple_transform = py.function(tupleTransform, .{ .doc = "Transform a Zig tuple argument" }),
+    .tuple_nested_sum = py.function(tupleNestedSum, .{ .doc = "Sum nested Zig tuple fields" }),
+    .tuple_objects = py.function(tupleObjects, .{ .doc = "Round-trip object references in a Zig tuple" }),
+    .array_objects = py.function(arrayObjects, .{ .doc = "Round-trip object references in a fixed array" }),
+    .array_sum = py.function(arraySum, .{ .doc = "Sum four integers from a fixed array" }),
+    .array_reverse = py.function(arrayReverse, .{ .doc = "Reverse a fixed array and return a list" }),
+    .array_matrix_sum = py.function(arrayMatrixSum, .{ .doc = "Sum a 2x2 matrix of fixed arrays" }),
+    .array_make = py.function(arrayMake, .{ .doc = "Return a fixed array as a list" }),
+    .array_strings = py.function(arrayStrings, .{ .doc = "Round-trip a fixed array of strings" }),
+    .slice_return_const = py.function(sliceReturnConst, .{ .doc = "Return a const slice as a list" }),
+    .slice_return_mutable = py.function(sliceReturnMutable, .{ .doc = "Return a mutable slice as a list" }),
+    .slice_from_py_sum = py.function(sliceFromPySum, .{ .doc = "Sum a Python sequence via fromPyAlloc" }),
+    .slice_from_py_double = py.function(sliceFromPyDouble, .{ .doc = "Double a Python sequence via fromPyAlloc" }),
+    .byte_slice_copy_upper = py.function(
+        byteSliceCopyUpper,
+        .{ .doc = "Copy str or bytes-like input with fromPyAlloc and uppercase it" },
+    ),
+    .sentinel_byte_copy_len = py.function(
+        sentinelByteCopyLen,
+        .{ .doc = "Copy str or bytes-like input into a sentinel slice" },
+    ),
+    .point_echo = py.function(pointEcho, .{ .doc = "Round-trip a struct as a dict" }),
+    .point_sum = py.function(pointSum, .{ .doc = "Sum struct fields from a dict" }),
+    .config_echo = py.function(configEcho, .{ .doc = "Round-trip a nested struct with defaults as a dict" }),
+    .slice_struct_return = py.function(sliceStructReturn, .{ .doc = "Return a struct containing a slice field" }),
+    .point_object = py.function(pointObject, .{ .doc = "Build an Object from a struct via Object.from" }),
+    .dict_to_point_sum = py.function(dictToPointSum, .{ .doc = "Convert a dict with Object.as and sum fields" }),
 }).withAttrs(.{
     .VERSION = module_version,
     .DEFAULT_SIZE = default_size,
@@ -3405,4 +3513,461 @@ fn getNodictPlainDeinitCount() usize {
 
 fn resetNodictPlainCounts() void {
     nodict_plain_deinit_count = 0;
+}
+
+// ============================================================================
+// Python memory allocators
+// ============================================================================
+
+fn fillAllocatorList(allocator: std.mem.Allocator) !i64 {
+    var list: std.ArrayList(i64) = .empty;
+    defer list.deinit(allocator);
+    for (0..64) |i| {
+        try list.append(allocator, @intCast(i));
+    }
+    var total: i64 = 0;
+    for (list.items) |value| total += value;
+    return total;
+}
+
+fn allocatorContainerSum() !py.Tuple {
+    const expected: i64 = 2016;
+    const mem_sum = try fillAllocatorList(py.memAllocator);
+    const raw_sum = try fillAllocatorList(py.rawAllocator);
+    const obj_sum = try fillAllocatorList(py.objAllocator);
+    if (mem_sum != expected or raw_sum != expected or obj_sum != expected) {
+        return py.raise(.RuntimeError, "allocator container sum mismatch");
+    }
+    return py.Tuple.from(.{ mem_sum, raw_sum, obj_sum });
+}
+
+fn exerciseAlignedAllocator(allocator: std.mem.Allocator) py.PyError!void {
+    const small = allocator.alignedAlloc(u8, .@"16", 1) catch return error.OutOfMemory;
+    defer allocator.free(small);
+    if (@intFromPtr(small.ptr) % 16 != 0) {
+        return py.raise(.RuntimeError, "aligned allocation is not 16-byte aligned");
+    }
+
+    var allocation = allocator.alignedAlloc(u32, .@"64", 4) catch return error.OutOfMemory;
+    defer allocator.free(allocation);
+
+    if (@intFromPtr(allocation.ptr) % 64 != 0) {
+        return py.raise(.RuntimeError, "aligned allocation is not 64-byte aligned");
+    }
+    for (allocation, 0..) |*slot, i| slot.* = @intCast(i + 10);
+
+    allocation = allocator.realloc(allocation, 128) catch return error.OutOfMemory;
+    if (@intFromPtr(allocation.ptr) % 64 != 0) {
+        return py.raise(.RuntimeError, "realloc lost 64-byte alignment");
+    }
+    for (0..4) |i| {
+        if (allocation[i] != @as(u32, @intCast(i + 10))) {
+            return py.raise(.RuntimeError, "realloc lost data");
+        }
+    }
+
+    if (!allocator.resize(allocation, 2)) {
+        return py.raise(.RuntimeError, "shrink resize failed");
+    }
+    allocation = allocation[0..2];
+    if (allocator.resize(allocation, 64)) {
+        return py.raise(.RuntimeError, "growing resize unexpectedly succeeded in place");
+    }
+
+    allocation = allocator.realloc(allocation, 64) catch return error.OutOfMemory;
+    if (@intFromPtr(allocation.ptr) % 64 != 0) {
+        return py.raise(.RuntimeError, "shrink/regrow lost 64-byte alignment");
+    }
+    if (allocation[0] != 10 or allocation[1] != 11) {
+        return py.raise(.RuntimeError, "shrink/regrow lost data");
+    }
+}
+
+fn allocatorAlignmentCheck() !bool {
+    try exerciseAlignedAllocator(py.memAllocator);
+    try exerciseAlignedAllocator(py.rawAllocator);
+    try exerciseAlignedAllocator(py.objAllocator);
+    return true;
+}
+
+fn allocatorOomCheck() !bool {
+    const allocators = [_]std.mem.Allocator{ py.memAllocator, py.rawAllocator, py.objAllocator };
+    for (allocators) |allocator| {
+        if (allocator.alloc(u8, std.math.maxInt(usize))) |slice| {
+            allocator.free(slice);
+            return py.raise(.RuntimeError, "huge allocation unexpectedly succeeded");
+        } else |err| {
+            if (err != error.OutOfMemory) return err;
+        }
+        if (allocator.alignedAlloc(u8, .@"64", std.math.maxInt(usize) - 1)) |slice| {
+            allocator.free(slice);
+            return py.raise(.RuntimeError, "huge aligned allocation unexpectedly succeeded");
+        } else |err| {
+            if (err != error.OutOfMemory) return err;
+        }
+    }
+    return true;
+}
+
+fn allocatorRawWithoutGil() !i64 {
+    var release = py.Gil.release();
+    defer release.deinit();
+    var list: std.ArrayList(i64) = .empty;
+    defer list.deinit(py.rawAllocator);
+    for (0..256) |i| {
+        try list.append(py.rawAllocator, @intCast(i));
+    }
+    var total: i64 = 0;
+    for (list.items) |value| total += value;
+    return total;
+}
+
+// ============================================================================
+// Set, FrozenSet, and ByteArray wrappers
+// ============================================================================
+
+fn isSet(obj: py.Object) bool {
+    return obj.isSet();
+}
+
+fn isFrozenSet(obj: py.Object) bool {
+    return obj.isFrozenSet();
+}
+
+fn isByteArray(obj: py.Object) bool {
+    return obj.isByteArray();
+}
+
+fn setLen(set: py.Set) !usize {
+    return set.len();
+}
+
+fn setContains(set: py.Set, key: py.Object) !bool {
+    return set.contains(key);
+}
+
+fn setAdd(set: py.Set, key: py.Object) !py.Set {
+    try set.add(key);
+    return set;
+}
+
+fn setDiscard(set: py.Set, key: py.Object) !py.Set {
+    try set.discard(key);
+    return set;
+}
+
+fn setClear(set: py.Set) !py.Set {
+    try set.clear();
+    return set;
+}
+
+fn setCreate(a: i64, b: i64, c: i64) !py.Set {
+    return py.Set.from(.{ a, b, c });
+}
+
+fn setOwnedAdd() !py.Set {
+    var set: py.Set = try .init();
+    errdefer set.deinit();
+    const value: py.Object = try .from(@as(i64, 1_000_010));
+    defer value.deinit();
+    try set.add(value);
+    try set.add(value);
+    const preserved = try value.as(i64);
+    if (preserved != 1_000_010) {
+        return py.raise(.RuntimeError, "owned wrapper corrupted after set add");
+    }
+    return set;
+}
+
+fn setIterCollect(set: py.Set) !py.List {
+    var iter = try set.iter();
+    defer iter.deinit();
+    var out: py.List = try .init(0);
+    errdefer out.deinit();
+    while (try iter.next()) |item| {
+        defer item.deinit();
+        try out.append(item);
+    }
+    return out;
+}
+
+fn setToSliceSum(set: py.Set) !i64 {
+    const allocator = py.allocator;
+    const values = try set.toSlice(i64, allocator);
+    defer allocator.free(values);
+    var total: i64 = 0;
+    for (values) |value| total += value;
+    return total;
+}
+
+fn setToObjectRef(value: py.Set) !py.Object {
+    return value.toObject();
+}
+
+fn setIntoBorrowed(value: py.Set) !py.Object {
+    return value.intoObject();
+}
+
+fn frozensetLen(set: py.FrozenSet) !usize {
+    return set.len();
+}
+
+fn frozensetContains(set: py.FrozenSet, key: py.Object) !bool {
+    return set.contains(key);
+}
+
+fn frozensetCreate(a: i64, b: i64, c: i64) !py.FrozenSet {
+    return py.FrozenSet.from(.{ a, b, c });
+}
+
+fn frozensetIterCollect(set: py.FrozenSet) !py.List {
+    var iter = try set.iter();
+    defer iter.deinit();
+    var out: py.List = try .init(0);
+    errdefer out.deinit();
+    while (try iter.next()) |item| {
+        defer item.deinit();
+        try out.append(item);
+    }
+    return out;
+}
+
+fn frozensetToSliceSum(set: py.FrozenSet) !i64 {
+    const allocator = py.allocator;
+    const values = try set.toSlice(i64, allocator);
+    defer allocator.free(values);
+    var total: i64 = 0;
+    for (values) |value| total += value;
+    return total;
+}
+
+fn frozensetIntoOwned() !py.Object {
+    const set: py.FrozenSet = try .fromSlice(i64, &.{ 1, 2, 3 });
+    return set.intoObject();
+}
+
+fn frozensetToObjectRef(value: py.FrozenSet) !py.Object {
+    return value.toObject();
+}
+
+fn byteArrayCreate(data: []const u8) !py.ByteArray {
+    return .fromSlice(data);
+}
+
+fn byteArrayFromObject(obj: py.Object) !py.ByteArray {
+    return .fromObjectOwned(obj);
+}
+
+fn byteArrayLen(data: py.ByteArray) !usize {
+    return data.len();
+}
+
+fn byteArraySum(data: py.ByteArray) !u64 {
+    const bytes = try data.slice();
+    var total: u64 = 0;
+    for (bytes) |byte| total += byte;
+    return total;
+}
+
+fn byteArrayMutate(data: py.ByteArray, index: i64, value: u8) !py.ByteArray {
+    if (index < 0) return py.raise(.IndexError, "negative index");
+    const bytes = try data.slice();
+    const i: usize = @intCast(index);
+    if (i >= bytes.len) return py.raise(.IndexError, "index out of range");
+    bytes[i] = value;
+    return data;
+}
+
+fn byteArrayResize(data: py.ByteArray, size: i64) !py.ByteArray {
+    if (size < 0) return py.raise(.ValueError, "size must be non-negative");
+    try data.resize(@intCast(size));
+    return data;
+}
+
+fn byteArrayAppend(data: py.ByteArray, extra: []const u8) !py.ByteArray {
+    try data.appendSlice(extra);
+    return data;
+}
+
+fn byteArrayClear(data: py.ByteArray) !py.ByteArray {
+    try data.clear();
+    return data;
+}
+
+fn byteArrayIterCollect(data: py.ByteArray) !py.List {
+    var iter = try data.iter();
+    defer iter.deinit();
+    var out: py.List = try .init(0);
+    errdefer out.deinit();
+    while (try iter.next()) |item| {
+        defer item.deinit();
+        try out.append(item);
+    }
+    return out;
+}
+
+fn byteArraySelfAppend() !py.ByteArray {
+    var data: py.ByteArray = try .fromSlice("abc");
+    errdefer data.deinit();
+    const current = try data.slice();
+    try data.appendSlice(current);
+    return data;
+}
+
+fn byteArrayIntoOwned(data: []const u8) !py.Object {
+    const array: py.ByteArray = try .fromSlice(data);
+    return array.intoObject();
+}
+
+fn byteArrayToObjectRef(value: py.ByteArray) !py.Object {
+    return value.toObject();
+}
+
+// ============================================================================
+// Tuple, array, slice, and struct conversions
+// ============================================================================
+
+const Pair = struct { i64, []const u8 };
+const NestedPair = struct { Pair, Pair };
+
+fn tupleTransform(value: Pair) Pair {
+    return .{ value[0] * 2, value[1] };
+}
+
+fn tupleNestedSum(value: NestedPair) i64 {
+    return value[0][0] + value[1][0];
+}
+
+fn arraySum(values: [4]i64) i64 {
+    var total: i64 = 0;
+    for (values) |value| total += value;
+    return total;
+}
+
+fn arrayReverse(values: [4]i64) [4]i64 {
+    return .{ values[3], values[2], values[1], values[0] };
+}
+
+fn arrayMatrixSum(values: [2][2]i64) i64 {
+    var total: i64 = 0;
+    for (values) |row| {
+        for (row) |value| total += value;
+    }
+    return total;
+}
+
+fn arrayMake() [3]i64 {
+    return .{ 7, 8, 9 };
+}
+
+fn arrayStrings(values: [2][]const u8) [2][]const u8 {
+    return .{ values[1], values[0] };
+}
+
+var slice_storage: [4]i64 = .{ 1, 2, 3, 4 };
+
+fn sliceReturnConst() []const i64 {
+    return slice_storage[0..];
+}
+
+fn sliceReturnMutable() []i64 {
+    return slice_storage[0..];
+}
+
+fn sliceFromPySum(obj: py.Object) !i64 {
+    const values = try py.fromPyAlloc([]const i64, obj.ptr, py.memAllocator);
+    defer py.memAllocator.free(values);
+    var total: i64 = 0;
+    for (values) |value| total += value;
+    return total;
+}
+
+fn sliceFromPyDouble(obj: py.Object) !py.List {
+    const values = try py.fromPyAlloc([]i64, obj.ptr, py.memAllocator);
+    defer py.memAllocator.free(values);
+    for (values) |*value| value.* *= 2;
+    return py.List.fromSlice(i64, values);
+}
+
+fn byteSliceCopyUpper(obj: py.Object) !py.Bytes {
+    const data = try py.fromPyAlloc([]u8, obj.ptr, py.memAllocator);
+    defer py.memAllocator.free(data);
+    for (data) |*byte| {
+        byte.* = std.ascii.toUpper(byte.*);
+    }
+    return py.Bytes.fromSlice(data);
+}
+
+fn sentinelByteCopyLen(obj: py.Object) !usize {
+    const text = try py.fromPyAlloc([:0]const u8, obj.ptr, py.memAllocator);
+    defer py.memAllocator.free(text);
+    if (text[text.len] != 0) {
+        return py.raise(.RuntimeError, "sentinel byte is not zero");
+    }
+    return text.len;
+}
+
+const Point = struct {
+    x: i64,
+    y: i64,
+    label: []const u8 = "origin",
+};
+
+const Config = struct {
+    name: []const u8,
+    count: i64,
+    values: [2]i64,
+    pair: Pair,
+    enabled: bool = true,
+    note: ?[]const u8 = null,
+};
+
+fn pointEcho(point: Point) Point {
+    return point;
+}
+
+fn pointSum(point: Point) i64 {
+    return point.x + point.y + @as(i64, @intCast(point.label.len));
+}
+
+fn configEcho(config: Config) Config {
+    return config;
+}
+
+var slice_struct_storage: [3]i64 = .{ 4, 5, 6 };
+
+const SliceStruct = struct {
+    items: []const i64,
+    label: []const u8,
+};
+
+fn sliceStructReturn() SliceStruct {
+    return .{ .items = slice_struct_storage[0..], .label = "view" };
+}
+
+fn pointObject() !py.Object {
+    return py.Object.from(Point{ .x = 7, .y = 8 });
+}
+
+fn dictToPointSum(obj: py.Object) !i64 {
+    const point = try obj.as(Point);
+    return point.x + point.y;
+}
+
+const ObjectPair = struct { py.Object, py.Object };
+
+fn tupleObjects(value: ObjectPair) !py.Tuple {
+    return py.Tuple.from(.{ value[0], value[1] });
+}
+
+fn arrayObjects(values: [2]py.Object) !py.Tuple {
+    return py.Tuple.from(.{ values[0], values[1] });
+}
+
+fn tupleLiteral() !py.Tuple {
+    return py.Tuple.from(.{ "hello", 42, true });
+}
+
+fn frozensetMixed() !py.FrozenSet {
+    return py.FrozenSet.from(.{ 4, "five", true });
 }

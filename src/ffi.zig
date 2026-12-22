@@ -5,6 +5,7 @@ const fmt = std.fmt;
 const heap = std.heap;
 const ArenaAllocator = heap.ArenaAllocator;
 const mem = std.mem;
+const Allocator = mem.Allocator;
 
 const errors = @import("errors.zig");
 
@@ -13,6 +14,187 @@ pub const allocator = heap.c_allocator;
 
 /// Python C API bindings translated from Python.h at build time.
 pub const c = @import("python_c");
+
+/// Python memory allocator domain selected by the allocator factories below.
+pub const PyMemDomain = enum {
+    /// `PyMem_RawMalloc`/`PyMem_RawRealloc`/`PyMem_RawFree`: thread-safe and
+    /// usable without the GIL.
+    raw,
+    /// `PyMem_Malloc`/`PyMem_Realloc`/`PyMem_Free`: requires the GIL.
+    mem,
+    /// `PyObject_Malloc`/`PyObject_Realloc`/`PyObject_Free`: requires the GIL.
+    obj,
+};
+
+const max_align_bytes = @alignOf(std.c.max_align_t);
+const max_align: mem.Alignment = .fromByteUnits(max_align_bytes);
+
+fn domainAlloc(comptime domain: PyMemDomain, size: usize) ?[*]u8 {
+    const raw = switch (domain) {
+        .raw => c.PyMem_RawMalloc(size),
+        .mem => c.PyMem_Malloc(size),
+        .obj => c.PyObject_Malloc(size),
+    };
+    return if (raw) |ptr| @ptrCast(ptr) else null;
+}
+
+fn domainRealloc(comptime domain: PyMemDomain, ptr: [*]u8, size: usize) ?[*]u8 {
+    const raw: *anyopaque = @ptrCast(ptr);
+    const result = switch (domain) {
+        .raw => c.PyMem_RawRealloc(raw, size),
+        .mem => c.PyMem_Realloc(raw, size),
+        .obj => c.PyObject_Realloc(raw, size),
+    };
+    return if (result) |resized| @ptrCast(resized) else null;
+}
+
+fn domainFree(comptime domain: PyMemDomain, ptr: [*]u8) void {
+    const raw: *anyopaque = @ptrCast(ptr);
+    switch (domain) {
+        .raw => c.PyMem_RawFree(raw),
+        .mem => c.PyMem_Free(raw),
+        .obj => c.PyObject_Free(raw),
+    }
+}
+
+fn alignedHeader(ptr: [*]u8) *[*]u8 {
+    return @ptrCast(@alignCast(ptr - @sizeOf(usize)));
+}
+
+/// Build a Zig `Allocator` backed by one Python memory domain.
+fn PythonMemAllocator(comptime domain: PyMemDomain) type {
+    return struct {
+        const vtable: Allocator.VTable = .{
+            .alloc = alloc,
+            .resize = resize,
+            .remap = remap,
+            .free = free,
+        };
+
+        const allocator: Allocator = .{
+            .ptr = undefined,
+            .vtable = &vtable,
+        };
+
+        fn alloc(
+            _: *anyopaque,
+            len: usize,
+            alignment: mem.Alignment,
+            ret_addr: usize,
+        ) ?[*]u8 {
+            _ = ret_addr;
+            std.debug.assert(len > 0);
+
+            if (alignment.compare(.lte, max_align)) {
+                // Mirror std.heap.c_allocator: ensure small allocations are at
+                // least max_align_t bytes so the backend guarantees alignment.
+                const actual_len = @max(len, max_align_bytes);
+                const ptr = domainAlloc(domain, actual_len) orelse return null;
+                std.debug.assert(alignment.check(@intFromPtr(ptr)));
+                return ptr;
+            }
+
+            // Over-align manually: store the raw pointer immediately before the
+            // aligned pointer so free/remap can recover it.
+            const extra = std.math.add(usize, @sizeOf(usize), alignment.toByteUnits() - 1) catch return null;
+            const padded_len = std.math.add(usize, len, extra) catch return null;
+            const unaligned = domainAlloc(domain, padded_len) orelse return null;
+            const aligned_addr = alignment.forward(@intFromPtr(unaligned) + @sizeOf(usize));
+            const aligned_ptr = unaligned + (aligned_addr - @intFromPtr(unaligned));
+            alignedHeader(aligned_ptr).* = unaligned;
+            std.debug.assert(alignment.check(@intFromPtr(aligned_ptr)));
+            return aligned_ptr;
+        }
+
+        fn resize(
+            _: *anyopaque,
+            memory: []u8,
+            alignment: mem.Alignment,
+            new_len: usize,
+            ret_addr: usize,
+        ) bool {
+            _ = alignment;
+            _ = ret_addr;
+            std.debug.assert(new_len > 0);
+            // Shrinking never needs to move or touch the backend allocation.
+            // Growing in place is not guaranteed by the Python realloc APIs,
+            // so report false and let remap perform the relocation.
+            return new_len <= memory.len;
+        }
+
+        fn remap(
+            _: *anyopaque,
+            memory: []u8,
+            alignment: mem.Alignment,
+            new_len: usize,
+            ret_addr: usize,
+        ) ?[*]u8 {
+            _ = ret_addr;
+            std.debug.assert(new_len > 0);
+            if (new_len <= memory.len) return memory.ptr;
+
+            if (alignment.compare(.lte, max_align)) {
+                const actual_len = @max(new_len, max_align_bytes);
+                const ptr = domainRealloc(domain, memory.ptr, actual_len) orelse return null;
+                std.debug.assert(alignment.check(@intFromPtr(ptr)));
+                return ptr;
+            }
+
+            const extra = std.math.add(usize, @sizeOf(usize), alignment.toByteUnits() - 1) catch return null;
+            const padded_len = std.math.add(usize, new_len, extra) catch return null;
+            const old_unaligned = alignedHeader(memory.ptr).*;
+            const new_unaligned = domainAlloc(domain, padded_len) orelse return null;
+            const aligned_addr = alignment.forward(@intFromPtr(new_unaligned) + @sizeOf(usize));
+            const new_ptr = new_unaligned + (aligned_addr - @intFromPtr(new_unaligned));
+            alignedHeader(new_ptr).* = new_unaligned;
+            @memcpy(new_ptr[0..memory.len], memory.ptr[0..memory.len]);
+            domainFree(domain, old_unaligned);
+            return new_ptr;
+        }
+
+        fn free(
+            _: *anyopaque,
+            memory: []u8,
+            alignment: mem.Alignment,
+            ret_addr: usize,
+        ) void {
+            _ = ret_addr;
+            if (alignment.compare(.lte, max_align)) {
+                domainFree(domain, memory.ptr);
+            } else {
+                domainFree(domain, alignedHeader(memory.ptr).*);
+            }
+        }
+    };
+}
+
+/// Zig allocator backed by `PyMem_Malloc`/`PyMem_Realloc`/`PyMem_Free`.
+///
+/// The GIL must be held while allocating, resizing, or freeing memory through
+/// this allocator. Memory must only be freed through the same allocator.
+pub const memAllocator: Allocator = PythonMemAllocator(.mem).allocator;
+
+/// Zig allocator backed by `PyMem_RawMalloc`/`PyMem_RawRealloc`/`PyMem_RawFree`.
+///
+/// The raw domain is thread-safe and does not require the GIL, so it is safe
+/// to use inside `Gil.Release` sections. Memory must only be freed through the
+/// same allocator.
+pub const rawAllocator: Allocator = PythonMemAllocator(.raw).allocator;
+
+/// Zig allocator backed by `PyObject_Malloc`/`PyObject_Realloc`/`PyObject_Free`.
+///
+/// The GIL must be held while allocating, resizing, or freeing memory through
+/// this allocator. Memory must only be freed through the same allocator.
+pub const objAllocator: Allocator = PythonMemAllocator(.obj).allocator;
+
+/// Return the Zig allocator for a Python memory domain.
+pub fn domainAllocator(domain: PyMemDomain) Allocator {
+    return switch (domain) {
+        .raw => rawAllocator,
+        .mem => memAllocator,
+        .obj => objAllocator,
+    };
+}
 
 /// PyModuleDef_HEAD_INIT - initializer for PyModuleDef.m_base.
 pub const py_module_def_head_init = mem.zeroes(c.PyModuleDef_Base);
@@ -466,6 +648,73 @@ pub const PyMapping = struct {
     /// New reference: call `PyMapping_Items`.
     pub inline fn items(obj: *c.PyObject) !*c.PyObject {
         return objectOrError(c.PyMapping_Items(obj));
+    }
+};
+
+/// C API analog: PySet_* / PyFrozenSet_* helpers.
+pub const PySet = struct {
+    /// New reference. Pass null to create an empty set.
+    pub inline fn new(iterable: ?*c.PyObject) !*c.PyObject {
+        return objectOrError(c.PySet_New(iterable));
+    }
+
+    /// New reference. Pass null to create an empty frozenset.
+    pub inline fn frozenNew(iterable: ?*c.PyObject) !*c.PyObject {
+        return objectOrError(c.PyFrozenSet_New(iterable));
+    }
+
+    pub inline fn size(obj: *c.PyObject) !usize {
+        return ssizeOrError(c.PySet_Size(obj));
+    }
+
+    pub inline fn contains(obj: *c.PyObject, key: *c.PyObject) !bool {
+        const result = c.PySet_Contains(obj, key);
+        if (result < 0) return error.PythonError;
+        return result != 0;
+    }
+
+    pub inline fn add(obj: *c.PyObject, key: *c.PyObject) !void {
+        return voidOrError(c.PySet_Add(obj, key));
+    }
+
+    pub inline fn discard(obj: *c.PyObject, key: *c.PyObject) !void {
+        const result = c.PySet_Discard(obj, key);
+        if (result < 0) return error.PythonError;
+    }
+
+    pub inline fn clear(obj: *c.PyObject) !void {
+        return voidOrError(c.PySet_Clear(obj));
+    }
+};
+
+/// C API analog: PyByteArray_* helpers.
+pub const PyByteArray = struct {
+    /// New reference.
+    pub inline fn fromSlice(data: []const u8) !*c.PyObject {
+        const raw: [*c]const u8 = if (data.len == 0) null else @ptrCast(data.ptr);
+        return objectOrError(c.PyByteArray_FromStringAndSize(raw, @intCast(data.len)));
+    }
+
+    /// New reference: copy the contents of a bytes-like object.
+    pub inline fn fromObject(obj: *c.PyObject) !*c.PyObject {
+        return objectOrError(c.PyByteArray_FromObject(obj));
+    }
+
+    pub inline fn size(obj: *c.PyObject) !usize {
+        return ssizeOrError(c.PyByteArray_Size(obj));
+    }
+
+    /// Borrow the mutable internal buffer (valid until the bytearray resizes).
+    pub inline fn asString(obj: *c.PyObject) ![*]u8 {
+        const raw = c.PyByteArray_AsString(obj);
+        if (raw == null) return error.PythonError;
+        return @ptrCast(raw);
+    }
+
+    pub inline fn resize(obj: *c.PyObject, new_len: usize) !void {
+        const size_value: c.Py_ssize_t = std.math.cast(c.Py_ssize_t, new_len) orelse
+            return errors.raise(.OverflowError, "bytearray size out of range");
+        return voidOrError(c.PyByteArray_Resize(obj, size_value));
     }
 };
 

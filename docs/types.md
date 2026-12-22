@@ -6,8 +6,8 @@ reaching for the raw C API.
 Available wrappers include:
 
 - `py.Object` for owned and borrowed objects.
-- `py.Bytes` for byte strings.
-- `py.List`, `py.Dict`, and `py.Tuple` for containers.
+- `py.Bytes` for byte strings and `py.ByteArray` for mutable `bytearray` objects.
+- `py.List`, `py.Dict`, `py.Tuple`, `py.Set`, and `py.FrozenSet` for containers.
 - `py.Sequence` for `PySequence_Fast` materialization and `py.Iterator` for
   Python iteration.
 - `py.DictIter` for iterating dictionaries (yields `py.DictIter.Entry` key/value pairs).
@@ -61,8 +61,9 @@ defer item.deinit();          // No refcount change
 ```
 
 `deinit()` on a borrowed wrapper is a no-op, so `defer value.deinit()` works
-for both owned and borrowed values. The same applies to `py.Bytes`, `py.List`,
-`py.Dict`, `py.Tuple`, `py.Sequence`, and `py.Iterator` wrappers.
+for both owned and borrowed values. The same applies to `py.Bytes`,
+`py.ByteArray`, `py.List`, `py.Dict`, `py.Tuple`, `py.Set`, `py.FrozenSet`,
+`py.Sequence`, and `py.Iterator` wrappers.
 
 ### Converting between borrowed and owned
 
@@ -88,7 +89,8 @@ const bytes = try py.Bytes.fromSlice("data");
 return bytes.intoObject();
 ```
 
-`toObject()` on `py.Bytes`, `py.List`, `py.Dict`, and `py.Tuple` returns a new
+`toObject()` on `py.Bytes`, `py.ByteArray`, `py.List`, `py.Dict`, `py.Tuple`,
+`py.Set`, and `py.FrozenSet` returns a new
 owned `Object` referencing the same object and does not consume the source
 wrapper; an owned source still needs `deinit()`. `intoObject()` on `py.Object`
 and those wrappers consumes the source wrapper: an owned reference is
@@ -132,9 +134,9 @@ This table summarizes reference ownership for the public wrappers and helpers.
 | `Object.callMethod(name, args)` | Owned `Object` | New reference | `deinit()` |
 | `Object.getAttr(name)`, `Object.genericGetAttr(name)`, `Object.getAttrOrNull(name)` | Owned `Object` (`?Object` for `getAttrOrNull`) | New reference | `deinit()` when non-null |
 | `Object.str()`, `Object.repr()` | Owned `Object` | New reference | `deinit()` |
-| `Object.toPyObject()` (and `Bytes`/`List`/`Dict`/`Tuple.toPyObject()`) | Raw `*c.PyObject` | Owned wrapper transfers its reference without incref; borrowed wrapper is incref'd so the result is an owned reference | Do not use or `deinit()` an owned wrapper after transfer; a borrowed wrapper is unchanged |
-| `Object.intoObject()` (and `Bytes`/`List`/`Dict`/`Tuple.intoObject()`) | Owned `Object` | Consumes the wrapper: transfers an owned reference without incref, or increfs a borrowed wrapper | Source wrapper must not be used or `deinit()`ed afterwards |
-| `Bytes`/`List`/`Dict`/`Tuple.toObject()` | New owned `Object` | Increfs without consuming the source | `deinit()` the returned `Object`; source stays valid and an owned source still needs `deinit()`. `py.Object` has no `toObject()`; use `incref()` |
+| `Object.toPyObject()` (and `Bytes`/`ByteArray`/`List`/`Dict`/`Tuple`/`Set`/`FrozenSet.toPyObject()`) | Raw `*c.PyObject` | Owned wrapper transfers its reference without incref; borrowed wrapper is incref'd so the result is an owned reference | Do not use or `deinit()` an owned wrapper after transfer; a borrowed wrapper is unchanged |
+| `Object.intoObject()` (and `Bytes`/`ByteArray`/`List`/`Dict`/`Tuple`/`Set`/`FrozenSet.intoObject()`) | Owned `Object` | Consumes the wrapper: transfers an owned reference without incref, or increfs a borrowed wrapper | Source wrapper must not be used or `deinit()`ed afterwards |
+| `Bytes`/`ByteArray`/`List`/`Dict`/`Tuple`/`Set`/`FrozenSet.toObject()` | New owned `Object` | Increfs without consuming the source | `deinit()` the returned `Object`; source stays valid and an owned source still needs `deinit()`. `py.Object` has no `toObject()`; use `incref()` |
 | `py.none()`, `py.notImplemented()` | Borrowed singleton `Object` | No refcount change | None; `deinit()` is a no-op |
 | `py.builtins()`, `py.typing()`, `py.dataclasses()`, `py.noneType()` | Borrowed cached `Object` | Process-lifetime cache reference; no refcount change | None; `deinit()` is a no-op |
 | `py.List.get`, `py.Tuple.get`, `py.Dict.getItem` | Borrowed `Object` (`?Object` for `Dict.getItem`) | No incref | None; `deinit()` is a no-op; keep the container alive |
@@ -143,7 +145,11 @@ This table summarizes reference ownership for the public wrappers and helpers.
 | `Sequence.get(index)` | Owned `Object` | New reference (`PySequence_GetItem`) | `deinit()` each item |
 | `py.Iterator.fromObject(obj)` / `Object.iter()` | Owned `Iterator` | New reference (`PyObject_GetIter`) | `Iterator.deinit()` |
 | `Iterator.next()` | Owned `?Object` | New reference per item (`PyIter_Next`); null at exhaustion | `deinit()` each non-null item |
-| `py.Bytes.fromObject`, `List.fromObject`, `Tuple.fromObject`, `Dict.fromObject` | Borrowed wrapper | No refcount change | None; `deinit()` is a no-op; keep the source alive. `Bytes.fromObjectOwned` returns an owned `Bytes` and must be deinit'ed |
+| `py.Bytes.fromObject`, `List.fromObject`, `Tuple.fromObject`, `Dict.fromObject`, `Set.fromObject`, `FrozenSet.fromObject`, `ByteArray.fromObject` | Borrowed wrapper | No refcount change | None; `deinit()` is a no-op; keep the source alive. `Bytes.fromObjectOwned` and `ByteArray.fromObjectOwned` return owned wrappers and must be deinit'ed |
+| `py.Set.fromSlice`/`Set.from`, `FrozenSet.fromSlice`/`FrozenSet.from`, `ByteArray.fromSlice` | Owned container | Non-consuming for element wrappers; creates its own references | `deinit()` the returned wrapper; caller wrappers stay valid |
+| `Set.contains`/`add`/`discard`/`clear`, `FrozenSet.contains`, `ByteArray.resize`/`appendSlice`/`clear` | Mutates or inspects container; keys/bytes are not consumed | Helper takes its own reference(s) | Caller still owns any wrapper arguments; keys are converted via `toPyNewRef` |
+| `ByteArray.slice()` | Borrowed mutable `[]u8` | No refcount change | Valid until the bytearray is resized, deinit'ed, or the GIL is released |
+| `Set.toSlice`, `FrozenSet.toSlice` | Owned `[]T` slice allocated with the supplied allocator | Copies elements via `fromPy` | Free with the same allocator; borrowed element views require the set to stay alive |
 | Helper arguments (`Object.setAttr`, `Object.call`, `callMethod`, `List.set`, `List.append`, `Tuple.set`, `Dict.setItem`, etc.) | Void or new result; arguments are not consumed | Helper takes its own reference(s) even when the call fails | Caller still owns and must `deinit()` its wrapper if owned |
 | `List.set`, `List.append`, `Tuple.set`, `Dict.setItem` | Void (mutates container) | Non-consuming; container takes its own reference(s), including on failure | Release the caller's own wrapper if owned |
 | `List.fromSlice`, `List.from`, `Tuple.fromSlice`, `Tuple.from`, `Dict.fromEntries` | Owned container | Non-consuming for element wrappers; creates its own references | `deinit()` the returned container; caller wrappers stay valid |
@@ -168,13 +174,21 @@ arguments and return values.
 |----------|-------------|-----------|-------|
 | `py.Object` | any | both | Borrowed when receiving, owned when returning |
 | `py.Bytes` | `bytes` | both | Borrowed wrapper |
+| `py.ByteArray` | `bytearray` | both | Borrowed wrapper |
 | `py.List` | `list` | both | Borrowed wrapper |
 | `py.Dict` | `dict` | both | Borrowed wrapper |
 | `py.Tuple` | `tuple` | both | Borrowed wrapper |
+| `py.Set` | `set` | both | Borrowed wrapper |
+| `py.FrozenSet` | `frozenset` | both | Borrowed wrapper |
 | `py.Buffer` | buffer protocol | from Python | Must call `release()` |
 | `[]const u8` | `str` | from Python | Borrowed view into UTF-8 data |
 | `[:0]const u8` | `str` | from Python | Null-terminated borrowed view |
-| `[]const u8` | `str` | to Python | Creates new str object |
+| `[]const u8`, `[]u8`, `[:0]const u8`, `[:0]u8` | `str` | to Python | Creates new str object; existing string semantics preserved |
+| Zig tuple `struct { T1, T2, ... }` | `tuple` | both | Python tuple; length and element types must match exactly |
+| `[N]T` | `list` | both | Accepts any Python sequence of length `N`; returns a list |
+| `[]const T`, `[]T` (`T != u8`) | `list` | to Python | Creates a list; use `py.fromPyAlloc` with an allocator in the other direction |
+| named `struct { ... }` | `dict` | both | Keys are field names; missing fields use Zig defaults when present |
+| `[]const T`, `[]T` (`T != u8`) | `list` | from Python | Requires `py.fromPyAlloc` because the resulting memory must be allocated |
 | `bool` | `bool` | both | |
 | `i8`–`i64` | `int` | both | OverflowError if out of range |
 | `u8`–`u64` | `int` | both | OverflowError if out of range |
@@ -235,6 +249,210 @@ without incref or incref'ing a borrowed one.
 owned `Object` to `setAttr`, `append`, `set`, `setItem`, or `call`, you still
 own it and must call `deinit()` yourself. Only returning an owned wrapper from a
 Python-bound function transfers ownership to Python.
+
+## Tuple, array, slice, and struct conversions
+
+In addition to scalars and wrappers, `fromPy`/`toPy` understand Zig tuple
+structs, fixed arrays, non-byte slices (on return), and named structs:
+
+- **Zig tuples <-> Python tuples.** A tuple type such as
+  `struct { i64, []const u8 }` converts to and from Python `tuple`. The Python
+  tuple must have exactly the same length and element types convertible by
+  `fromPy`/`toPy`.
+- **Fixed arrays `[N]T` <-> Python lists.** On input, any Python sequence
+  (list, tuple, range, generator, etc.) is materialized with `PySequence_Fast`
+  and must have length `N`; wrong lengths raise `TypeError`. On return, a fixed
+  array becomes a Python `list`.
+- **Slices `[]const T` / `[]T`.** A returned slice with element type other than
+  `u8` becomes a Python `list`. Incoming slices need an allocator because Python
+  containers do not store contiguous Zig values, so `fromPy` rejects slice
+  parameter types at compile time with a pointer to `py.fromPyAlloc`.
+- **Named structs <-> Python dicts.** A named struct converts to a Python
+  `dict` keyed by field names in declaration order, and converts back from a
+  `dict` by looking up each field name. Missing dict keys use the Zig field's
+  default value when one is declared; otherwise they raise `TypeError`. Extra
+  dict keys are ignored. Field values convert recursively, so structs can hold
+  tuples, arrays, optionals, strings, and other structs. `comptime` fields are
+  skipped. A Python `dict` (or subclass) is required; arbitrary mappings are not
+  accepted.
+
+> **Existing `str` semantics are preserved.** `[]const u8`, `[]u8`,
+> `[:0]const u8`, and `[:0]u8` still map to/from Python `str`; they do **not**
+> become `bytes`. Use `py.Bytes`, `py.BytesView`, `py.StrOrBytes`, `py.Buffer`,
+> or `py.ByteArray` for byte-oriented data.
+
+```zig
+const Pair = struct { i64, []const u8 };
+
+fn transformPair(pair: Pair) Pair {
+    return .{ pair[0] * 2, pair[1] };
+}
+
+fn sumArray(values: [4]i64) i64 {
+    var total: i64 = 0;
+    for (values) |value| total += value;
+    return total;
+}
+
+const Point = struct {
+    x: i64,
+    y: i64,
+    label: []const u8 = "origin",
+};
+
+fn echoPoint(point: Point) Point {
+    return point;
+}
+```
+
+With these bindings, `transform_pair((21, "x"))` returns `(42, "x")`,
+`sum_array([1, 2, 3, 4])` returns `10`, and
+`echo_point({"x": 1, "y": 2})` returns
+`{"x": 1, "y": 2, "label": "origin"}`.
+
+### Allocating slices with `fromPyAlloc`
+
+`py.fromPyAlloc(T, obj, allocator)` is the allocator-aware companion to
+`fromPy`. It is the way to accept a Zig slice parameter from a Python sequence,
+and it can be called from helpers that receive a `py.Object` or from any code
+holding a raw `PyObject*`:
+
+```zig
+fn sumValues(obj: py.Object) py.PyError!i64 {
+    const values = try py.fromPyAlloc([]const i64, obj.ptr, py.memAllocator);
+    defer py.memAllocator.free(values);
+    var total: i64 = 0;
+    for (values) |value| total += value;
+    return total;
+}
+```
+
+`fromPyAlloc` supports:
+
+- `[]const T` / `[]T` for any element type `T` convertible by `fromPy`: the
+  Python input must be a sequence (list, tuple, range, generator, or other
+  iterable). The returned slice is newly allocated and owned by the caller;
+  free it with the same allocator.
+- `[]const u8` / `[]u8` and `[:0]const u8` / `[:0]u8`: the input may be a
+  Python `str` or any bytes-like object (`bytes`, `bytearray`, `memoryview`),
+  and the bytes are copied into a new allocation (UTF-8 for `str`).
+- Optionals of the above (`?[]const i64`, etc.) map `None` to `null`.
+- All other types delegate to `fromPy`, so fixed arrays, tuples, structs, and
+  wrappers work unchanged.
+
+Elements of a returned slice are converted with `fromPy`, so nested slices
+inside an array, tuple, or struct are not allocated automatically; convert
+those fields or elements individually with `fromPyAlloc`.
+
+## Set, frozenset, and bytearray wrappers
+
+`py.Set` wraps Python `set`, `py.FrozenSet` wraps `frozenset`, and
+`py.ByteArray` wraps mutable `bytearray`:
+
+```zig
+var set: py.Set = try .init();
+defer set.deinit();
+try set.add(1);
+try set.add("two");
+_ = try set.contains(1);       // true
+_ = try set.len();             // 2
+try set.discard("two");
+```
+
+```zig
+const numbers: py.Set = try .fromSlice(i64, &.{ 1, 2, 3 });
+defer numbers.deinit();
+const frozen: py.FrozenSet = try .from(.{ 4, "five", true });
+defer frozen.deinit();
+if (try frozen.contains("five")) {
+    // ...
+}
+```
+
+- `py.Set`: `init()`, `fromSlice`, `from` (Zig tuple literal), `len`,
+  `contains`, `add`, `discard`, `clear`, `iter` (returns `py.Iterator`), and
+  `toSlice` (allocates with the supplied allocator). `add`, `discard`, and
+  `contains` convert their key argument with `toPyNewRef` without consuming it.
+- `py.FrozenSet`: `init()`, `fromSlice`, `from`, `len`, `contains`, `iter`, and
+  `toSlice`; it intentionally exposes no mutators.
+- `py.ByteArray`: `fromSlice`, `fromObjectOwned` (copies from a bytes-like
+  object, or increfs an existing `bytearray`), `len`, `slice` (borrowed mutable
+  `[]u8`), `resize`, `appendSlice`, `clear`, and `iter`. A `slice()` view is
+  valid only until the bytearray is resized, deinit'ed, or the GIL is released.
+
+All three support the same ownership helpers as the other containers:
+`borrowed`/`owned`/`fromObject`, `toPyObject`, `toObject`, `intoObject`, and
+`deinit`. `fromPy`/`toPy` convert them as borrowed wrapper arguments and
+transferred/owned return values. `Object.isSet`, `Object.isFrozenSet`, and
+`Object.isByteArray` check types (including subclasses).
+
+```zig
+fn bump(result: py.ByteArray) py.PyError!py.ByteArray {
+    const bytes = try result.slice();
+    if (bytes.len > 0) bytes[0] +%= 1;
+    try result.appendSlice("!");
+    return result;
+}
+```
+
+## Python memory allocators
+
+`py.allocator` remains the default libc `malloc`/`free` allocator and
+`py.arenaAllocator()` is backed by it. To route Zig allocations through
+CPython's allocator domains, use:
+
+| Allocator | CPython domain | GIL requirement |
+|-----------|----------------|-----------------|
+| `py.memAllocator` | `PyMem_Malloc` / `PyMem_Realloc` / `PyMem_Free` (MEM) | GIL must be held |
+| `py.rawAllocator` | `PyMem_RawMalloc` / `PyMem_RawRealloc` / `PyMem_RawFree` (RAW) | No GIL required; thread-safe |
+| `py.objAllocator` | `PyObject_Malloc` / `PyObject_Realloc` / `PyObject_Free` (OBJ) | GIL must be held |
+
+`py.domainAllocator(domain)` returns the allocator for a `py.PyMemDomain`
+value (`.raw`, `.mem`, or `.obj`) when the domain is selected at runtime.
+
+Each is a `std.mem.Allocator` implementing the Zig 0.17 vtable:
+
+- `alloc` honors the requested alignment. Requests up to `max_align_t` use the
+  domain backend directly; over-aligned requests overallocate and store the
+  raw pointer in a header immediately before the aligned address.
+- `resize` handles in-place shrinking and reports `false` for growth; `remap`
+  uses the domain realloc for normally-aligned memory and allocates/copies/frees
+  for over-aligned memory. `free` recovers the domain pointer correctly.
+- Allocation failures return `null` from the vtable, so Zig callers receive
+  `error.OutOfMemory`. When propagated out of a Python-bound function, the
+  binding layer maps that to Python `MemoryError`.
+- Memory from one domain must be released through the same allocator/domain;
+  never mix Python domains with libc `free` or `py.allocator`.
+
+```zig
+fn buildList() py.PyError!i64 {
+    var list: std.ArrayList(i64) = .empty;
+    defer list.deinit(py.memAllocator);
+    for (0..100) |i| {
+        try list.append(py.memAllocator, @intCast(i));
+    }
+    return list.items.len;
+}
+```
+
+`py.rawAllocator` is the one to use inside a `py.Gil.Release` section because
+it does not call back into Python in a way that requires the GIL:
+
+```zig
+fn rawWork() py.PyError!i64 {
+    var release = py.Gil.release();
+    defer release.deinit();
+    var list: std.ArrayList(i64) = .empty;
+    defer list.deinit(py.rawAllocator);
+    try list.append(py.rawAllocator, 42);
+    return list.items.len;
+}
+```
+
+The Python allocator constants can also back a `std.heap.ArenaAllocator`:
+`var arena = std.heap.ArenaAllocator.init(py.memAllocator); defer arena.deinit();`.
+`py.fromPyAlloc` accepts any allocator, including `py.memAllocator`,
+`py.rawAllocator`, or `py.allocator`; free with the same allocator.
 
 ## Releasing the GIL
 

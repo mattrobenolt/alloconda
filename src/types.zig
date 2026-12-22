@@ -7,10 +7,12 @@ const Allocator = mem.Allocator;
 const errors = @import("errors.zig");
 const PyError = errors.PyError;
 const raise = errors.raise;
+const raiseFmt = errors.raiseFmt;
 const ffi = @import("ffi.zig");
 const c = ffi.c;
 const PyBool = ffi.PyBool;
 const PyBuffer = ffi.PyBuffer;
+const PyByteArray = ffi.PyByteArray;
 const PyBytes = ffi.PyBytes;
 const PyDict = ffi.PyDict;
 const PyErr = ffi.PyErr;
@@ -23,6 +25,7 @@ const PyMapping = ffi.PyMapping;
 const PyMemoryView = ffi.PyMemoryView;
 const PyObject = ffi.PyObject;
 const PySequence = ffi.PySequence;
+const PySet = ffi.PySet;
 const PyTuple = ffi.PyTuple;
 const PyType = ffi.PyType;
 const PyUnicode = ffi.PyUnicode;
@@ -159,6 +162,21 @@ pub const Object = struct {
     /// Check if the object is a dict.
     pub fn isDict(self: Object) bool {
         return checkDict(self.ptr);
+    }
+
+    /// Check if the object is a set (including subclasses, excluding frozenset).
+    pub fn isSet(self: Object) bool {
+        return checkSet(self.ptr);
+    }
+
+    /// Check if the object is a frozenset (including subclasses).
+    pub fn isFrozenSet(self: Object) bool {
+        return checkFrozenSet(self.ptr);
+    }
+
+    /// Check if the object is a bytearray (including subclasses).
+    pub fn isByteArray(self: Object) bool {
+        return checkByteArray(self.ptr);
     }
 
     pub fn isBuffer(self: Object) bool {
@@ -1569,6 +1587,314 @@ pub const Tuple = struct {
     }
 };
 
+/// Wrapper for Python set objects.
+pub const Set = struct {
+    obj: Object,
+
+    /// Borrow a set without changing refcount.
+    pub fn borrowed(ptr: *c.PyObject) Set {
+        return .{ .obj = .borrowed(ptr) };
+    }
+
+    /// Borrow a set without changing refcount.
+    pub fn fromObject(obj: Object) PyError!Set {
+        if (!obj.isSet()) return raise(.TypeError, "expected set");
+        return .{ .obj = .borrowed(obj.ptr) };
+    }
+
+    pub fn toPyObject(self: Set) PyError!*c.PyObject {
+        return self.obj.toPyObject();
+    }
+
+    /// Return a new owned Object referencing the same set.
+    pub fn toObject(self: Set) PyError!Object {
+        return self.obj.incref();
+    }
+
+    /// Consume this wrapper and return an owned Object.
+    pub fn intoObject(self: Set) Object {
+        return self.obj.intoObject();
+    }
+
+    /// Own a set reference.
+    pub fn owned(ptr: *c.PyObject) Set {
+        return .{ .obj = .owned(ptr) };
+    }
+
+    /// Create a new empty set.
+    pub fn init() PyError!Set {
+        return .owned(try PySet.new(null));
+    }
+
+    /// Create a set from a slice of Zig values.
+    pub fn fromSlice(comptime T: type, values: []const T) PyError!Set {
+        var set: Set = try .init();
+        errdefer set.deinit();
+        for (values) |value| try set.add(value);
+        return set;
+    }
+
+    /// Create a set from a Zig tuple literal.
+    pub fn from(values: anytype) PyError!Set {
+        const T = @TypeOf(values);
+        const info = @typeInfo(T);
+        if (info != .@"struct" or !info.@"struct".is_tuple) {
+            @compileError("Set.from() expects a tuple literal");
+        }
+        const field_names = info.@"struct".field_names;
+        var set: Set = try .init();
+        errdefer set.deinit();
+        inline for (field_names) |field_name| {
+            try set.add(@field(values, field_name));
+        }
+        return set;
+    }
+
+    /// Release the reference if owned; no-op for borrowed wrappers.
+    pub fn deinit(self: Set) void {
+        self.obj.deinit();
+    }
+
+    /// Get the set length.
+    pub fn len(self: Set) PyError!usize {
+        return PySet.size(self.obj.ptr);
+    }
+
+    /// Return true if `key` is a member of the set.
+    pub fn contains(self: Set, key: anytype) PyError!bool {
+        const key_obj = try toPyNewRef(@TypeOf(key), key);
+        defer PyObject.decRef(key_obj);
+        return PySet.contains(self.obj.ptr, key_obj);
+    }
+
+    /// Add a key without consuming `key`.
+    pub fn add(self: Set, key: anytype) PyError!void {
+        const key_obj = try toPyNewRef(@TypeOf(key), key);
+        defer PyObject.decRef(key_obj);
+        try PySet.add(self.obj.ptr, key_obj);
+    }
+
+    /// Remove `key` if present; missing keys are ignored.
+    pub fn discard(self: Set, key: anytype) PyError!void {
+        const key_obj = try toPyNewRef(@TypeOf(key), key);
+        defer PyObject.decRef(key_obj);
+        try PySet.discard(self.obj.ptr, key_obj);
+    }
+
+    /// Remove all items from the set.
+    pub fn clear(self: Set) PyError!void {
+        try PySet.clear(self.obj.ptr);
+    }
+
+    /// Return a new iterator over the set items.
+    pub fn iter(self: Set) PyError!Iterator {
+        return self.obj.iter();
+    }
+
+    /// Copy the set items into an owned Zig slice; caller must free the buffer.
+    pub fn toSlice(self: Set, comptime T: type, allocator: Allocator) PyError![]T {
+        return iterateToSlice(T, self.obj.ptr, allocator);
+    }
+};
+
+/// Wrapper for Python frozenset objects.
+pub const FrozenSet = struct {
+    obj: Object,
+
+    /// Borrow a frozenset without changing refcount.
+    pub fn borrowed(ptr: *c.PyObject) FrozenSet {
+        return .{ .obj = .borrowed(ptr) };
+    }
+
+    /// Borrow a frozenset without changing refcount.
+    pub fn fromObject(obj: Object) PyError!FrozenSet {
+        if (!obj.isFrozenSet()) return raise(.TypeError, "expected frozenset");
+        return .{ .obj = .borrowed(obj.ptr) };
+    }
+
+    pub fn toPyObject(self: FrozenSet) PyError!*c.PyObject {
+        return self.obj.toPyObject();
+    }
+
+    /// Return a new owned Object referencing the same frozenset.
+    pub fn toObject(self: FrozenSet) PyError!Object {
+        return self.obj.incref();
+    }
+
+    /// Consume this wrapper and return an owned Object.
+    pub fn intoObject(self: FrozenSet) Object {
+        return self.obj.intoObject();
+    }
+
+    /// Own a frozenset reference.
+    pub fn owned(ptr: *c.PyObject) FrozenSet {
+        return .{ .obj = .owned(ptr) };
+    }
+
+    /// Create a new empty frozenset.
+    pub fn init() PyError!FrozenSet {
+        return .owned(try PySet.frozenNew(null));
+    }
+
+    /// Create a frozenset from a slice of Zig values.
+    pub fn fromSlice(comptime T: type, values: []const T) PyError!FrozenSet {
+        var set: Set = try .fromSlice(T, values);
+        defer set.deinit();
+        return .owned(try PySet.frozenNew(set.obj.ptr));
+    }
+
+    /// Create a frozenset from a Zig tuple literal.
+    pub fn from(values: anytype) PyError!FrozenSet {
+        var set: Set = try .from(values);
+        defer set.deinit();
+        return .owned(try PySet.frozenNew(set.obj.ptr));
+    }
+
+    /// Release the reference if owned; no-op for borrowed wrappers.
+    pub fn deinit(self: FrozenSet) void {
+        self.obj.deinit();
+    }
+
+    /// Get the frozenset length.
+    pub fn len(self: FrozenSet) PyError!usize {
+        return PySet.size(self.obj.ptr);
+    }
+
+    /// Return true if `key` is a member of the frozenset.
+    pub fn contains(self: FrozenSet, key: anytype) PyError!bool {
+        const key_obj = try toPyNewRef(@TypeOf(key), key);
+        defer PyObject.decRef(key_obj);
+        return PySet.contains(self.obj.ptr, key_obj);
+    }
+
+    /// Return a new iterator over the frozenset items.
+    pub fn iter(self: FrozenSet) PyError!Iterator {
+        return self.obj.iter();
+    }
+
+    /// Copy the frozenset items into an owned Zig slice; caller must free the buffer.
+    pub fn toSlice(self: FrozenSet, comptime T: type, allocator: Allocator) PyError![]T {
+        return iterateToSlice(T, self.obj.ptr, allocator);
+    }
+};
+
+/// Wrapper for mutable Python bytearray objects.
+pub const ByteArray = struct {
+    obj: Object,
+
+    /// Borrow a bytearray without changing refcount.
+    pub fn borrowed(ptr: *c.PyObject) ByteArray {
+        return .{ .obj = .borrowed(ptr) };
+    }
+
+    /// Borrow a bytearray without changing refcount.
+    pub fn fromObject(obj: Object) PyError!ByteArray {
+        if (!obj.isByteArray()) return raise(.TypeError, "expected bytearray");
+        return .{ .obj = .borrowed(obj.ptr) };
+    }
+
+    /// Ensure an owned bytearray, copying bytes-like objects when needed.
+    pub fn fromObjectOwned(obj: Object) PyError!ByteArray {
+        if (obj.isByteArray()) return .{ .obj = obj.incref() };
+        return .owned(try PyByteArray.fromObject(obj.ptr));
+    }
+
+    /// Create a new bytearray by copying slice data.
+    pub fn fromSlice(data: []const u8) PyError!ByteArray {
+        return .owned(try PyByteArray.fromSlice(data));
+    }
+
+    pub fn toPyObject(self: ByteArray) PyError!*c.PyObject {
+        return self.obj.toPyObject();
+    }
+
+    /// Return a new owned Object referencing the same bytearray.
+    pub fn toObject(self: ByteArray) PyError!Object {
+        return self.obj.incref();
+    }
+
+    /// Consume this wrapper and return an owned Object.
+    pub fn intoObject(self: ByteArray) Object {
+        return self.obj.intoObject();
+    }
+
+    /// Own a bytearray reference.
+    pub fn owned(ptr: *c.PyObject) ByteArray {
+        return .{ .obj = .owned(ptr) };
+    }
+
+    /// Release the reference if owned; no-op for borrowed wrappers.
+    pub fn deinit(self: ByteArray) void {
+        self.obj.deinit();
+    }
+
+    /// Get the bytearray length.
+    pub fn len(self: ByteArray) PyError!usize {
+        return PyByteArray.size(self.obj.ptr);
+    }
+
+    /// Borrow the mutable byte buffer.
+    ///
+    /// The slice is valid until the bytearray is resized or deinit'ed.
+    pub fn slice(self: ByteArray) PyError![]u8 {
+        const byte_len = try self.len();
+        if (byte_len == 0) {
+            const empty: []const u8 = "";
+            return @constCast(empty)[0..0];
+        }
+        const raw = try PyByteArray.asString(self.obj.ptr);
+        return raw[0..byte_len];
+    }
+
+    /// Resize the bytearray to `new_len` bytes.
+    pub fn resize(self: ByteArray, new_len: usize) PyError!void {
+        try PyByteArray.resize(self.obj.ptr, new_len);
+    }
+
+    /// Remove all bytes from the bytearray.
+    pub fn clear(self: ByteArray) PyError!void {
+        try self.resize(0);
+    }
+
+    /// Append bytes to the bytearray.
+    ///
+    /// `data` may borrow from this bytearray; the source offset is preserved
+    /// across the resize.
+    pub fn appendSlice(self: ByteArray, data: []const u8) PyError!void {
+        if (data.len == 0) return;
+        const old_len = try self.len();
+        const new_len = std.math.add(usize, old_len, data.len) catch {
+            return raise(.OverflowError, "bytearray size out of range");
+        };
+
+        var source_offset: ?usize = null;
+        if (old_len != 0) {
+            const current = try self.slice();
+            const base_addr = @intFromPtr(current.ptr);
+            const data_addr = @intFromPtr(data.ptr);
+            if (data_addr >= base_addr) {
+                const offset = data_addr - base_addr;
+                if (offset <= current.len and data.len <= current.len - offset) {
+                    source_offset = offset;
+                }
+            }
+        }
+
+        try self.resize(new_len);
+        const bytes = try self.slice();
+        if (source_offset) |offset| {
+            @memcpy(bytes[old_len..new_len], bytes[offset .. offset + data.len]);
+        } else {
+            @memcpy(bytes[old_len..new_len], data);
+        }
+    }
+
+    /// Return a new iterator over the bytearray's integer items.
+    pub fn iter(self: ByteArray) PyError!Iterator {
+        return self.obj.iter();
+    }
+};
+
 /// Wrapper for a Python sequence materialized with `PySequence_Fast`.
 pub const Sequence = struct {
     obj: Object,
@@ -1855,6 +2181,24 @@ inline fn checkDict(obj: *c.PyObject) bool {
     return c.PyDict_Check(obj) != 0;
 }
 
+/// Return true if the object is a set (including subclasses, excluding frozenset).
+inline fn checkSet(obj: *c.PyObject) bool {
+    const obj_type = c.Py_TYPE(obj);
+    return obj_type == &c.PySet_Type or c.PyType_IsSubtype(obj_type, &c.PySet_Type) != 0;
+}
+
+/// Return true if the object is a frozenset (including subclasses).
+inline fn checkFrozenSet(obj: *c.PyObject) bool {
+    const obj_type = c.Py_TYPE(obj);
+    return obj_type == &c.PyFrozenSet_Type or c.PyType_IsSubtype(obj_type, &c.PyFrozenSet_Type) != 0;
+}
+
+/// Return true if the object is a bytearray (including subclasses).
+inline fn checkByteArray(obj: *c.PyObject) bool {
+    const obj_type = c.Py_TYPE(obj);
+    return obj_type == &c.PyByteArray_Type or c.PyType_IsSubtype(obj_type, &c.PyByteArray_Type) != 0;
+}
+
 /// Import a module by name.
 pub fn importModule(name: [:0]const u8) PyError!Object {
     return .owned(try PyImport.importModule(name));
@@ -1955,6 +2299,10 @@ pub fn unwrapOptional(type_obj: Object) PyError!?Object {
 }
 
 /// Convert a Python object to a Zig value.
+///
+/// Supports wrapper types, scalars, optionals, Zig tuple structs (from Python
+/// tuples), fixed arrays (from Python sequences), and named structs (from
+/// Python dicts). Slices require an allocator; use `fromPyAlloc` for those.
 pub fn fromPy(comptime T: type, obj: ?*c.PyObject) PyError!T {
     // Non-optional types require a valid object.
     const ptr = obj orelse {
@@ -1982,6 +2330,9 @@ pub fn fromPy(comptime T: type, obj: ?*c.PyObject) PyError!T {
         List => try List.fromObject(.borrowed(ptr)),
         Tuple => try Tuple.fromObject(.borrowed(ptr)),
         Dict => try Dict.fromObject(.borrowed(ptr)),
+        Set => try Set.fromObject(.borrowed(ptr)),
+        FrozenSet => try FrozenSet.fromObject(.borrowed(ptr)),
+        ByteArray => try ByteArray.fromObject(.borrowed(ptr)),
         // String slices
         []const u8 => try Object.borrowed(ptr).unicodeSlice(),
         [:0]const u8 => {
@@ -1990,7 +2341,7 @@ pub fn fromPy(comptime T: type, obj: ?*c.PyObject) PyError!T {
         },
         // Boolean
         bool => try Object.borrowed(ptr).isTrue(),
-        // Numeric types fall through to typeInfo-based handling
+        // Numeric and container types fall through to typeInfo-based handling.
         else => switch (@typeInfo(T)) {
             .int => |info| switch (info.signedness) {
                 .signed => {
@@ -2005,6 +2356,26 @@ pub fn fromPy(comptime T: type, obj: ?*c.PyObject) PyError!T {
             .float => {
                 return @floatCast(try PyFloat.asDouble(ptr));
             },
+            .array => |arr| {
+                return try arrayFromPy(arr.child, arr.len, ptr);
+            },
+            .@"struct" => |st| {
+                if (st.is_tuple) return try tupleFromPy(T, ptr);
+                return try structFromPy(T, ptr);
+            },
+            .pointer => |ptr_info| {
+                if (ptr_info.size == .slice) {
+                    @compileError(fmt.comptimePrint(
+                        "cannot convert {s} from Python without an allocator; " ++
+                            "use py.fromPyAlloc({s}, obj, allocator)",
+                        .{ @typeName(T), @typeName(T) },
+                    ));
+                }
+                @compileError(fmt.comptimePrint(
+                    "unsupported parameter type: {s}",
+                    .{@typeName(T)},
+                ));
+            },
             else => @compileError(fmt.comptimePrint(
                 "unsupported parameter type: {s}",
                 .{@typeName(T)},
@@ -2013,11 +2384,67 @@ pub fn fromPy(comptime T: type, obj: ?*c.PyObject) PyError!T {
     };
 }
 
+/// Convert a Python object into a Zig value, allocating slices when needed.
+///
+/// This is the allocator-aware companion to `fromPy`. For `[]T`/`[]const T`
+/// where `T != u8` it materializes a Python sequence (list, tuple, or other
+/// iterable) into a freshly allocated slice; the caller owns the slice and
+/// must free it with `allocator.free`. For `[]u8`/`[]const u8` (and their
+/// sentinel-terminated forms) it copies from a Python `str` or bytes-like
+/// object (bytes, bytearray, memoryview). All other types delegate to
+/// `fromPy`.
+pub fn fromPyAlloc(comptime T: type, obj: ?*c.PyObject, allocator: Allocator) PyError!T {
+    const ptr = obj orelse {
+        if (comptime isOptionalType(T)) return @as(T, null);
+        return raise(.TypeError, "missing argument");
+    };
+
+    if (comptime isOptionalType(T)) {
+        if (checkNone(ptr)) return @as(T, null);
+        const Child = @typeInfo(T).optional.child;
+        const value = try fromPyAlloc(Child, ptr, allocator);
+        return @as(T, value);
+    }
+
+    if (comptime T == []const u8 or T == []u8) {
+        const value = try copyBytesFromPy(T, ptr, allocator);
+        return value;
+    }
+    if (comptime T == [:0]const u8 or T == [:0]u8) {
+        const value = try copySentinelBytesFromPy(T, ptr, allocator);
+        return value;
+    }
+
+    return switch (@typeInfo(T)) {
+        .pointer => |ptr_info| blk: {
+            if (comptime ptr_info.size != .slice) {
+                @compileError(fmt.comptimePrint(
+                    "unsupported parameter type: {s}",
+                    .{@typeName(T)},
+                ));
+            }
+            if (comptime ptr_info.sentinel_ptr != null) {
+                @compileError(fmt.comptimePrint(
+                    "unsupported sentinel slice type: {s}",
+                    .{@typeName(T)},
+                ));
+            }
+            break :blk try sliceFromPyAlloc(T, ptr_info.child, ptr, allocator);
+        },
+        else => try fromPy(T, ptr),
+    };
+}
+
 /// Convert a Zig value to a Python object for returning it to Python.
 ///
 /// Owned wrapper types transfer their reference; borrowed wrappers are incref'd.
 /// Raw `*c.PyObject` values pass through as owned references. Helpers that keep
 /// a reference should use `toPyNewRef` so the caller's wrapper is not consumed.
+///
+/// Zig tuple structs become Python tuples, fixed arrays and non-byte slices
+/// become Python lists, and named structs become Python dicts. Byte slices
+/// (`[]const u8`, `[]u8`, and sentinel variants) keep their existing `str`
+/// mapping.
 pub fn toPy(comptime T: type, value: T) PyError!*c.PyObject {
     // Handle optional: null -> None, otherwise unwrap.
     if (comptime isOptionalType(T)) {
@@ -2033,30 +2460,54 @@ pub fn toPy(comptime T: type, value: T) PyError!*c.PyObject {
         // Raw PyObject pointers pass through.
         *c.PyObject => value,
         // Wrapper types - transfer or share ownership appropriately.
-        Object, Bytes, Long, List, Tuple, Dict => value.toPyObject(),
-        // String slices.
+        Object, Bytes, Long, List, Tuple, Dict, Set, FrozenSet, ByteArray => value.toPyObject(),
+        // String slices keep their existing str semantics.
         []const u8, [:0]const u8, []u8, [:0]u8 => PyUnicode.fromSlice(value),
         // Boolean.
         bool => PyBool.fromBool(value),
-        // Numeric types and pointer-to-array types fall through to typeInfo.
+        // Numeric, pointer, array, tuple, and struct types.
         else => switch (@typeInfo(T)) {
+            .comptime_int => {
+                if (comptime value < 0) return PyLong.fromLongLong(@intCast(value));
+                return PyLong.fromUnsignedLongLong(@intCast(value));
+            },
+            .comptime_float => return PyFloat.fromDouble(@floatCast(value)),
             .int => |info| switch (info.signedness) {
                 .signed => PyLong.fromLongLong(@intCast(value)),
                 .unsigned => PyLong.fromUnsignedLongLong(@intCast(value)),
             },
             .float => PyFloat.fromDouble(@floatCast(value)),
-            // Pointer to array (e.g., *const [N:0]u8 for string literals)
             .pointer => |ptr| {
                 if (ptr.size == .one) {
                     const child = @typeInfo(ptr.child);
                     if (child == .array and child.array.child == u8) {
                         return PyUnicode.fromSlice(value);
                     }
+                    @compileError(fmt.comptimePrint(
+                        "unsupported pointer type: {s}",
+                        .{@typeName(T)},
+                    ));
+                } else if (ptr.size == .slice) {
+                    if (ptr.child == u8) return PyUnicode.fromSlice(value);
+                    const list: List = try .fromSlice(ptr.child, value);
+                    return list.toPyObject();
+                } else {
+                    @compileError(fmt.comptimePrint(
+                        "unsupported pointer type: {s}",
+                        .{@typeName(T)},
+                    ));
                 }
-                @compileError(fmt.comptimePrint(
-                    "unsupported pointer type: {s}",
-                    .{@typeName(T)},
-                ));
+            },
+            .array => |arr| {
+                const list: List = try .fromSlice(arr.child, value[0..]);
+                return list.toPyObject();
+            },
+            .@"struct" => |st| {
+                if (st.is_tuple) {
+                    const tuple: Tuple = try .from(value);
+                    return tuple.toPyObject();
+                }
+                return try structToPy(T, value);
             },
             else => @compileError(fmt.comptimePrint(
                 "unsupported return type: {s}",
@@ -2093,12 +2544,190 @@ pub fn toPyNewRef(comptime T: type, value: T) PyError!*c.PyObject {
             PyObject.incRef(value.ptr);
             break :blk value.ptr;
         },
-        Bytes, List, Tuple, Dict => blk: {
+        Bytes, List, Tuple, Dict, Set, FrozenSet, ByteArray => blk: {
             PyObject.incRef(value.obj.ptr);
             break :blk value.obj.ptr;
         },
         else => toPy(T, value),
     };
+}
+
+/// Release resources held by a converted value after a partial conversion
+/// failure. Only used on error paths; borrowed wrappers have no-op deinit.
+fn deinitConverted(comptime T: type, value: T) void {
+    switch (T) {
+        []const u8, [:0]const u8, []u8, [:0]u8 => {},
+        else => switch (@typeInfo(T)) {
+            .optional => |opt| {
+                if (value) |inner| deinitConverted(opt.child, inner);
+            },
+            .array => |arr| {
+                for (value) |item| deinitConverted(arr.child, item);
+            },
+            .@"struct" => |st| {
+                if (st.is_tuple) {
+                    inline for (st.field_names, st.field_types, st.field_attrs) |name, FT, attrs| {
+                        if (comptime !attrs.@"comptime") deinitConverted(FT, @field(value, name));
+                    }
+                } else if (@hasDecl(T, "deinit")) {
+                    var copy = value;
+                    copy.deinit();
+                } else if (@hasDecl(T, "release")) {
+                    var copy = value;
+                    copy.release();
+                }
+            },
+            else => {},
+        },
+    }
+}
+
+fn tupleFromPy(comptime T: type, ptr: *c.PyObject) PyError!T {
+    if (!checkTuple(ptr)) return raise(.TypeError, "expected tuple");
+    const st = @typeInfo(T).@"struct";
+    const size = try PyTuple.size(ptr);
+    if (size != st.field_names.len) {
+        return raiseFmt(.TypeError, "expected tuple of length {d}, got {d}", .{ st.field_names.len, size });
+    }
+
+    var result: T = undefined;
+    var initialized: usize = 0;
+    errdefer {
+        inline for (st.field_names, st.field_types, 0..) |name, FT, i| {
+            if (i < initialized) deinitConverted(FT, @field(result, name));
+        }
+    }
+    inline for (st.field_names, st.field_types, 0..) |name, FT, i| {
+        const item = try PyTuple.getItem(ptr, i);
+        @field(result, name) = try fromPy(FT, item);
+        initialized = i + 1;
+    }
+    return result;
+}
+
+fn arrayFromPy(comptime Elem: type, comptime N: usize, ptr: *c.PyObject) PyError![N]Elem {
+    var seq: Sequence = try .fast(.borrowed(ptr), "expected a sequence");
+    defer seq.deinit();
+    const size = try seq.len();
+    if (size != N) {
+        return raiseFmt(.TypeError, "expected sequence of length {d}, got {d}", .{ N, size });
+    }
+
+    var result: [N]Elem = undefined;
+    var initialized: usize = 0;
+    errdefer {
+        for (result[0..initialized]) |item| deinitConverted(Elem, item);
+    }
+    for (0..N) |i| {
+        const item = try seq.get(i);
+        defer item.deinit();
+        result[i] = try fromPy(Elem, item.ptr);
+        initialized = i + 1;
+    }
+    return result;
+}
+
+fn structFromPy(comptime T: type, ptr: *c.PyObject) PyError!T {
+    if (!checkDict(ptr)) return raise(.TypeError, "expected dict");
+    const dict: Dict = try .fromObject(.borrowed(ptr));
+    const st = @typeInfo(T).@"struct";
+
+    var result: T = undefined;
+    var initialized: usize = 0;
+    errdefer {
+        var index: usize = 0;
+        inline for (st.field_names, st.field_types, st.field_attrs) |name, FT, attrs| {
+            if (comptime !attrs.@"comptime") {
+                if (index < initialized) deinitConverted(FT, @field(result, name));
+                index += 1;
+            }
+        }
+    }
+    inline for (st.field_names, st.field_types, st.field_attrs) |name, FT, attrs| {
+        if (comptime !attrs.@"comptime") {
+            const item = try dict.getItem(name);
+            if (item) |value_obj| {
+                @field(result, name) = try fromPy(FT, value_obj.ptr);
+            } else {
+                const default_value = comptime attrs.defaultValue(FT);
+                if (default_value) |default| {
+                    @field(result, name) = default;
+                } else {
+                    return raiseFmt(.TypeError, "missing dict key '{s}'", .{name});
+                }
+            }
+            initialized += 1;
+        }
+    }
+    return result;
+}
+
+fn structToPy(comptime T: type, value: T) PyError!*c.PyObject {
+    const st = @typeInfo(T).@"struct";
+    var dict: Dict = try .init();
+    errdefer dict.deinit();
+    inline for (st.field_names, st.field_attrs) |name, attrs| {
+        if (comptime !attrs.@"comptime") {
+            try dict.setItem(name, @field(value, name));
+        }
+    }
+    return dict.toPyObject();
+}
+
+fn copyBytesFromPy(comptime T: type, ptr: *c.PyObject, allocator: Allocator) PyError!T {
+    var input: StrOrBytes = try .fromObject(.borrowed(ptr));
+    defer input.deinit();
+    const data = try input.slice();
+    const buffer = allocator.alloc(u8, data.len) catch return raise(.MemoryError, "out of memory");
+    if (data.len != 0) @memcpy(buffer[0..data.len], data);
+    return @as(T, buffer);
+}
+
+fn copySentinelBytesFromPy(comptime T: type, ptr: *c.PyObject, allocator: Allocator) PyError!T {
+    var input: StrOrBytes = try .fromObject(.borrowed(ptr));
+    defer input.deinit();
+    const data = try input.slice();
+    const buffer = allocator.allocSentinel(u8, data.len, 0) catch return raise(.MemoryError, "out of memory");
+    if (data.len != 0) @memcpy(buffer[0..data.len], data);
+    return @as(T, buffer);
+}
+
+fn sliceFromPyAlloc(comptime T: type, comptime Elem: type, ptr: *c.PyObject, allocator: Allocator) PyError!T {
+    var seq: Sequence = try .fast(.borrowed(ptr), "expected a sequence");
+    defer seq.deinit();
+    const size = try seq.len();
+    const buffer = allocator.alloc(Elem, size) catch return raise(.MemoryError, "out of memory");
+    var initialized: usize = 0;
+    errdefer {
+        for (buffer[0..initialized]) |item| deinitConverted(Elem, item);
+        allocator.free(buffer);
+    }
+    for (0..size) |i| {
+        const item = try seq.get(i);
+        defer item.deinit();
+        buffer[i] = try fromPy(Elem, item.ptr);
+        initialized = i + 1;
+    }
+    return @as(T, buffer);
+}
+
+fn iterateToSlice(comptime T: type, obj: *c.PyObject, allocator: Allocator) PyError![]T {
+    var values: std.ArrayList(T) = .empty;
+    errdefer {
+        for (values.items) |item| deinitConverted(T, item);
+        values.deinit(allocator);
+    }
+    var it: Iterator = try .fromObject(.borrowed(obj));
+    defer it.deinit();
+    while (try it.next()) |item| {
+        defer item.deinit();
+        const value = try fromPy(T, item.ptr);
+        values.append(allocator, value) catch |err| {
+            deinitConverted(T, value);
+            return err;
+        };
+    }
+    return values.toOwnedSlice(allocator) catch return raise(.MemoryError, "out of memory");
 }
 
 /// Borrow Python None as an Object.
