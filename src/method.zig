@@ -147,6 +147,12 @@ pub const MethodOptions = struct {
     /// Default values for trailing parameters, excluding `self`/`cls`.
     /// The array maps to the last `defaults.len` parameters.
     defaults: ?[]const DefaultValue = null,
+    /// Inject the Python `self` object as a hidden second parameter. Only
+    /// valid for instance methods whose first parameter is a `*Payload`
+    /// receiver: `fn(self: *Payload, py_self: py.Object, ...)`. The hidden
+    /// parameter must be `py.Object` or `?py.Object` and is excluded from
+    /// `.args`, `.defaults`, and Python-visible arguments.
+    py_self: bool = false,
 
     pub const init: MethodOptions = .{};
 };
@@ -404,10 +410,10 @@ pub fn callSlotFromSpec(
 
     const func = spec.func;
     const options = spec.options;
-    validateArgNames(func, options.args, kind, null);
-    validateDefaultsFor(func, options.defaults, kind, options.args, options.name orelse "__call__");
+    validateArgNames(func, options.args, kind, options.py_self);
+    validateDefaultsFor(func, options.defaults, kind, options.py_self, options.name orelse "__call__");
 
-    const Wrapper = CallWrapperType(func, options.args, options.defaults, true);
+    const Wrapper = CallWrapperType(func, options.args, options.defaults, true, options.py_self);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -418,7 +424,7 @@ pub fn newSlotFromSpec(
     comptime spec: MethodSpec(Func, kind),
 ) ?*anyopaque {
     validateNewSpec(Func, kind, spec, "__new__");
-    const Wrapper = NewWrapperType(spec.func, spec.options.args, spec.options.defaults);
+    const Wrapper = NewWrapperType(spec.func, spec.options.args, spec.options.defaults, spec.options.py_self);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -440,7 +446,7 @@ pub fn initSlotFromSpec(
     comptime spec: MethodSpec(Func, kind),
 ) ?*anyopaque {
     validateInitSpec(Func, kind, spec, "__init__");
-    const Wrapper = InitWrapperType(spec.func, spec.options.args, spec.options.defaults);
+    const Wrapper = InitWrapperType(spec.func, spec.options.args, spec.options.defaults, spec.options.py_self);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -776,15 +782,15 @@ fn buildMethodDef(
 
     const name = options.name orelse cstr(field_name);
     const include_self = kind.includesSelf();
-    validateArgNames(func, options.args, kind, null);
-    validateDefaultsFor(func, options.defaults, kind, options.args, name);
+    validateArgNames(func, options.args, kind, options.py_self);
+    validateDefaultsFor(func, options.defaults, kind, options.py_self, name);
     const mode = comptime compareMethodMode(field_name);
-    const Wrapper = WrapperType(func, options.args, options.defaults, include_self, mode);
+    const Wrapper = WrapperType(func, options.args, options.defaults, include_self, options.py_self, mode);
 
     return .{
         .ml_name = name,
         .ml_meth = @ptrCast(&Wrapper.call),
-        .ml_flags = methodFlags(func, options.args, kind),
+        .ml_flags = methodFlags(func, options.args, kind, options.py_self),
         .ml_doc = cPtr(options.doc),
     };
 }
@@ -794,6 +800,7 @@ fn CallWrapperType(
     comptime arg_names: ?[]const [:0]const u8,
     comptime defaults: ?[]const DefaultValue,
     comptime include_self: bool,
+    comptime py_self: bool,
 ) type {
     return struct {
         fn call(
@@ -802,7 +809,17 @@ fn CallWrapperType(
             kwargs: ?*c.PyObject,
         ) callconv(.c) ?*c.PyObject {
             if (arg_names) |names| {
-                return callImplKw(func, self, args, kwargs, names, include_self, defaults, .python) catch |err| {
+                return callImplKw(
+                    func,
+                    self,
+                    args,
+                    kwargs,
+                    names,
+                    include_self,
+                    py_self,
+                    defaults,
+                    .python,
+                ) catch |err| {
                     errors.setPythonError(err);
                     return null;
                 };
@@ -813,7 +830,7 @@ fn CallWrapperType(
                 return null;
             };
 
-            return callImpl(func, self, args, include_self, defaults, .python, null) catch |err| {
+            return callImpl(func, self, args, include_self, py_self, defaults, .python) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -826,6 +843,7 @@ fn WrapperType(
     comptime arg_names: ?[]const [:0]const u8,
     comptime defaults: ?[]const DefaultValue,
     comptime include_self: bool,
+    comptime py_self: bool,
     comptime mode: CallMode,
 ) type {
     const has_keywords = arg_names != null;
@@ -836,7 +854,17 @@ fn WrapperType(
                 args: ?*c.PyObject,
                 kwargs: ?*c.PyObject,
             ) callconv(.c) ?*c.PyObject {
-                return callImplKw(func, self, args, kwargs, arg_names.?, include_self, defaults, mode) catch |err| {
+                return callImplKw(
+                    func,
+                    self,
+                    args,
+                    kwargs,
+                    arg_names.?,
+                    include_self,
+                    py_self,
+                    defaults,
+                    mode,
+                ) catch |err| {
                     errors.setPythonError(err);
                     return null;
                 };
@@ -848,7 +876,7 @@ fn WrapperType(
             self: ?*c.PyObject,
             args: ?*c.PyObject,
         ) callconv(.c) ?*c.PyObject {
-            return callImpl(func, self, args, include_self, defaults, mode, null) catch |err| {
+            return callImpl(func, self, args, include_self, py_self, defaults, mode) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -860,6 +888,7 @@ fn InitWrapperType(
     comptime func: anytype,
     comptime arg_names: ?[]const [:0]const u8,
     comptime defaults: ?[]const DefaultValue,
+    comptime py_self: bool,
 ) type {
     return struct {
         fn call(
@@ -868,7 +897,7 @@ fn InitWrapperType(
             kwargs: ?*c.PyObject,
         ) callconv(.c) c_int {
             const result = if (arg_names) |names|
-                callImplKw(func, self, args, kwargs, names, true, defaults, .python) catch |err| {
+                callImplKw(func, self, args, kwargs, names, true, py_self, defaults, .python) catch |err| {
                     errors.setPythonError(err);
                     return -1;
                 }
@@ -877,7 +906,7 @@ fn InitWrapperType(
                     errors.setPythonError(err);
                     return -1;
                 };
-                break :blk callImpl(func, self, args, true, defaults, .python, null) catch |err| {
+                break :blk callImpl(func, self, args, true, py_self, defaults, .python) catch |err| {
                     errors.setPythonError(err);
                     return -1;
                 };
@@ -898,6 +927,7 @@ fn NewWrapperType(
     comptime func: anytype,
     comptime arg_names: ?[]const [:0]const u8,
     comptime defaults: ?[]const DefaultValue,
+    comptime py_self: bool,
 ) type {
     return struct {
         fn call(
@@ -906,7 +936,7 @@ fn NewWrapperType(
             kwargs: ?*c.PyObject,
         ) callconv(.c) ?*c.PyObject {
             if (arg_names) |names| {
-                return callImplKw(func, type_obj, args, kwargs, names, true, defaults, .python) catch |err| {
+                return callImplKw(func, type_obj, args, kwargs, names, true, py_self, defaults, .python) catch |err| {
                     errors.setPythonError(err);
                     return null;
                 };
@@ -917,7 +947,7 @@ fn NewWrapperType(
                 return null;
             };
 
-            return callImpl(func, type_obj, args, true, defaults, .python, null) catch |err| {
+            return callImpl(func, type_obj, args, true, py_self, defaults, .python) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -961,7 +991,7 @@ fn callSlotUnary(
     comptime func: anytype,
     self_obj: ?*c.PyObject,
 ) PyError!?*c.PyObject {
-    return callImpl(func, self_obj, null, true, null, .python, 0);
+    return callImpl(func, self_obj, null, true, false, null, .python);
 }
 
 /// Call a binary slot (self, arg) by packing args into a tuple and dispatching.
@@ -973,7 +1003,7 @@ fn callSlotBinary(
 ) PyError!?*c.PyObject {
     const args_obj = try tupleFromArgs(1, .{arg0});
     defer PyObject.decRef(args_obj);
-    return callImpl(func, self_obj, args_obj, true, null, .python, 1);
+    return callImpl(func, self_obj, args_obj, true, false, null, .python);
 }
 
 /// Call a ternary slot (self, arg0, arg1) using a positional tuple.
@@ -986,7 +1016,7 @@ fn callSlotTernary(
 ) PyError!?*c.PyObject {
     const args_obj = try tupleFromArgs(2, .{ arg0, arg1 });
     defer PyObject.decRef(args_obj);
-    return callImpl(func, self_obj, args_obj, true, null, .python, 2);
+    return callImpl(func, self_obj, args_obj, true, false, null, .python);
 }
 
 /// Call an index-based slot where Python passes a Py_ssize_t index.
@@ -1005,7 +1035,7 @@ fn callSlotBinaryIndex(
     try PyTuple.setItem(args_obj, 0, index_obj.?);
     index_obj = null;
 
-    return callImpl(func, self_obj, args_obj, true, null, .python, 1);
+    return callImpl(func, self_obj, args_obj, true, false, null, .python);
 }
 
 fn tupleFromIndexValue(
@@ -1186,7 +1216,7 @@ fn SeqAssItemWrapperType(comptime Specs: type) type {
                         return -1;
                     };
                     defer PyObject.decRef(args_obj);
-                    const result = callImpl(func, self, args_obj, true, null, .python, 2) catch |err| {
+                    const result = callImpl(func, self, args_obj, true, false, null, .python) catch |err| {
                         errors.setPythonError(err);
                         return -1;
                     };
@@ -1205,7 +1235,7 @@ fn SeqAssItemWrapperType(comptime Specs: type) type {
                     return -1;
                 };
                 defer PyObject.decRef(args_obj);
-                const result = callImpl(func, self, args_obj, true, null, .python, 1) catch |err| {
+                const result = callImpl(func, self, args_obj, true, false, null, .python) catch |err| {
                     errors.setPythonError(err);
                     return -1;
                 };
@@ -1247,7 +1277,7 @@ fn callSlotPow(
 ) PyError!?*c.PyObject {
     const args_obj = try tupleFromArgsAllowNoneLast(arg0, arg1);
     defer PyObject.decRef(args_obj);
-    return callImpl(func, self_obj, args_obj, true, null, .python, 2);
+    return callImpl(func, self_obj, args_obj, true, false, null, .python);
 }
 
 fn PowWrapperType(comptime func: anytype) type {
@@ -1278,7 +1308,7 @@ fn callSlotCompare(
 ) PyError!?*c.PyObject {
     const args_obj = try tupleFromArgs(1, .{arg0});
     defer PyObject.decRef(args_obj);
-    return callImpl(func, self_obj, args_obj, true, null, .compare, 1);
+    return callImpl(func, self_obj, args_obj, true, false, null, .compare);
 }
 
 fn RichCompareWrapperType(comptime Specs: type) type {
@@ -1482,7 +1512,7 @@ fn DescrGetWrapperType(comptime func: anytype) type {
                 return null;
             };
             defer PyObject.decRef(args_obj);
-            return callImpl(func, self, args_obj, true, null, .python, 2) catch |err| {
+            return callImpl(func, self, args_obj, true, false, null, .python) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -1506,7 +1536,7 @@ fn DescrSetWrapperType(comptime Specs: type) type {
                         return -1;
                     };
                     defer PyObject.decRef(args_obj);
-                    const result = callImpl(func, self, args_obj, true, null, .python, 2) catch |err| {
+                    const result = callImpl(func, self, args_obj, true, false, null, .python) catch |err| {
                         errors.setPythonError(err);
                         return -1;
                     };
@@ -1525,7 +1555,7 @@ fn DescrSetWrapperType(comptime Specs: type) type {
                     return -1;
                 };
                 defer PyObject.decRef(args_obj);
-                const result = callImpl(func, self, args_obj, true, null, .python, 1) catch |err| {
+                const result = callImpl(func, self, args_obj, true, false, null, .python) catch |err| {
                     errors.setPythonError(err);
                     return -1;
                 };
@@ -1550,9 +1580,10 @@ fn methodFlags(
     comptime func: anytype,
     comptime arg_names: ?[]const [:0]const u8,
     comptime kind: MethodKind,
+    comptime py_self: bool,
 ) c_int {
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
-    const hidden = comptime receiverInfo(func, kind, arg_names, null).hidden;
+    const hidden = comptime receiverInfo(func, kind, py_self).hidden;
     const arg_count = fn_info.param_types.len - hidden;
     const base = if (arg_count == 0 and arg_names == null) c.METH_NOARGS else c.METH_VARARGS;
     var flags: c_int = if (arg_names == null) base else base | c.METH_KEYWORDS;
@@ -1569,23 +1600,20 @@ fn callImpl(
     self_obj: ?*c.PyObject,
     args: ?*c.PyObject,
     comptime include_self: bool,
+    comptime py_self: bool,
     comptime defaults: ?[]const DefaultValue,
     comptime mode: CallMode,
-    comptime fixed_visible: ?usize,
 ) PyError!?*c.PyObject {
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
     const params = fn_info.param_types;
 
     const param_type_list = comptime paramTypes(params);
-    const arg_offset = comptime if (fixed_visible) |visible|
-        hiddenReceiverCountForArity(func, include_self, null, visible)
-    else
-        hiddenReceiverCount(func, include_self, null);
+    const arg_offset = comptime hiddenReceiverCount(func, include_self, py_self);
     const arg_count = params.len - arg_offset;
 
     if (arg_count == 0) {
         var tuple: meta.ArgsTuple(@TypeOf(func)) = undefined;
-        try assignReceiver(func, include_self, arg_offset == 2, self_obj, &tuple);
+        try assignReceiver(func, include_self, py_self, self_obj, &tuple);
         return callAndConvert(func, tuple, mode);
     }
 
@@ -1611,7 +1639,7 @@ fn callImpl(
     }
 
     var tuple: meta.ArgsTuple(@TypeOf(func)) = undefined;
-    try assignReceiver(func, include_self, arg_offset == 2, self_obj, &tuple);
+    try assignReceiver(func, include_self, py_self, self_obj, &tuple);
 
     inline for (arg_type_list, 0..) |T, i| {
         const param_index = i + arg_offset;
@@ -1641,6 +1669,7 @@ fn callImplKw(
     kwargs: ?*c.PyObject,
     comptime arg_names: []const [:0]const u8,
     comptime include_self: bool,
+    comptime py_self: bool,
     comptime defaults: ?[]const DefaultValue,
     comptime mode: CallMode,
 ) PyError!?*c.PyObject {
@@ -1648,7 +1677,7 @@ fn callImplKw(
     const params = fn_info.param_types;
 
     const param_type_list = comptime paramTypes(params);
-    const arg_offset = comptime hiddenReceiverCount(func, include_self, arg_names);
+    const arg_offset = comptime hiddenReceiverCount(func, include_self, py_self);
     const arg_type_list = comptime argTypes(param_type_list, arg_offset);
     const min_args = comptime requiredArgCount(arg_type_list, defaults);
     const defaults_len = comptime defaultsCount(defaults);
@@ -1667,7 +1696,7 @@ fn callImplKw(
     }
 
     var tuple: meta.ArgsTuple(@TypeOf(func)) = undefined;
-    try assignReceiver(func, include_self, arg_offset == 2, self_obj, &tuple);
+    try assignReceiver(func, include_self, py_self, self_obj, &tuple);
 
     var values: [arg_type_list.len]?*c.PyObject = @splat(null);
     var filled: [arg_type_list.len]bool = @splat(false);
@@ -1881,6 +1910,12 @@ fn requireMinParamCount(comptime Func: type, comptime expected: usize, comptime 
     }
 }
 
+fn rejectPySelf(comptime options: MethodOptions, comptime name: []const u8) void {
+    if (options.py_self) {
+        @compileError(fmt.comptimePrint("{s} does not support py_self", .{name}));
+    }
+}
+
 fn validateUnarySpec(
     comptime Func: type,
     comptime kind: MethodKind,
@@ -1891,9 +1926,10 @@ fn validateUnarySpec(
         @compileError("method func must be a function");
     }
     requireInstanceMethod(kind, name);
-    const info = comptime receiverInfo(spec.func, kind, spec.options.args, 0);
+    rejectPySelf(spec.options, name);
+    const info = comptime receiverInfo(spec.func, kind, false);
     requireParamCount(Func, info.hidden, name);
-    validateArgNames(spec.func, spec.options.args, kind, 0);
+    validateArgNames(spec.func, spec.options.args, kind, false);
     rejectDefaults(spec.options.defaults, name);
 }
 
@@ -1907,9 +1943,10 @@ fn validateBinarySpec(
         @compileError("method func must be a function");
     }
     requireInstanceMethod(kind, name);
-    const info = comptime receiverInfo(spec.func, kind, spec.options.args, 1);
+    rejectPySelf(spec.options, name);
+    const info = comptime receiverInfo(spec.func, kind, false);
     requireParamCount(Func, info.hidden + 1, name);
-    validateArgNames(spec.func, spec.options.args, kind, 1);
+    validateArgNames(spec.func, spec.options.args, kind, false);
     rejectDefaults(spec.options.defaults, name);
 }
 
@@ -1923,9 +1960,10 @@ fn validateTernarySpec(
         @compileError("method func must be a function");
     }
     requireInstanceMethod(kind, name);
-    const info = comptime receiverInfo(spec.func, kind, spec.options.args, 2);
+    rejectPySelf(spec.options, name);
+    const info = comptime receiverInfo(spec.func, kind, false);
     requireParamCount(Func, info.hidden + 2, name);
-    validateArgNames(spec.func, spec.options.args, kind, 2);
+    validateArgNames(spec.func, spec.options.args, kind, false);
     rejectDefaults(spec.options.defaults, name);
 }
 
@@ -1939,10 +1977,11 @@ fn validateInitSpec(
         @compileError("method func must be a function");
     }
     requireInstanceMethod(kind, name);
-    const info = comptime receiverInfo(spec.func, kind, spec.options.args, null);
+    const py_self = spec.options.py_self;
+    const info = comptime receiverInfo(spec.func, kind, py_self);
     requireMinParamCount(Func, info.hidden, name);
-    validateArgNames(spec.func, spec.options.args, kind, null);
-    validateDefaultsFor(spec.func, spec.options.defaults, kind, spec.options.args, name);
+    validateArgNames(spec.func, spec.options.args, kind, py_self);
+    validateDefaultsFor(spec.func, spec.options.defaults, kind, py_self, name);
 }
 
 fn validateNewSpec(
@@ -1955,10 +1994,11 @@ fn validateNewSpec(
         @compileError("method func must be a function");
     }
     requireClassMethod(kind, name);
-    const info = comptime receiverInfo(spec.func, kind, spec.options.args, null);
+    const py_self = spec.options.py_self;
+    const info = comptime receiverInfo(spec.func, kind, py_self);
     requireMinParamCount(Func, info.hidden, name);
-    validateArgNames(spec.func, spec.options.args, kind, null);
-    validateDefaultsFor(spec.func, spec.options.defaults, kind, spec.options.args, name);
+    validateArgNames(spec.func, spec.options.args, kind, py_self);
+    validateDefaultsFor(spec.func, spec.options.defaults, kind, py_self, name);
 }
 
 fn validateCompareReturnType(comptime Func: type, comptime name: []const u8) void {
@@ -2272,43 +2312,16 @@ const ReceiverInfo = struct {
     hidden: usize = 0,
 };
 
-/// Return true when a payload receiver has a hidden `py_self` parameter.
-///
-/// Newer Zig compilers expose parameter names through `param_names`, which is
-/// checked here when available. On Zig 0.17.1 parameter names are unavailable,
-/// so a second parameter typed `py.Object` or `?py.Object` identifies the
-/// hidden parameter; `.args` length disambiguates visible object arguments.
-fn hasHiddenPySelf(comptime func: anytype, comptime arg_names: ?[]const [:0]const u8) bool {
-    const fn_info = @typeInfo(@TypeOf(func)).@"fn";
-    if (fn_info.param_types.len < 2) return false;
-    const first = fn_info.param_types[0] orelse return false;
-    if (!isPayloadSelfParam(first)) return false;
-    const second = fn_info.param_types[1] orelse return false;
-    const FnInfo = @TypeOf(fn_info);
-    if (comptime @hasField(FnInfo, "param_names")) {
-        const names = @field(fn_info, "param_names");
-        const name = names[1] orelse return false;
-        if (!mem.eql(u8, name, "py_self")) return false;
-        if (!isPyObjectSelfParam(second)) {
-            @compileError("py_self must have type alloconda.Object or ?alloconda.Object");
-        }
-        return true;
-    }
-    if (!isPyObjectSelfParam(second)) return false;
-    if (arg_names) |names| {
-        return names.len != fn_info.param_types.len - 1;
-    }
-    return true;
-}
-
 fn receiverInfo(
     comptime func: anytype,
     comptime kind: MethodKind,
-    comptime arg_names: ?[]const [:0]const u8,
-    comptime fixed_visible: ?usize,
+    comptime py_self: bool,
 ) ReceiverInfo {
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
     if (!kind.includesSelf()) {
+        if (py_self) {
+            @compileError("py_self requires an instance method with a *Payload receiver");
+        }
         if (fn_info.param_types.len > 0) {
             const first = fn_info.param_types[0] orelse @compileError("method parameters must have a type");
             if (isPayloadSelfParam(first)) {
@@ -2318,27 +2331,37 @@ fn receiverInfo(
         return .{};
     }
     if (fn_info.param_types.len == 0) {
+        if (py_self) {
+            @compileError("py_self requires a *Payload receiver as the first parameter");
+        }
         @compileError("include_self requires a self parameter");
     }
     const first = fn_info.param_types[0] orelse @compileError("self parameter must have a type");
     if (kind == .classmethod) {
+        if (py_self) {
+            @compileError("py_self requires an instance method with a *Payload receiver");
+        }
         if (!isPyObjectSelfParam(first)) {
             @compileError("classmethod cls parameter must be alloconda.Object or ?alloconda.Object");
         }
         return .{ .kind = .object, .hidden = 1 };
     }
     if (isPayloadSelfParam(first)) {
-        if (fixed_visible) |visible| {
-            return .{
-                .kind = .payload,
-                .hidden = comptime hiddenReceiverCountForArity(func, true, arg_names, visible),
-            };
+        if (!py_self) {
+            return .{ .kind = .payload, .hidden = 1 };
         }
-        const has_py_self = comptime hasHiddenPySelf(func, arg_names);
-        return .{
-            .kind = .payload,
-            .hidden = if (has_py_self) 2 else 1,
-        };
+        if (fn_info.param_types.len < 2) {
+            @compileError("py_self requires a second parameter of type alloconda.Object or ?alloconda.Object");
+        }
+        const second = fn_info.param_types[1] orelse
+            @compileError("py_self parameter must have a type");
+        if (!isPyObjectSelfParam(second)) {
+            @compileError("py_self must have type alloconda.Object or ?alloconda.Object");
+        }
+        return .{ .kind = .payload, .hidden = 2 };
+    }
+    if (py_self) {
+        @compileError("py_self requires the first parameter to be a *Payload receiver");
     }
     if (isPyObjectSelfParam(first)) {
         return .{ .kind = .object, .hidden = 1 };
@@ -2349,38 +2372,13 @@ fn receiverInfo(
 fn hiddenReceiverCount(
     comptime func: anytype,
     comptime include_self: bool,
-    comptime arg_names: ?[]const [:0]const u8,
+    comptime py_self: bool,
 ) usize {
     if (!include_self) return 0;
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
     if (fn_info.param_types.len == 0) return 0;
     const first = fn_info.param_types[0] orelse return 0;
-    if (!isPayloadSelfParam(first)) return 1;
-    return if (hasHiddenPySelf(func, arg_names)) 2 else 1;
-}
-
-/// Resolve the hidden receiver count for a fixed-arity slot.
-///
-/// Total parameter count disambiguates a hidden `py_self` from a visible
-/// `py.Object` argument when parameter names are unavailable.
-fn hiddenReceiverCountForArity(
-    comptime func: anytype,
-    comptime include_self: bool,
-    comptime arg_names: ?[]const [:0]const u8,
-    comptime visible: usize,
-) usize {
-    if (!include_self) return 0;
-    const fn_info = @typeInfo(@TypeOf(func)).@"fn";
-    if (fn_info.param_types.len == 0) return 0;
-    const first = fn_info.param_types[0] orelse return 0;
-    if (!isPayloadSelfParam(first)) return 1;
-    if (fn_info.param_types.len < 2) return 1;
-    const second = fn_info.param_types[1] orelse return 1;
-    const FnInfo = @TypeOf(fn_info);
-    if (comptime @hasField(FnInfo, "param_names")) {
-        return if (hasHiddenPySelf(func, arg_names)) 2 else 1;
-    }
-    if (isPyObjectSelfParam(second) and fn_info.param_types.len == visible + 2) return 2;
+    if (py_self and isPayloadSelfParam(first)) return 2;
     return 1;
 }
 
@@ -2413,10 +2411,10 @@ fn validateArgNames(
     comptime func: anytype,
     comptime arg_names: ?[]const [:0]const u8,
     comptime kind: MethodKind,
-    comptime fixed_visible: ?usize,
+    comptime py_self: bool,
 ) void {
     const params = @typeInfo(@TypeOf(func)).@"fn".param_types;
-    const info = comptime receiverInfo(func, kind, arg_names, fixed_visible);
+    const info = comptime receiverInfo(func, kind, py_self);
 
     if (arg_names) |names| {
         const expected = params.len - info.hidden;
@@ -2508,12 +2506,12 @@ fn validateDefaultsFor(
     comptime func: anytype,
     comptime defaults: ?[]const DefaultValue,
     comptime kind: MethodKind,
-    comptime arg_names: ?[]const [:0]const u8,
+    comptime py_self: bool,
     comptime name: []const u8,
 ) void {
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
     const all_types = comptime paramTypes(fn_info.param_types);
-    const offset = comptime receiverInfo(func, kind, arg_names, null).hidden;
+    const offset = comptime receiverInfo(func, kind, py_self).hidden;
     const arg_type_list = comptime argTypes(all_types, offset);
     validateDefaultsForTypes(arg_type_list, defaults, name);
 }

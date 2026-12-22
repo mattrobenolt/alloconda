@@ -47,6 +47,13 @@ class TestDirectPayloadReceivers:
         assert box.get() == 10
         assert box.last_added == 2  # ty: ignore[missing-attribute]
 
+    def test_visible_object_argument_without_py_self(self) -> None:
+        box = allotest.DirectPayload(5)
+        marker = object()
+        assert box.echo_other(marker) is marker
+        with pytest.raises(TypeError):
+            box.echo_other()  # ty: ignore[missing-argument]
+
     def test_call_and_dunder_slots(self) -> None:
         box = allotest.DirectPayload(2)
         assert box(5) == 6

@@ -14,11 +14,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   parameter instead of `self: py.Object`; the wrapper derives the payload type
   from the handler and resolves the inline payload pointer with a runtime
   `tp_basicsize` check that raises `TypeError` for wrong or payload-less
-  classes. An optional hidden Python-self parameter named `py_self` with type
-  `py.Object` or `?py.Object` can follow `*Payload` and is injected from the
-  call without shifting Python-visible arguments, `.args`, or `.defaults`.
-  Existing `Object`/`?Object` receivers, classmethod `cls`, functions, and
-  staticmethods are unchanged.
+  classes. `MethodOptions.py_self = true` opts an instance method with a
+  `*Payload` receiver into a hidden Python-self parameter
+  (`fn(self: *Payload, py_self: py.Object, ...)`, typed `py.Object` or
+  `?py.Object`) that is injected from the call without shifting Python-visible
+  arguments, `.args`, or `.defaults`; without `py_self`, a second `py.Object`
+  parameter remains a normal visible argument. Existing `Object`/`?Object`
+  receivers, classmethod `cls`, functions, and staticmethods are unchanged.
 - `py.StrOrBytes` wrapper for `str | bytes | bytearray | memoryview` inputs
   with `fromObject`, `slice`, `len`, and `deinit`: unicode strings borrow their
   UTF-8 slice and bytes-like inputs own a `BytesView`/buffer view that `deinit`

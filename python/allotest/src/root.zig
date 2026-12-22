@@ -1574,14 +1574,20 @@ const DirectPayload: type = py.BaseClass("DirectPayload", "Class with direct *St
     }),
     .return_self = py.method(directPayloadReturnSelf, .{
         .doc = "Return Python self via hidden py_self",
+        .py_self = true,
     }),
     .inspect_self = py.method(directPayloadInspectSelf, .{
         .doc = "Inspect Python self via hidden py_self",
+        .py_self = true,
     }),
     .self_add = py.method(directPayloadSelfAdd, .{
         .doc = "Add delta and return Python self via hidden py_self",
         .args = &.{"delta"},
         .defaults = &.{py.default(1)},
+        .py_self = true,
+    }),
+    .echo_other = py.method(directPayloadEchoOther, .{
+        .doc = "Return the visible other argument",
     }),
     .__call__ = py.method(directPayloadCall, .{
         .doc = "Callable direct payload",
@@ -1633,6 +1639,11 @@ fn directPayloadReturnSelf(_: *DirectState, py_self: py.Object) !py.Object {
 fn directPayloadInspectSelf(state: *DirectState, py_self: py.Object) !i64 {
     try py_self.setAttr("seen_value", state.value);
     return state.value;
+}
+
+fn directPayloadEchoOther(state: *DirectState, other: py.Object) !py.Object {
+    _ = state;
+    return other.incref();
 }
 
 fn directPayloadSelfAdd(

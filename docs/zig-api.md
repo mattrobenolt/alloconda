@@ -217,9 +217,9 @@ time instead of reading out of bounds. Existing `self: py.Object`,
 `?py.Object`, functions/staticmethods, and classmethod `cls: py.Object`
 receivers are unchanged.
 
-Add a hidden Python-self parameter by naming the second parameter `py_self`
-with type `py.Object` (or `?py.Object`); it is injected from the Python call
-and Python-visible arguments start after it:
+Add a hidden Python-self parameter by setting `.py_self = true` on the method
+and declaring the second parameter as `py.Object` (or `?py.Object`); it is
+injected from the Python call and Python-visible arguments start after it:
 
 ```zig
 fn box_add(state: *BoxState, py_self: py.Object, delta: i64) !py.Object {
@@ -232,16 +232,18 @@ const Box = py.Class("Box", "Payload-backed class", .{
     .add = py.method(box_add, .{
         .args = &.{"delta"},
         .defaults = &.{py.default(1)},
+        .py_self = true,
     }),
 }).withPayload(BoxState);
 ```
 
 Both receiver parameters are excluded from `.args`, `.defaults`, and the
-Python-visible argument count. When comptime parameter names are unavailable
-(Zig 0.17.1 does not expose `param_names`), a second parameter typed
-`py.Object`/`?py.Object` after `*Payload` is treated as `py_self`; declare
-`.args` to disambiguate a visible `py.Object` argument. Fixed-arity dunder and
-property handlers disambiguate by total parameter count.
+Python-visible argument count. `.py_self = true` requires an instance method
+whose first parameter is `*Payload` and whose second parameter is
+`py.Object` or `?py.Object`; otherwise the binding fails to compile. Without
+`.py_self = true`, a second `py.Object` parameter is a normal Python-visible
+argument. Properties and fixed-arity dunder slots do not support `.py_self`;
+they continue to accept direct `*Payload` receivers.
 
 To create an instance from Zig, use `Class.new()`:
 
