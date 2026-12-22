@@ -24,15 +24,20 @@ translate `Python.h` for each target and pair it with python-build-standalone
 headers, so `alloconda wheel-all` can build macOS, manylinux, and musllinux
 wheels from one machine.
 
-- **Supported versions:** Python 3.11–3.15, Zig 0.17 (or the `ziglang` PyPI
-  package)
+- **Supported Python:** extension targets and wheels support Python 3.11–3.15;
+  the `alloconda` CLI and build backend require Python 3.14+.
+- **Zig:** 0.17 (or the `ziglang` PyPI package).
 - **Supported targets:** macOS, manylinux, and musllinux; Windows is not
-  supported
+  supported.
 
 ## Quickstart
 
-Requires `uv`. Zig 0.17 is used from `PATH` when present; otherwise
-`alloconda init` wires in the `ziglang` PyPI package.
+Requires `uv`. These instructions describe the current `main` branch; the
+published PyPI release predates the Zig 0.17/Python 3.15 tree and its automatic
+`ziglang` resolution. On `main`, Zig 0.17 is used from `PATH` when present;
+otherwise the CLI falls back to the `ziglang` PyPI package (or
+`uvx --from ziglang python-zig`), and `alloconda init` adds `alloconda[zig]` to
+`build-system.requires` when no system Zig is found.
 
 ```bash
 mkdir hello_alloconda
@@ -68,12 +73,13 @@ wheel. See
 - [`python/zigzon`](python/zigzon) — ZON (Zig Object Notation) codec implemented
   in Zig, with type stubs and tests.
 - [`python/fastproto`](python/fastproto) — protobuf wire-format reader and
-  writer with a Zig-native implementation, pure-Python fallback, dataclass
-  encode/decode, and benchmarks.
+  writer with Zig-native and pure-Python (Reader/Writer only) implementations,
+  a dataclass encode/decode layer that requires the native extension, and
+  benchmarks.
 
 ## Documentation
 
-- [Documentation](https://alloconda.withmatt.com) — tutorial, guides, and CLI
+- [Documentation](https://alloconda.withmatt.com/) — tutorial, guides, and CLI
   reference.
 - [Why alloconda](https://alloconda.withmatt.com/why-alloconda.html) — how it
   compares to PyO3 and maturin, what Zig adds, and current gaps.

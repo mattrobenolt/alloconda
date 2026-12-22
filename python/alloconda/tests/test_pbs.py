@@ -262,5 +262,5 @@ class TestSelectAsset:
             ),
         ]
         with pytest.raises(RuntimeError) as exc_info:
-            select_asset(assets, "3.14", "x86_64-pc-windows-msvc")
+            select_asset(assets, "3.14", "x86_64-unknown-linux-musl")
         assert "No PBS assets found" in str(exc_info.value)

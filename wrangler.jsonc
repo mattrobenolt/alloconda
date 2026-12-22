@@ -6,8 +6,7 @@
     "enabled": false
   },
   "assets": {
-    "directory": "book",
-    "html_handling": "none"
+    "directory": "book"
   },
   "build": {
     "command": "just docs"

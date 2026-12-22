@@ -97,15 +97,6 @@ class TestCopyPackageTree:
 
         assert not Path("/dst/_mymod.dylib").exists()
 
-    def test_filters_pyd_extensions(self, fs: FakeFilesystem) -> None:
-        """.pyd files matching module_name are filtered."""
-        fs.create_file("/src/__init__.py")
-        fs.create_file("/src/_mymod.pyd", contents="stale")
-
-        copy_package_tree(Path("/src"), Path("/dst"), None, None, "_mymod")
-
-        assert not Path("/dst/_mymod.pyd").exists()
-
     def test_include_pattern(self, fs: FakeFilesystem) -> None:
         """Only files matching include pattern are copied."""
         fs.create_file("/src/__init__.py")

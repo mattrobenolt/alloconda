@@ -4,8 +4,11 @@ import pytest
 
 from alloconda.cli_helpers import (
     default_platform_tag,
+    lib_suffix_for_target,
     resolve_arch,
+    resolve_pbs_target,
     resolve_platform_tag,
+    resolve_zig_target,
 )
 
 
@@ -77,6 +80,54 @@ class TestResolvePlatformTag:
 
         with pytest.raises(click.ClickException):
             resolve_platform_tag("some_tag", None, "1_2", None)
+
+    def test_rejects_windows_platform_tag(self) -> None:
+        """Windows platform tags are rejected."""
+        import click
+
+        with pytest.raises(click.ClickException) as exc_info:
+            resolve_platform_tag("win_amd64", None, None, "x86_64")
+        assert "Windows" in str(exc_info.value)
+
+
+class TestWindowsTargets:
+    """Tests for removal of Windows target support."""
+
+    def test_rejects_windows_platform_tag_in_pbs_target(self) -> None:
+        """Windows platform tags do not infer a PBS target."""
+        import click
+
+        with pytest.raises(click.ClickException) as exc_info:
+            resolve_pbs_target(None, "win_amd64", None, None, "x86_64")
+        assert "Windows" in str(exc_info.value)
+
+    def test_rejects_windows_pbs_target(self) -> None:
+        """Explicit Windows PBS targets are rejected."""
+        import click
+
+        with pytest.raises(click.ClickException) as exc_info:
+            resolve_pbs_target("x86_64-pc-windows-msvc", None, None, None, "x86_64")
+        assert "Windows" in str(exc_info.value)
+
+    def test_rejects_windows_zig_target(self) -> None:
+        """Explicit Windows Zig targets are rejected."""
+        import click
+
+        with pytest.raises(click.ClickException) as exc_info:
+            resolve_zig_target("x86_64-windows-msvc", None, None, None)
+        assert "Windows" in str(exc_info.value)
+
+    def test_windows_lib_suffix_is_not_inferred(self) -> None:
+        """No Windows library suffix is inferred."""
+        assert lib_suffix_for_target("x86_64-windows-msvc", None) is None
+        assert lib_suffix_for_target(None, "win_amd64") is None
+
+    def test_macos_and_linux_lib_suffixes(self) -> None:
+        """macOS and Linux library suffixes remain supported."""
+        assert lib_suffix_for_target("aarch64-macos", None) == ".dylib"
+        assert lib_suffix_for_target("x86_64-linux-gnu.2.28", None) == ".so"
+        assert lib_suffix_for_target(None, "macosx_14_0_arm64") == ".dylib"
+        assert lib_suffix_for_target(None, "manylinux_2_28_x86_64") == ".so"
 
 
 class TestDefaultPlatformTag:

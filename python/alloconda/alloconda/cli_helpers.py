@@ -20,6 +20,15 @@ from . import cli_output as out
 OPTIMIZE_CHOICES = ("ReleaseSafe", "ReleaseFast", "ReleaseSmall")
 
 
+def _is_windows_target(target: str | None) -> bool:
+    normalized = (target or "").lower()
+    return (
+        normalized.startswith(("win", "mingw"))
+        or "windows" in normalized
+        or "msvc" in normalized
+    )
+
+
 def resolve_zig_command(use_pypi_zig: bool = False) -> list[str]:
     """Resolve the zig command prefix based on configuration.
 
@@ -175,6 +184,9 @@ def run_zig_build(
     workdir: Path | None = None,
     use_pypi_zig: bool = False,
 ) -> None:
+    if zig_target and _is_windows_target(zig_target):
+        raise click.ClickException("Windows targets are not supported")
+
     cmd = [*resolve_zig_command(use_pypi_zig), "build"]
     if build_step:
         cmd.append(build_step)
@@ -247,8 +259,6 @@ def get_so_suffix() -> str:
             return "dylib"
         case "Linux":
             return "so"
-        case "Windows":
-            return "dll"
         case _:
             raise click.ClickException(f"Unsupported platform: {p}")
 
@@ -304,8 +314,6 @@ def lib_suffix_for_target(
     zig_target: str | None, platform_tag: str | None
 ) -> str | None:
     target = (zig_target or "").lower()
-    if "windows" in target or "mingw" in target:
-        return ".dll"
     if "macos" in target or "darwin" in target:
         return ".dylib"
     if "linux" in target:
@@ -316,8 +324,6 @@ def lib_suffix_for_target(
         return ".so"
     if platform.startswith("macosx"):
         return ".dylib"
-    if "win" in platform:
-        return ".dll"
     return None
 
 
@@ -491,6 +497,8 @@ def normalize_dist_name(name: str) -> str:
 def default_platform_tag() -> str:
     tag = sysconfig.get_platform()
     tag = tag.replace("-", "_").replace(".", "_")
+    if tag.startswith("win"):
+        raise click.ClickException("Windows is not supported")
     # Default to manylinux_2_28 on Linux (generic linux_* tags are rejected by PyPI)
     if tag.startswith("linux_"):
         arch = tag.split("_", 1)[1]
@@ -524,6 +532,8 @@ def resolve_platform_tag(
             "Generic linux_* platform tags are not accepted by PyPI. "
             "Use --manylinux or --musllinux instead."
         )
+    if platform_tag and _is_windows_target(platform_tag):
+        raise click.ClickException("Windows targets are not supported")
     if manylinux:
         return f"{normalize_manylinux(manylinux)}_{resolve_arch(arch)}"
     if musllinux:
@@ -539,23 +549,25 @@ def resolve_pbs_target(
     arch: str | None,
 ) -> str:
     if pbs_target:
+        if _is_windows_target(pbs_target):
+            raise click.ClickException("Windows targets are not supported")
         return pbs_target
 
     resolved_arch = resolve_arch(arch)
     plat = platform_tag or ""
 
+    if _is_windows_target(plat):
+        raise click.ClickException("Windows targets are not supported")
     if manylinux or plat.startswith(("manylinux", "linux")):
         return f"{resolved_arch}-unknown-linux-gnu"
     if musllinux or plat.startswith("musllinux"):
         return f"{resolved_arch}-unknown-linux-musl"
     if plat.startswith("macosx") or platform.system() == "Darwin":
         return f"{resolved_arch}-apple-darwin"
-    if plat.startswith("win") or platform.system() == "Windows":
-        if resolved_arch in {"aarch64", "arm64"}:
-            return "aarch64-pc-windows-msvc"
-        return "x86_64-pc-windows-msvc"
 
-    raise click.ClickException("Unable to infer PBS target; use --pbs-target")
+    raise click.ClickException(
+        "Unable to infer PBS target; use --pbs-target (macOS and Linux are supported)"
+    )
 
 
 def resolve_zig_target(
@@ -565,6 +577,8 @@ def resolve_zig_target(
     arch: str | None,
 ) -> str | None:
     if zig_target:
+        if _is_windows_target(zig_target):
+            raise click.ClickException("Windows targets are not supported")
         return zig_target
     resolved_arch = resolve_arch(arch)
     if manylinux:

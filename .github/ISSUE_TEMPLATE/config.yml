@@ -1,8 +1,11 @@
 blank_issues_enabled: true
 contact_links:
   - name: Documentation
-    url: https://alloconda.withmatt.com
+    url: https://alloconda.withmatt.com/
     about: Tutorial, guides, CLI reference, and the Zig API reference.
+  - name: Zig API reference
+    url: https://alloconda.withmatt.com/zig-docs/
+    about: Generated API reference for the Zig library.
   - name: Roadmap
     url: https://alloconda.withmatt.com/roadmap.html
     about: Direction and open work grouped into milestones.

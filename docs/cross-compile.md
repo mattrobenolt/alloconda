@@ -2,7 +2,8 @@
 
 Alloconda is designed to build wheels for multiple targets from a single machine.
 This is a core feature: you can produce a full matrix without juggling separate
-build hosts.
+build hosts. Supported platforms are macOS and Linux (manylinux and musllinux);
+Windows is not supported.
 
 ## How it works (high level)
 
@@ -48,10 +49,9 @@ Examples for other targets:
 ```bash
 # macOS arm64
 uvx alloconda wheel --python-version 3.15 --platform-tag macosx_14_0_arm64 --arch arm64
-
-# Windows x86_64
-uvx alloconda wheel --python-version 3.15 --platform-tag win_amd64 --arch x86_64
 ```
+
+Windows targets are not supported.
 
 When `--python-version` is set, alloconda fetches headers automatically and uses
 them to select the right extension suffix. Use `--no-fetch` to require a
@@ -60,10 +60,11 @@ pre-populated cache.
 ## Build a full matrix
 
 By default, `wheel-all` targets macOS (arm64 + x86_64) and manylinux 2_28
-(x86_64 + aarch64). You can extend this matrix or override it entirely.
+(x86_64 + aarch64). You can extend this matrix with musllinux or override it
+entirely. Windows is not supported.
 
 ```bash
-uvx alloconda wheel-all --python-version 3.15 --include-musllinux --include-windows
+uvx alloconda wheel-all --python-version 3.15 --include-musllinux
 ```
 
 Use `--dry-run` to inspect the matrix before building. Use `--no-fetch` when you

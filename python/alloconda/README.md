@@ -8,8 +8,10 @@ Alloconda is Zig-first Python extensions with cross-compiled wheels.
 
 ## Supported Versions
 
-- **Python**: 3.11 – 3.15
+- **Python (extension targets and wheels)**: 3.11 – 3.15
+- **Python (alloconda CLI and build backend)**: 3.14+
 - **Zig**: 0.17
+- **Platforms**: macOS, manylinux, and musllinux; Windows is not supported
 
 ## Global Options
 
@@ -78,7 +80,7 @@ uvx alloconda wheel-all --python-version 3.15 --include-musllinux
 Options:
 - `--python-version` (repeatable) or `--all` for every available version
 - `--target` to override the default platform list
-- `--include-windows` to add Windows targets (experimental)
+- `--include-musllinux` to add musllinux targets
 - `--no-fetch` to disable automatic header downloads
 - `--dry-run` to print the matrix
 
@@ -200,13 +202,17 @@ Use `build-step` to run a specific Zig build step (e.g. `lib` runs `zig build li
 
 ## Using the ziglang PyPI package
 
-If Zig is not installed system-wide, alloconda can use the `ziglang` PyPI package
-instead. Install it with:
+On the current `main` tree, the CLI resolves Zig in this order: system `zig`
+from `PATH`, an installed `ziglang` PyPI package, then
+`uvx --from ziglang python-zig`. The published PyPI release predates this
+automatic resolution.
+
+To force the `ziglang` PyPI package, install it with:
 
 ```bash
 pip install ziglang
 ```
 
-Then pass `--use-pypi-zig` to any build command, or set `use-pypi-zig = true` in
-`[tool.alloconda]`. This invokes Zig via `python -m ziglang` rather than the
-system `zig` binary.
+Then pass `--use-pypi-zig` to `init`, `build`, `develop`, or `wheel`, or set
+`use-pypi-zig = true` in `[tool.alloconda]`. This invokes Zig via
+`python -m ziglang` rather than the system `zig` binary.

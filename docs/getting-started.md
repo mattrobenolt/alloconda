@@ -5,9 +5,14 @@ This tutorial creates a tiny extension module that exposes `hello(name)`.
 ## Prerequisites
 
 - Zig 0.17.x.
-- Python 3.11+.
+- Python 3.11–3.15 for extension targets; the `alloconda` CLI and build backend
+  require Python 3.14+.
 - `uv` for project init and running the CLI via `uvx`.
 - Network access for `zig fetch` (or pass `--alloconda-path`).
+
+These instructions describe the current `main` branch; the published PyPI
+release predates the Zig 0.17/Python 3.15 tree and automatic `ziglang`
+resolution.
 
 ## 1) Initialize a Python project (uv)
 
@@ -83,13 +88,14 @@ Alloconda can build a multi-platform wheel matrix from one machine. Start with a
 dry run to see the matrix:
 
 ```bash
-uvx alloconda wheel-all --python-version 3.15 --include-musllinux --include-windows --dry-run
+uvx alloconda wheel-all --python-version 3.15 --include-musllinux --dry-run
 ```
 
 Then run the build (headers are fetched automatically by default):
 
 ```bash
-uvx alloconda wheel-all --python-version 3.15 --include-musllinux --include-windows
+uvx alloconda wheel-all --python-version 3.15 --include-musllinux
 ```
 
-For detailed targeting and configuration, see the cross-compilation chapter.
+Windows is not supported; the matrix covers macOS and Linux targets. For
+detailed targeting and configuration, see the cross-compilation chapter.

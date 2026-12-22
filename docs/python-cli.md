@@ -1,7 +1,8 @@
 # CLI guide
 
 The `alloconda` CLI builds, installs, and packages your extension module. This
-guide assumes you run it via `uvx`.
+guide assumes you run it via `uvx`. The CLI and build backend require Python
+3.14 or newer; the extensions and wheels it builds can target Python 3.11–3.15.
 
 ## Running via uvx
 
@@ -50,8 +51,9 @@ uvx alloconda wheel-all
 
 `wheel` builds a single wheel for the current platform. `wheel-all` builds a
 matrix across Python versions and platforms. Cross-compilation is a first-class
-feature: you can target manylinux/musllinux, macOS, and Windows from one host.
-Missing headers are fetched automatically; use `--no-fetch` to disable.
+feature: you can target manylinux, musllinux, and macOS from one host. Windows
+is not supported. Missing headers are fetched automatically; use `--no-fetch` to
+disable.
 
 ## Inspect
 

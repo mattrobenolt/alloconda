@@ -8,12 +8,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- Python 3.15 support. The supported range is now Python 3.11 through 3.15
-  across the CLI, example projects, and test matrices.
+- Python 3.15 support for extension targets and wheels, which now cover Python
+  3.11 through 3.15. The `alloconda` CLI and build backend require Python 3.14
+  or newer. Example projects and test matrices were updated for the 3.11–3.15
+  target range.
 - Optional `ziglang` PyPI dependency (`alloconda[zig]`), automatic Zig
   resolution with `ziglang` and `uvx` fallbacks, and `--use-pypi-zig` support on
-  build commands. End-to-end CI covers system Zig, `ziglang`, and the `uvx`
-  fallback.
+  the `init`, `build`, `develop`, and `wheel` commands. End-to-end CI covers
+  system Zig, `ziglang`, and the `uvx` fallback.
+- `py.Gil.release()` guard for releasing the GIL around native work and
+  `py.checkSignals()` for delivering pending signals
+  ([#8](https://github.com/mattrobenolt/alloconda/issues/8)).
+- Custom exception types via `py.exception(name, doc, base)` and module
+  `.withExceptions(...)` registration, with `typeObject()` accessors
+  ([#24](https://github.com/mattrobenolt/alloconda/issues/24)).
 - Payload-backed classes via `.withPayload(...)`, typed `payloadFrom` accessors,
   and `Class.new()`.
 - `py.BaseClass` for subclassable Python types, `__call__` and additional dunder
@@ -26,7 +34,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `alloconda cache list`, `cache path`, and `cache clear` commands, styled CLI
   output, and global `-v`/`--verbose` logging.
 - Native dataclass encode/decode in `fastproto` (`encode`, `decode`,
-  `encode_into`, `decode_from`) alongside its pure-Python fallback.
+  `encode_into`, `decode_from`); these require the native extension, while the
+  pure-Python fallback implements `Reader` and `Writer` only.
 
 ### Changed
 
@@ -50,12 +59,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Removed
 
+- Removed Windows support: dropped the `--include-windows` flag, Windows wheel
+  targets, `.pyd`/`.dll` handling, and Windows target inference. Alloconda now
+  targets macOS and Linux only
+  ([#15](https://github.com/mattrobenolt/alloconda/issues/15)).
 - Removed pre-3.11 `@hasDecl` compatibility guards from the FFI, module, and type
-  layers; Python 3.11 is now the minimum supported version.
-- Dropped Python 3.10 support.
+  layers; Python 3.11 is now the minimum supported version for extension targets
+  and wheels.
+- Dropped Python 3.10 support for extension targets and wheels.
 
 ### Fixed
 
-- Fixed the docs deployment configuration for `wrangler`.
+- Fixed the Cloudflare Pages docs deployment configuration so `/` and
+  `/zig-docs/` serve `index.html` instead of returning 404.
 - Updated end-to-end workflows for verbose flag placement, Python include
   detection, and the three Zig resolution paths.

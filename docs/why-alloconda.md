@@ -49,6 +49,11 @@ x86_64/aarch64, with musllinux optional) built from one machine. That removes a
 class of CI problems for projects that would otherwise need a build runner or
 container per platform.
 
+This is not unique to alloconda: maturin can also cross-compile using Zig via
+its `--zig` option. Alloconda's distinction is that Zig is the primary toolchain
+rather than an optional backend, with target Python headers and wheel metadata
+wired around it.
+
 ### Comptime instead of a macro layer
 
 PyO3 uses Rust procedural and attribute macros (`#[pymodule]`, `#[pyfunction]`,
@@ -103,7 +108,10 @@ The binding library covers the common shape of a CPython extension:
   (`[]const u8`), and wrapper types for `py.Object`, `py.Bytes`, `py.BytesView`,
   `py.List`, `py.Dict`, `py.Tuple`, and `py.Buffer`.
 - Error handling with `py.raise`, `py.raiseError` mappings, automatic mapping
-  for common Zig errors, and explicit exception inspection and clearing.
+  for common Zig errors, custom exception types (`py.exception` and
+  `.withExceptions`), and explicit exception inspection and clearing.
+- GIL release via `py.Gil.release()` and pending-signal checks via
+  `py.checkSignals()`.
 - Module and type lifecycle handling, including GC tracking and deallocation of
   objects created through alloconda.
 
@@ -114,24 +122,21 @@ The toolchain covers the full local build and wheel path:
 - A PEP 517 build backend for standard `uv build` and `pip` flows.
 - Python header fetching and caching from python-build-standalone.
 - Wheel targets for macOS, manylinux, and musllinux, across Python 3.11–3.15
-  and Zig 0.17.
+  and Zig 0.17. The `alloconda` CLI and build backend themselves require
+  Python 3.14+.
 - Optional `ziglang` PyPI resolution when a system Zig is not installed.
 
 The repository's examples exercise this surface: `python/allotest` is the
 canonical API test suite, `python/zigzon` exposes a ZON codec implemented in
-Zig, and `python/fastproto` implements a protobuf wire-format codec with both
-Zig-native and pure-Python backends and a dataclass encode/decode layer.
+Zig, and `python/fastproto` implements a protobuf wire-format reader and writer
+with Zig-native and pure-Python `Reader`/`Writer` implementations, plus a
+dataclass encode/decode layer that requires the native extension.
 
 ## Current gaps
 
 Alloconda is alpha software, and the binding API is still filling in. The
 notable gaps, with the relevant issues:
 
-- GIL release ergonomics are not implemented yet
-  ([#8](https://github.com/mattrobenolt/alloconda/issues/8)). Free-threaded
-  Python behavior is an open part of that issue.
-- Custom exception types defined in Zig are not supported yet
-  ([#24](https://github.com/mattrobenolt/alloconda/issues/24)).
 - `@property` getters and setters are not supported yet
   ([#5](https://github.com/mattrobenolt/alloconda/issues/5)).
 - Payload-backed classes do not yet have lifecycle hooks (`init`/`deinit`/
@@ -160,9 +165,8 @@ notable gaps, with the relevant issues:
   need expansion ([#11](https://github.com/mattrobenolt/alloconda/issues/11)),
   and PyPI releases are not automated
   ([#14](https://github.com/mattrobenolt/alloconda/issues/14)).
-- Windows is not supported. The remaining `--include-windows` path is
-  experimental and slated for removal
-  ([#15](https://github.com/mattrobenolt/alloconda/issues/15)).
+- Windows is not supported; the CLI and wheel targets cover macOS and Linux
+  only.
 
 Keep these gaps in mind when evaluating the project; if a missing feature is a
 blocker, open an issue or comment on the existing one with your use case.
@@ -176,12 +180,12 @@ the latest PyO3 or maturin releases.
 | --- | --- | --- |
 | Binding mechanism | Rust attribute macros and traits | Zig comptime declarations and wrapper types |
 | Build and packaging | maturin CLI, PEP 517 backend, wheel/sdist/publish workflows | alloconda CLI, PEP 517 backend; init/build/develop/wheel/wheel-all/inspect; publishing via `twine` or CI |
-| Cross-compilation | Supported through maturin workflows and external toolchains | Built into the build path with Zig targets, translated Python headers, and fetched python-build-standalone headers |
+| Cross-compilation | Supported through maturin workflows and external toolchains, including Zig via `--zig` | Built into the build path with Zig targets, translated Python headers, and fetched python-build-standalone headers |
 | Automatic type conversions | Broad built-in conversions plus ecosystem crates | Primitives, strings, optionals, and explicit wrapper types; richer conversions in [#7](https://github.com/mattrobenolt/alloconda/issues/7) |
 | Async/await | Available through PyO3 async integrations | Not yet ([#26](https://github.com/mattrobenolt/alloconda/issues/26)) |
 | Stable ABI (`abi3`) | Supported via PyO3's `abi3` feature | Not yet ([#10](https://github.com/mattrobenolt/alloconda/issues/10)) |
 | Stub generation | Available through ecosystem tooling | Not yet ([#9](https://github.com/mattrobenolt/alloconda/issues/9)) |
-| Windows | Supported | Not supported ([#15](https://github.com/mattrobenolt/alloconda/issues/15)) |
+| Windows | Supported | Not supported |
 | Maturity | Established, widely used | Alpha; API may change |
 
 ## Who it is for

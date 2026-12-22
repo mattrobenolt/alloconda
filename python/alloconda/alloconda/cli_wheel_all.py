@@ -49,10 +49,6 @@ MUSLLINUX_TARGETS = (
     WheelTarget("musllinux_1_2_aarch64", "aarch64", musllinux="1_2"),
 )
 
-WINDOWS_TARGETS = (
-    WheelTarget("win_amd64", "x86_64", pbs_target="x86_64-pc-windows-msvc"),
-)
-
 
 @click.command("wheel-all")
 @click.option("--release", is_flag=True, help="Build with -Doptimize=ReleaseFast")
@@ -78,7 +74,6 @@ WINDOWS_TARGETS = (
     help="Platform tag to build (repeatable, e.g. manylinux_2_28_x86_64)",
 )
 @click.option("--include-musllinux", is_flag=True, help="Include musllinux targets")
-@click.option("--include-windows", is_flag=True, help="Include Windows targets")
 @click.option(
     "--package-dir",
     type=click.Path(path_type=Path, file_okay=False),
@@ -115,7 +110,6 @@ def wheel_all(
     all_versions: bool,
     targets: tuple[str, ...],
     include_musllinux: bool,
-    include_windows: bool,
     package_dir: Path | None,
     project_dir: Path | None,
     out_dir: Path | None,
@@ -171,8 +165,6 @@ def wheel_all(
         target_defs = list(DEFAULT_TARGETS)
         if include_musllinux:
             target_defs.extend(MUSLLINUX_TARGETS)
-        if include_windows:
-            target_defs.extend(WINDOWS_TARGETS)
 
     assets = fetch_release_assets() if (all_versions or fetch) else []
     cache_dir = cache_root(cache_dir)
@@ -290,12 +282,6 @@ def parse_target(value: str) -> WheelTarget:
     if value.startswith("macosx"):
         return WheelTarget(value, arch, pbs_target=f"{resolve_arch(arch)}-apple-darwin")
 
-    if value.startswith("win"):
-        arch = "x86_64" if value == "win_amd64" else "aarch64"
-        return WheelTarget(
-            value, arch, pbs_target=f"{resolve_arch(arch)}-pc-windows-msvc"
-        )
-
     raise click.ClickException(f"Unsupported platform tag: {value}")
 
 
@@ -319,6 +305,4 @@ def zig_target_for(target: WheelTarget) -> str | None:
     arch = resolve_arch(target.arch)
     if target.platform_tag.startswith("macosx"):
         return f"{arch}-macos"
-    if target.platform_tag.startswith("win"):
-        return f"{arch}-windows-msvc"
     return None

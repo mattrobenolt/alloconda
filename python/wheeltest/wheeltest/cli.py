@@ -36,9 +36,6 @@ def get_native_platform_tag() -> str:
         # Linux: typically manylinux or musllinux
         arch = "aarch64" if machine == "aarch64" else "x86_64"
         return f"manylinux_2_28_{arch}"
-    elif system == "windows":
-        arch = "amd64" if machine == "amd64" or machine == "x86_64" else machine
-        return f"win_{arch}"
     else:
         raise click.ClickException(f"Unsupported platform: {system}")
 
@@ -113,11 +110,8 @@ def is_compatible_platform(wheel_platform: str, native_platform: str) -> bool:
         return (
             wheel_platform.startswith(("manylinux", "musllinux"))
         ) and wheel_platform.endswith(f"_{native_arch}")
-    elif system == "windows":
-        # Windows: direct match for now
-        return native_platform in wheel_platform
     else:
-        return native_platform in wheel_platform
+        raise click.ClickException(f"Unsupported platform: {system}")
 
 
 def find_matching_wheel(
@@ -201,10 +195,7 @@ def create_venv(venv_dir: Path, python_version: str) -> Path:
     )
 
     # Return path to python executable
-    if sys.platform == "win32":
-        return venv_dir / "Scripts" / "python.exe"
-    else:
-        return venv_dir / "bin" / "python"
+    return venv_dir / "bin" / "python"
 
 
 def install_wheel(python_path: Path, wheel_path: Path) -> None:

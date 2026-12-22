@@ -259,9 +259,7 @@ def copy_package_tree(
         if path.suffix in {".pyc", ".pyo"}:
             continue
         # Skip extension modules matching our module name - the correct one is copied separately
-        if path.suffix in {".so", ".dylib", ".pyd"} and path.name.startswith(
-            module_name
-        ):
+        if path.suffix in {".so", ".dylib"} and path.name.startswith(module_name):
             continue
         if not should_include_path(rel, include, exclude):
             continue

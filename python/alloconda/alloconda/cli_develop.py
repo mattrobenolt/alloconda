@@ -158,8 +158,6 @@ def develop(
 
 
 def _venv_python(venv_dir: Path) -> Path:
-    if sys.platform == "win32":
-        return venv_dir / "Scripts" / "python.exe"
     return venv_dir / "bin" / "python"
 
 

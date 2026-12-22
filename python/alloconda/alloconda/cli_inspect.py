@@ -13,7 +13,7 @@ from .cli_helpers import (
     resolve_package_dir,
 )
 
-EXTENSION_ENDINGS = (".so", ".pyd", ".dll", ".dylib")
+EXTENSION_ENDINGS = (".so", ".dylib")
 
 
 @click.command()
