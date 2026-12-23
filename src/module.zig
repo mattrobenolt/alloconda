@@ -41,6 +41,7 @@ const seqAssItemSlotFromSpecs = method_mod.seqAssItemSlotFromSpecs;
 const richCompareSlotFromSpecs = method_mod.richCompareSlotFromSpecs;
 const mappingSlotsFromSpecs = method_mod.mappingSlotsFromSpecs;
 const numberSlotsFromSpecs = method_mod.numberSlotsFromSpecs;
+const stubgen = @import("stubgen.zig");
 const py_types = @import("types.zig");
 const ExceptionDef = py_types.ExceptionDef;
 const Object = py_types.Object;
@@ -104,6 +105,11 @@ pub const Module = struct {
     attrs: ?[]const Attribute = null,
     exceptions: ?[]const PyException = null,
     submodules: ?[]const NestedModule = null,
+    // Comptime metadata used to render Python type stubs via `stub`.
+    stub_methods: []const stubgen.Method = &.{},
+    stub_attrs: []const stubgen.Attribute = &.{},
+    stub_types: []const stubgen.Class = &.{},
+    stub_exceptions: []const stubgen.ExceptionInfo = &.{},
 
     /// Create a module definition with name and docstring.
     pub fn init(comptime name: []const u8, comptime doc: []const u8) Module {
@@ -137,30 +143,39 @@ pub const Module = struct {
     /// Build and attach methods from a struct literal.
     pub fn with(self: Module, comptime methods: anytype) Module {
         const defs = comptime moduleMethodDefs(methods);
-        return self.withMethods(&defs);
+        const stub_methods = comptime stubgen.buildMethods(methods);
+        var next = self.withMethods(&defs);
+        next.stub_methods = stub_methods;
+        return next;
     }
 
     /// Attach module-level attributes to be registered when the module is created.
     pub fn withAttrs(self: Module, comptime attrs: anytype) Module {
         const defs = comptime buildAttributeDefs(attrs);
+        const stub_attrs = comptime stubgen.buildAttrs(attrs);
         var next: Module = self;
         next.attrs = &defs;
+        next.stub_attrs = stub_attrs;
         return next;
     }
 
     /// Attach classes to be registered when the module is created.
     pub fn withTypes(comptime self: Module, comptime types: anytype) Module {
         const defs = comptime buildClassDefs(self.name, types);
+        const stub_types = comptime buildClassStubs(types);
         var next = self;
         next.types = &defs;
+        next.stub_types = &stub_types;
         return next;
     }
 
     /// Attach custom exceptions to be registered when the module is created.
     pub fn withExceptions(comptime self: Module, comptime exceptions: anytype) Module {
         const defs = comptime buildExceptionDefs(exceptions);
+        const stub_exceptions = comptime stubgen.buildExceptions(exceptions);
         var next = self;
         next.exceptions = &defs;
+        next.stub_exceptions = stub_exceptions;
         return next;
     }
 
@@ -170,6 +185,23 @@ pub const Module = struct {
         var next = self;
         next.submodules = &defs;
         return next;
+    }
+
+    /// Render a Python type stub (`.pyi`) for this module.
+    ///
+    /// The caller owns the returned buffer. Build helpers use this from a
+    /// host-side artifact so stub generation never loads the extension.
+    pub fn stub(
+        self: *const Module,
+        allocator: mem.Allocator,
+    ) mem.Allocator.Error![]u8 {
+        return stubgen.render(.{
+            .doc = self.doc,
+            .methods = self.stub_methods,
+            .attrs = self.stub_attrs,
+            .classes = self.stub_types,
+            .exceptions = self.stub_exceptions,
+        }, allocator);
     }
 
     /// Create the Python module object.
@@ -625,6 +657,8 @@ fn ClassImpl(
         var type_ref: ?*c.PyTypeObject = null;
 
         pub const class: PyClass = finalizeClass(Payload, base, methods, &type_ref);
+        /// Comptime metadata used to render this class in Python stubs.
+        pub const stub_class: stubgen.Class = stubgen.buildClass(base.attr_name, base.doc, methods);
 
         /// Typed instance wrapper for this class.
         pub const Ref = struct {
@@ -2330,6 +2364,34 @@ fn resolveClass(comptime value: anytype) PyClass {
         if (@TypeOf(class_def) == PyClass) return class_def;
     }
     @compileError("withTypes expects class definitions from py.Class/py.BaseClass");
+}
+
+fn buildClassStubs(comptime types: anytype) [classCount(types)]stubgen.Class {
+    const info = @typeInfo(@TypeOf(types));
+    if (info != .@"struct") {
+        @compileError("types must be a struct literal");
+    }
+    const field_names = info.@"struct".field_names;
+    var defs: [field_names.len]stubgen.Class = undefined;
+    inline for (field_names, 0..) |field_name, i| {
+        const value = @field(types, field_name);
+        const class_def = resolveClass(value);
+        defs[i] = resolveClassStub(value, class_def);
+    }
+    return defs;
+}
+
+fn resolveClassStub(comptime value: anytype, comptime class_def: PyClass) stubgen.Class {
+    const ValueType = @TypeOf(value);
+    if (ValueType == type and @hasDecl(value, "stub_class")) {
+        const meta = value.stub_class;
+        if (@TypeOf(meta) == stubgen.Class) return meta;
+    }
+    return .{
+        .name = class_def.attr_name[0..class_def.attr_name.len],
+        .doc = if (class_def.doc) |doc| doc[0..doc.len] else "",
+        .members = &.{},
+    };
 }
 
 fn classCount(comptime types: anytype) usize {

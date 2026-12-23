@@ -148,7 +148,97 @@ pub const LibraryOptions = struct {
     name: []const u8,
     root_module: *std.Build.Module,
     python: ?Options = null,
+    /// Generate a `.pyi` type stub and install it next to the library.
+    stub: bool = true,
 };
+
+const stub_loader_script =
+    \\import ctypes, sys
+    \\lib = ctypes.CDLL(sys.argv[1])
+    \\lib.allocondaGenerateStub.argtypes = [ctypes.POINTER(ctypes.c_size_t)]
+    \\lib.allocondaGenerateStub.restype = ctypes.c_void_p
+    \\lib.allocondaFreeStub.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    \\length = ctypes.c_size_t(0)
+    \\pointer = lib.allocondaGenerateStub(ctypes.byref(length))
+    \\if not pointer:
+    \\    raise SystemExit("alloconda: failed to generate stub")
+    \\data = ctypes.string_at(pointer, length.value)
+    \\lib.allocondaFreeStub(pointer, length.value)
+    \\with open(sys.argv[2], "wb") as output:
+    \\    output.write(data)
+;
+
+/// Clone a module graph for host-side stub generation using an unoptimized,
+/// unstripped build. Reusing the user's optimized/stripped modules in a mixed
+/// debug compilation can crash the Zig 0.17 compiler.
+fn cloneModuleForHostDebug(
+    b: *std.Build,
+    source: *std.Build.Module,
+    memo: *std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module),
+) *std.Build.Module {
+    if (memo.get(source)) |existing| return existing;
+    const clone = b.createModule(.{
+        .root_source_file = source.root_source_file,
+        .target = b.graph.host,
+        .optimize = .debug,
+        .strip = false,
+        .link_libc = true,
+    });
+    memo.put(b.allocator, source, clone) catch @panic("OOM");
+    for (source.include_dirs.items) |dir| {
+        switch (dir) {
+            .path => |lp| clone.addIncludePath(lp),
+            .path_system => |lp| clone.addSystemIncludePath(lp),
+            else => {},
+        }
+    }
+    for (source.import_table.keys(), source.import_table.values()) |name, dep| {
+        clone.addImport(name, cloneModuleForHostDebug(b, dep, memo));
+    }
+    return clone;
+}
+
+/// Build a host helper library that renders `user.MODULE.stub()` and load it
+/// from Python to write `<name>.pyi` next to the library artifact.
+///
+/// The helper is a shared library because it contains the user module's C
+/// wrapper code, which has the same Python C API imports as the extension. A
+/// regular executable would fail to link those imports; loading the library
+/// from Python resolves them lazily against the host interpreter.
+fn addStubArtifact(
+    b: *std.Build,
+    name: []const u8,
+    user_module: *std.Build.Module,
+) void {
+    const stub_source = @embedFile("src/stubgen_entry.zig");
+    const files = b.addWriteFiles();
+    const entry_path = files.add("alloconda_stubgen.zig", stub_source);
+    const stub_module = b.createModule(.{
+        .root_source_file = entry_path,
+        .target = b.graph.host,
+        .optimize = .debug,
+        .strip = false,
+        .link_libc = true,
+    });
+    var memo: std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module) = .empty;
+    defer memo.deinit(b.allocator);
+    stub_module.addImport("user", cloneModuleForHostDebug(b, user_module, &memo));
+
+    const stub_lib = b.addLibrary(.{
+        .name = "alloconda-stubgen",
+        .linkage = .dynamic,
+        .root_module = stub_module,
+    });
+    stub_lib.linker_allow_shlib_undefined = true;
+
+    const python_exe = b.graph.environ_map.get("PYTHON") orelse "python3";
+    const run = b.addSystemCommand(&.{ python_exe, "-c", stub_loader_script });
+    run.addFileArg(stub_lib.getEmittedBin());
+    const stub_name = b.fmt("{s}.pyi", .{name});
+    const stub_file = run.addOutputFileArg(stub_name);
+    const install = b.addInstallFileWithDir(stub_file, .lib, stub_name);
+    b.getInstallStep().dependOn(&install.step);
+}
 
 pub fn addPythonLibrary(b: *std.Build, options: LibraryOptions) *std.Build.Step.Compile {
     const python = options.python orelse pythonOptions(b, .{});
@@ -162,6 +252,9 @@ pub fn addPythonLibrary(b: *std.Build, options: LibraryOptions) *std.Build.Step.
         pythonModule(b, alloc_mod, python);
         const alloc_options = ensureAllocondaOptions(b, alloc_mod);
         setModuleNameOption(alloc_options, options.name);
+        if (options.stub) {
+            addStubArtifact(b, options.name, user_module);
+        }
     }
 
     const entry_source = @embedFile("build/alloconda_entry.zig");

@@ -101,3 +101,8 @@ pub fn newException(comptime kind: Exception, args: anytype) PyError!Object {
 }
 
 // TODO: BigInt/Int disabled for now; revisit once allocator boundary is explicit.
+
+test {
+    _ = @import("stubgen.zig");
+    _ = @import("stub_types.zig");
+}

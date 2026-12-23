@@ -21,6 +21,7 @@ const pyNotImplementedOwned = ffi.pyNotImplementedOwned;
 const PyObject = ffi.PyObject;
 const PyTuple = ffi.PyTuple;
 const PyUnicode = ffi.PyUnicode;
+const stub_types = @import("stub_types.zig");
 const types = @import("types.zig");
 const fromPy = types.fromPy;
 const isOptionalType = types.isOptionalType;
@@ -240,6 +241,10 @@ pub const PropertySpec = struct {
     // inline payload offset differs from dict-enabled classes.
     get_no_dict: c.getter = null,
     set_no_dict: c.setter = null,
+    /// Python return annotation for stub generation, derived from the getter.
+    get_annotation: ?[]const u8 = null,
+    /// Python value annotation for stub generation, derived from the setter.
+    set_annotation: ?[]const u8 = null,
 
     /// Select the getter for a class layout.
     pub fn getFor(self: PropertySpec, has_dict: bool) c.getter {
@@ -298,12 +303,37 @@ pub fn property(comptime options: anytype) PropertySpec {
     if (has_get) {
         spec.get = propertyGetterFromSpec(OptionsSpecs.get, "<property get>", ffi.classLayout(true));
         spec.get_no_dict = propertyGetterFromSpec(OptionsSpecs.get, "<property get>", ffi.classLayout(false));
+        spec.get_annotation = propertyGetterAnnotation(OptionsSpecs.get);
     }
     if (has_set or has_del) {
         spec.set = propertySetterFromSpecs(OptionsSpecs, ffi.classLayout(true));
         spec.set_no_dict = propertySetterFromSpecs(OptionsSpecs, ffi.classLayout(false));
+        if (has_set) {
+            spec.set_annotation = propertySetterAnnotation(OptionsSpecs.set);
+        }
     }
     return spec;
+}
+
+fn propertyGetterAnnotation(comptime spec: anytype) []const u8 {
+    const Func = @TypeOf(spec.func);
+    const fn_info = @typeInfo(Func).@"fn";
+    const ret_type = fn_info.return_type orelse
+        @compileError("property getter must return a value");
+    return stub_types.annotation(ret_type);
+}
+
+fn propertySetterAnnotation(comptime spec: anytype) []const u8 {
+    const Func = @TypeOf(spec.func);
+    const fn_info = @typeInfo(Func).@"fn";
+    const kind = @TypeOf(spec).kind;
+    const info = comptime receiverInfo(spec.func, kind, false);
+    const all_types = comptime paramTypes(fn_info.param_types);
+    const visible_types = comptime argTypes(all_types, info.hidden);
+    if (visible_types.len == 0) {
+        @compileError("property setter requires a value parameter");
+    }
+    return stub_types.annotation(visible_types[0]);
 }
 
 fn isNullOption(comptime value: anytype) bool {
@@ -2307,7 +2337,7 @@ fn rejectUnexpectedKwargs(kwargs: ?*c.PyObject) PyError!void {
 }
 
 /// Kinds of Python-visible parameters described by `.args`.
-const ParamKind = enum {
+pub const ParamKind = enum {
     positional_only,
     positional_or_keyword,
     keyword_only,
@@ -2326,9 +2356,9 @@ fn isKeywordMatchableKind(comptime kind: ParamKind) bool {
     return kind == .positional_or_keyword or kind == .keyword_only;
 }
 
-const SignatureMarker = enum { none, positional_only, keyword_only };
+pub const SignatureMarker = enum { none, positional_only, keyword_only };
 
-const SignatureEntry = struct {
+pub const SignatureEntry = struct {
     /// Underlying name without leading `*`/`**`; empty for separator markers.
     name: []const u8 = "",
     kind: ParamKind = .positional_or_keyword,
@@ -2340,7 +2370,7 @@ const SignatureEntry = struct {
     is_param: bool = true,
 };
 
-fn Signature(comptime count: usize) type {
+pub fn Signature(comptime count: usize) type {
     return struct {
         entries: [count]SignatureEntry,
         param_count: usize,
@@ -2353,7 +2383,7 @@ fn Signature(comptime count: usize) type {
     };
 }
 
-fn parseSignature(comptime args: []const [:0]const u8) Signature(args.len) {
+pub fn parseSignature(comptime args: []const [:0]const u8) Signature(args.len) {
     var posonly_marker_index: ?usize = null;
     inline for (args, 0..) |raw, i| {
         if (mem.eql(u8, raw, "/")) {
@@ -2982,7 +3012,7 @@ fn validateNumberSpecs(comptime Specs: type) void {
     }
 }
 
-fn paramTypes(comptime params: []const ?type) []const type {
+pub fn paramTypes(comptime params: []const ?type) []const type {
     var result: [params.len]type = undefined;
     inline for (params, 0..) |param, i| {
         result[i] = param orelse @compileError("method parameters must have a type");
@@ -2990,7 +3020,7 @@ fn paramTypes(comptime params: []const ?type) []const type {
     return result[0..];
 }
 
-fn argTypes(comptime all_types: []const type, comptime offset: usize) []const type {
+pub fn argTypes(comptime all_types: []const type, comptime offset: usize) []const type {
     if (offset > all_types.len) {
         @compileError("argument offset out of range");
     }
@@ -3010,12 +3040,12 @@ fn isPayloadSelfParam(comptime T: type) bool {
     return info.pointer.child != Object;
 }
 
-const ReceiverInfo = struct {
+pub const ReceiverInfo = struct {
     kind: enum { none, object, payload } = .none,
     hidden: usize = 0,
 };
 
-fn receiverInfo(
+pub fn receiverInfo(
     comptime func: anytype,
     comptime kind: MethodKind,
     comptime py_self: bool,
@@ -3111,7 +3141,7 @@ fn assignReceiver(
     }
 }
 
-fn validateArgNames(
+pub fn validateArgNames(
     comptime func: anytype,
     comptime arg_names: ?[]const [:0]const u8,
     comptime kind: MethodKind,
@@ -3236,7 +3266,7 @@ fn rejectDefaults(comptime defaults: ?[]const DefaultValue, comptime name: []con
     }
 }
 
-fn validateDefaultsFor(
+pub fn validateDefaultsFor(
     comptime func: anytype,
     comptime arg_names: ?[]const [:0]const u8,
     comptime defaults: ?[]const DefaultValue,

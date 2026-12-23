@@ -134,6 +134,62 @@ Child modules are created eagerly while the parent module is created:
 - Submodules use the same single-phase module model as flat modules, so
   existing restrictions on module state and subinterpreters apply.
 
+## Type stubs (`.pyi`)
+
+`addPythonLibrary` generates a type stub for `MODULE` during `zig build` and
+installs it as `zig-out/lib/<module>.pyi`. The stub is built from the same
+comptime method, class, property, attribute, and exception metadata that drives
+module registration. `alloconda build`, `develop`, and `wheel` copy the
+generated stub into the package or wheel and add an empty `py.typed` marker
+when installing a generated stub; existing hand-written stubs are preserved. See
+[the build guide](build-backend.md) for packaging details.
+
+You can also render the stub directly with `MODULE.stub(allocator)`:
+
+```zig
+const stub = try MODULE.stub(py.allocator);
+defer py.allocator.free(stub);
+```
+
+Stub generation covers:
+
+- module docstrings and attributes (`withAttrs`)
+- functions and methods with docstrings, `.args` parameter names, `/` and `*`
+  markers, `*args`/`**kwargs` captures, and `.defaults` values (optional Zig
+  parameters without an explicit default render as `= None`)
+- `@classmethod`, `@staticmethod`, `__new__` (rendered as `cls` returning
+  `Self`), and common dunder slots
+- `py.Class`/`py.BaseClass` docstrings, methods, and properties (`@property`
+  plus a setter when a getter exists)
+- custom exceptions (`py.exception`/`withExceptions`) with their built-in base
+  class
+- a sorted `__all__` list
+
+Zig types map to built-in Python annotations where possible (`int`, `float`,
+`bool`, `str`, `bytes`, `bytearray`, `bytes | bytearray | memoryview`,
+`str | bytes | bytearray | memoryview`, `list[T]`, `dict[K, V]`,
+`tuple[...]`, `set[...]`, `frozenset[...]`, named structs to `dict[str, Any]`,
+tuple structs to `tuple[...]`, `?T` to `T | None`, and `py.Object` to `Any`).
+
+Limitations:
+
+- `py.function`/`py.method` without `.args` cannot recover Zig parameter names;
+  the stub uses `arg0`, `arg1`, ... and marks them positional-only. Provide
+  `.args` for meaningful names.
+- `py.Object` maps to `Any`; methods returning `self` or custom class instances
+  typed as `py.Object` are not inferred as the class type, except `__new__`
+  which returns `Self`.
+- `py.buffer` specs are skipped, and raw `.withMethods([*c]const PyMethodDef)`
+  tables cannot be described.
+- Properties with only a setter or deleter render as attribute or `Any`
+  entries.
+- A separate `__init__.pyi` is not generated. Hand-written `__init__.pyi` files
+  and hand-written `<module>.pyi` stubs are preserved.
+- The build helper loads a host-target helper library into `python3` (or
+  `$PYTHON`) to write the stub; stub generation runs on the build host.
+- Pass `.stub = false` to `addPythonLibrary` to skip stub generation for a
+  custom workflow.
+
 ## Method options
 
 `py.function`/`py.method`/`py.classmethod`/`py.staticmethod` always take an

@@ -12,7 +12,9 @@ import click
 from .cli_helpers import (
     DEFAULT_ABI3_MIN_VERSION,
     ProjectMetadata,
+    copy_generated_stub,
     detect_module_name,
+    find_generated_stub,
     find_project_dir,
     format_contact_address,
     lib_suffix_for_target,
@@ -52,6 +54,7 @@ class WheelOptions:
     force_init: bool
     include: list[str] | None
     exclude: list[str] | None
+    stub_source: Path | None = None
 
 
 def build_wheel(
@@ -180,6 +183,7 @@ def build_wheel(
         force_init=force_init,
         include=include,
         exclude=exclude,
+        stub_source=find_generated_stub(lib_path, module_name),
     )
     wheel_opts.out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -256,6 +260,8 @@ def assemble_wheel(
 
         if not opts.no_init:
             write_init_py(staged_pkg, module_name, opts.force_init)
+        if opts.stub_source is not None:
+            copy_generated_stub(opts.stub_source, staged_pkg, module_name)
 
         dist_info = staging / f"{dist_name}-{metadata.version}.dist-info"
         dist_info.mkdir()
