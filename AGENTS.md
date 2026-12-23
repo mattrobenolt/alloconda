@@ -27,6 +27,7 @@ Import order: `ffi` ← `errors` ← `types` ← `method` ← `module` (no circu
 
 ## Workflow basics
 
+- **New-user experience (NUX):** For structured onboarding/docs walkthroughs, follow `.pi/skills/new-user-experience/SKILL.md` (fresh-user handoff, phases, report, triage).
 - This repo is a uv workspace. Use `uv add ...` for Python deps.
 - **Pre-commit:** Always run `just ci` before committing. This runs clean, sync, lint (all), tests, and examples.
 - **Linting:** `just lint` (Zig only) or `just lint-all` (Zig + Python).
