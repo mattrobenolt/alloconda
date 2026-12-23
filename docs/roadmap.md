@@ -84,7 +84,7 @@ parity`, `0.3: Async and interop`, and `0.4: Toolkit and distribution`
 milestones are complete and closed; their landed work is summarized above,
 and remaining work is consolidated under `0.1.0`.
 
-### Remaining blockers
+### Release blockers
 
 - [#55 Split owned and borrowed object types](https://github.com/mattrobenolt/alloconda/issues/55):
   `py.Object` and container wrappers still mix borrowed and owned references in
@@ -101,14 +101,47 @@ and remaining work is consolidated under `0.1.0`.
   the current `str` default) and recursive allocation for nested slices inside
   arrays, tuples, and structs (currently converted field by field with
   `py.fromPyAlloc`).
+- [#59 Improve generated stub precision for `py.Object` returns and built-in dunders](https://github.com/mattrobenolt/alloconda/issues/59):
+  generated stubs currently emit `Any` for `py.Object` returns and properties,
+  which makes them mostly unusable for typed public APIs. Built-in `__repr__`
+  and `__str__` should render `str`, and `__eq__` and `__ne__` should render
+  `bool`. Add an explicit annotation mechanism for `py.Object` returns and
+  properties while preserving hand-written `.pyi` stubs as the escape hatch for
+  precise object graphs.
+
+### Stabilization and documentation tasks
+
+- [#60 Document supported `MethodOptions` binding forms and `py_self` restrictions](https://github.com/mattrobenolt/alloconda/issues/60):
+  document a supported-binding-forms table covering functions, methods, class
+  methods, static methods, `__init__`, `__new__`, `__call__`, properties,
+  fixed-arity dunders, and options parameters, and explicitly call out
+  restrictions such as `.py_self` not being available on properties or
+  fixed-arity dunders.
+- [#61 Document `withNoDict` instance-size and `__basicsize__` expectations](https://github.com/mattrobenolt/alloconda/issues/61):
+  document the memory-layout win for high-volume wrapper classes, including
+  how the no-dict layout interacts with GC tracking and inline payloads, and
+  describe `__basicsize__` expectations and supported Python behavior.
+- [#62 Document release pinning and `generate-ci` matrix customization](https://github.com/mattrobenolt/alloconda/issues/62):
+  document when and how to pin the `alloconda` CLI and build backend (for
+  example `uvx alloconda==0.0.1a9`) for reproducible CI builds, and document
+  how projects customize the generated GitHub Actions workflow's Python and
+  target matrix, including ABI3 and cross targets.
 
 ### Exit criteria
 
 `0.1.0` ships when:
 
-- All three blockers ([#55](https://github.com/mattrobenolt/alloconda/issues/55),
+- All issues assigned to the
+  [`0.1.0` milestone](https://github.com/mattrobenolt/alloconda/milestone/4)
+  are closed, including the release blockers
+  ([#55](https://github.com/mattrobenolt/alloconda/issues/55),
   [#12](https://github.com/mattrobenolt/alloconda/issues/12),
-  [#7](https://github.com/mattrobenolt/alloconda/issues/7)) are closed.
+  [#7](https://github.com/mattrobenolt/alloconda/issues/7),
+  [#59](https://github.com/mattrobenolt/alloconda/issues/59)) and the
+  stabilization and documentation tasks
+  ([#60](https://github.com/mattrobenolt/alloconda/issues/60),
+  [#61](https://github.com/mattrobenolt/alloconda/issues/61),
+  [#62](https://github.com/mattrobenolt/alloconda/issues/62)).
 - An API stability and deprecation policy is documented, and the `alloconda`
   package classifier is moved off `Development Status :: 3 - Alpha`.
 - The full Python 3.11–3.15 CI matrix is green.
@@ -130,6 +163,10 @@ scheduled after it ships, with priority guided by adoption and feedback:
   use, `__del__` finalization, and pickling classes with `__del__` or inline
   payloads. See
   [Packaging](build-backend.md#stable-abi-abi3-wheels).
+- Default-value literals: `py.default` covers `None` (`null`), boolean,
+  integer, float, and string literals; bytes, enum, and tuple literal defaults
+  ([#63](https://github.com/mattrobenolt/alloconda/issues/63)) are post-0.1.0
+  enhancements.
 - Adoption and feedback: adoption is early compared with PyO3 and maturin, and
   post-0.1.0 priorities will follow consumer feedback and issues.
 

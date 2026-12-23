@@ -162,6 +162,9 @@ The toolchain covers the full local build, distribution, and release path:
 - Automatic type stub generation from module metadata during `zig build`,
   installed by `build`, `develop`, `wheel`, and `wheel-all` with a `py.typed`
   marker. Nested submodules are rendered in the same `<module>.pyi`.
+  `py.Object` returns and properties currently render as `Any`; generated-stub
+  precision is tracked in
+  [#59](https://github.com/mattrobenolt/alloconda/issues/59).
 - Opt-in ABI3 stable-ABI wheels (`--abi3` / `abi3 = true`, Python 3.11 minimum)
   with documented limited-API limitations.
 - `alloconda publish` building wheels and an sdist, verifying with `twine check
@@ -213,6 +216,26 @@ than tracked as an undifferentiated backlog.
   subinterpreter support are not implemented. Nested submodules are plain module
   objects created eagerly during the parent's single-phase initialization, with
   no `__path__`, import specs, or lazy loading.
+- Generated stub precision ([#59](https://github.com/mattrobenolt/alloconda/issues/59)):
+  `py.Object` returns and properties render as `Any`, including built-in
+  `__repr__`/`__str__` and `__eq__`/`__ne__` dunders that should render `str`
+  and `bool`. Add an explicit annotation mechanism for `py.Object` returns and
+  properties while keeping hand-written `.pyi` stubs as the escape hatch for
+  precise object graphs.
+
+### 0.1.0 stabilization and documentation tasks
+
+- Supported binding forms ([#60](https://github.com/mattrobenolt/alloconda/issues/60)):
+  document the `MethodOptions` table for functions, methods, class methods,
+  static methods, `__init__`, `__new__`, `__call__`, properties, fixed-arity
+  dunders, and options parameters, including `.py_self` restrictions.
+- No-dict layout documentation ([#61](https://github.com/mattrobenolt/alloconda/issues/61)):
+  document the instance-size and `__basicsize__` expectations of
+  `.withNoDict()`/`.withSlots()` for high-volume wrapper classes, including GC
+  tracking and inline payload interactions.
+- Pinning and CI customization documentation ([#62](https://github.com/mattrobenolt/alloconda/issues/62)):
+  document pinning the CLI/backend for reproducible builds and customizing the
+  `alloconda generate-ci` Python, target, and ABI3 matrix.
 
 ### Documented gaps after 0.1.0
 
@@ -229,6 +252,10 @@ scheduled after it ships, prioritized by adoption and feedback:
   documented limited-API limitations apply to direct `py.c`/`py.ffi.c` use,
   `__del__` finalization, and pickling classes with `__del__` or inline
   payloads. See [Packaging](build-backend.md#stable-abi-abi3-wheels).
+- Default-value literals: `py.default` covers `None`, boolean, integer, float,
+  and string literals; bytes, enum, and tuple literal defaults
+  ([#63](https://github.com/mattrobenolt/alloconda/issues/63)) are post-0.1.0
+  enhancements.
 - Adoption and maturity: adoption is early compared with PyO3 and maturin, and
   post-0.1.0 priorities will be guided by feedback from users and downstream
   projects.
@@ -253,7 +280,7 @@ the latest PyO3 or maturin releases.
 | Submodules | Supported through PyO3 module APIs | `py.submodule`/`.withSubmodules` with eager single-phase module objects; no lazy loading or `__path__` |
 | Async/await | Available through PyO3 async integrations | Protocol slots only; no async runtime, `am_send`, or async generators |
 | Stable ABI (`abi3`) | Supported via PyO3's `abi3` feature | Opt-in ABI3 wheels (`--abi3`/`abi3 = true`) with a Python 3.11 minimum and documented limited-API caveats |
-| Stub generation | Available through ecosystem tooling | Generated `.pyi` from module/class metadata, including nested submodules, installed with `py.typed` |
+| Stub generation | Available through ecosystem tooling | Generated `.pyi` from module/class metadata, including nested submodules, installed with `py.typed`; hand-written stubs preserved; `py.Object` return/property precision tracked in [#59](https://github.com/mattrobenolt/alloconda/issues/59) |
 | Windows | Supported | Not supported |
 | Maturity | Established, widely used | Alpha; API may change |
 
@@ -268,15 +295,21 @@ and Linux.
 It is not yet a drop-in replacement for a mature PyO3/maturin project that
 needs Windows wheels, an async runtime integration (`am_send`, async
 generators), multi-phase initialization or subinterpreter support, or a broad
-library of automatic conversions. The three remaining
+library of automatic conversions. The
 [0.1.0 milestone](https://github.com/mattrobenolt/alloconda/milestone/4)
-blockers are the owned/borrowed reference split
+release blockers are the owned/borrowed reference split
 ([#55](https://github.com/mattrobenolt/alloconda/issues/55)), multi-phase
-initialization ([#12](https://github.com/mattrobenolt/alloconda/issues/12)), and
-the remaining conversions ([#7](https://github.com/mattrobenolt/alloconda/issues/7));
-the API remains alpha until `0.1.0` ships. ABI3 and stub generation have
-documented limitations, and [Roadmap](roadmap.md) covers the path to `0.1.0`
-and post-0.1.0 work; the issue tracker is where the details live.
+initialization ([#12](https://github.com/mattrobenolt/alloconda/issues/12)),
+the remaining conversions ([#7](https://github.com/mattrobenolt/alloconda/issues/7)),
+and generated stub precision
+([#59](https://github.com/mattrobenolt/alloconda/issues/59)), alongside
+stabilization and documentation tasks
+([#60](https://github.com/mattrobenolt/alloconda/issues/60),
+[#61](https://github.com/mattrobenolt/alloconda/issues/61),
+[#62](https://github.com/mattrobenolt/alloconda/issues/62)). The API remains
+alpha until `0.1.0` ships. ABI3 and stub generation have documented
+limitations, and [Roadmap](roadmap.md) covers the path to `0.1.0` and
+post-0.1.0 work; the issue tracker is where the details live.
 
 ## Where to go next
 
