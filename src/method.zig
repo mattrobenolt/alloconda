@@ -1997,6 +1997,117 @@ fn methodFlags(
     return flags;
 }
 
+/// Return true for the alloconda typed IO adapter parameter types, including
+/// optional parameters of those types. Auto-cleanup is intentionally limited
+/// to these types and never inspects arbitrary user structs for `deinit`.
+fn isIoAdapterType(comptime T: type) bool {
+    if (comptime isOptionalType(T)) {
+        return isIoAdapterType(@typeInfo(T).optional.child);
+    }
+    return T == types.IoBufferedReader or
+        T == types.IoUnbufferedReader or
+        T == types.IoBufferedWriter or
+        T == types.IoUnbufferedWriter;
+}
+
+fn isBufferedWriterType(comptime T: type) bool {
+    if (comptime isOptionalType(T)) {
+        return isBufferedWriterType(@typeInfo(T).optional.child);
+    }
+    return T == types.IoBufferedWriter;
+}
+
+/// Mark a converted adapter as owned by the binding call. Returns true when
+/// the parameter is one of the managed adapter types.
+fn markAutoAdapter(comptime T: type, value: *T) bool {
+    if (comptime !isIoAdapterType(T)) return false;
+    if (comptime isOptionalType(T)) {
+        if (value.*) |*inner| {
+            _ = markAutoAdapter(@typeInfo(T).optional.child, inner);
+        }
+        return true;
+    }
+    switch (T) {
+        types.IoBufferedReader => value.markManaged(),
+        types.IoUnbufferedReader => value.markManaged(),
+        types.IoBufferedWriter => value.markManaged(),
+        types.IoUnbufferedWriter => value.markManaged(),
+        else => unreachable,
+    }
+    return true;
+}
+
+fn deinitAutoAdapter(comptime T: type, value: *T) void {
+    if (comptime isOptionalType(T)) {
+        if (value.*) |*inner| {
+            deinitAutoAdapter(@typeInfo(T).optional.child, inner);
+        }
+        return;
+    }
+    switch (T) {
+        types.IoBufferedReader, types.IoUnbufferedReader => value.deinitManaged(),
+        types.IoBufferedWriter, types.IoUnbufferedWriter => value.deinitManaged(),
+        else => {},
+    }
+}
+
+fn finishAutoAdapter(comptime T: type, value: *T) PyError!void {
+    if (comptime isOptionalType(T)) {
+        if (value.*) |*inner| {
+            return finishAutoAdapter(@typeInfo(T).optional.child, inner);
+        }
+        return;
+    }
+    if (comptime T == types.IoBufferedWriter) {
+        try value.flushForFinish();
+    }
+}
+
+fn cleanupAutoAdapters(
+    comptime func: anytype,
+    tuple: *meta.ArgsTuple(@TypeOf(func)),
+    done: []const bool,
+) void {
+    const fn_info = @typeInfo(@TypeOf(func)).@"fn";
+    const params = comptime paramTypes(fn_info.param_types);
+    inline for (params, 0..) |T, i| {
+        if (comptime isIoAdapterType(T)) {
+            if (done[i]) deinitAutoAdapter(T, &tuple[i]);
+        }
+    }
+}
+
+fn finishAutoAdapters(
+    comptime func: anytype,
+    tuple: *meta.ArgsTuple(@TypeOf(func)),
+    done: []const bool,
+) PyError!void {
+    const fn_info = @typeInfo(@TypeOf(func)).@"fn";
+    const params = comptime paramTypes(fn_info.param_types);
+    inline for (params, 0..) |T, i| {
+        if (comptime isBufferedWriterType(T)) {
+            if (done[i]) try finishAutoAdapter(T, &tuple[i]);
+        }
+    }
+}
+
+/// Flush buffered writers on a successful handler return, then release the
+/// result when finalization fails so the Python exception can win.
+fn finishAutoResult(
+    comptime func: anytype,
+    tuple: *meta.ArgsTuple(@TypeOf(func)),
+    done: []const bool,
+    result: ?*c.PyObject,
+) ?*c.PyObject {
+    if (result == null) return null;
+    finishAutoAdapters(func, tuple, done) catch |err| {
+        PyObject.decRef(result.?);
+        errors.setPythonError(err);
+        return null;
+    };
+    return result;
+}
+
 fn callImpl(
     comptime func: anytype,
     self_obj: ?*c.PyObject,
@@ -2042,6 +2153,8 @@ fn callImpl(
     }
 
     var tuple: meta.ArgsTuple(@TypeOf(func)) = undefined;
+    var auto_done: [params.len]bool = @splat(false);
+    defer cleanupAutoAdapters(func, &tuple, auto_done[0..]);
     try assignReceiver(func, include_self, py_self, self_obj, &tuple, layout);
 
     inline for (arg_type_list, 0..) |T, i| {
@@ -2050,11 +2163,13 @@ fn callImpl(
             const item = try PyTuple.getItem(args_obj.?, i);
             const value = try fromPy(T, item);
             tuple[param_index] = value;
+            if (markAutoAdapter(T, &tuple[param_index])) auto_done[param_index] = true;
         } else if (comptime hasDefault(defaults, arg_count, i)) {
             const default_value = comptime defaultForParam(defaults, arg_count, i).?;
             const default_obj = try default_value.toPyObject();
             default_objs[i - first_default] = default_obj;
             tuple[param_index] = try fromPy(T, default_obj);
+            if (markAutoAdapter(T, &tuple[param_index])) auto_done[param_index] = true;
         } else if (comptime isOptionalType(T)) {
             tuple[param_index] = null;
         } else {
@@ -2062,7 +2177,8 @@ fn callImpl(
         }
     }
 
-    return callAndConvert(func, tuple, mode);
+    const result = callAndConvert(func, tuple, mode);
+    return finishAutoResult(func, &tuple, auto_done[0..], result);
 }
 
 fn callImplKw(
@@ -2102,6 +2218,8 @@ fn callImplKw(
     }
 
     var tuple: meta.ArgsTuple(@TypeOf(func)) = undefined;
+    var auto_done: [params.len]bool = @splat(false);
+    defer cleanupAutoAdapters(func, &tuple, auto_done[0..]);
     try assignReceiver(func, include_self, py_self, self_obj, &tuple, layout);
 
     var values: [sig.param_count]?*c.PyObject = @splat(null);
@@ -2184,12 +2302,18 @@ fn callImplKw(
             .positional_only, .positional_or_keyword, .keyword_only => {
                 if (filled[param.param_index]) {
                     tuple[tuple_index] = try fromPy(param_type, values[param.param_index].?);
+                    if (markAutoAdapter(param_type, &tuple[tuple_index])) {
+                        auto_done[tuple_index] = true;
+                    }
                 } else if (comptime param.named_index >= first_default) {
                     const default_index = comptime param.named_index - first_default;
                     const default_value = comptime defaults.?[default_index];
                     const default_obj = try default_value.toPyObject();
                     default_objs[default_index] = default_obj;
                     tuple[tuple_index] = try fromPy(param_type, default_obj);
+                    if (markAutoAdapter(param_type, &tuple[tuple_index])) {
+                        auto_done[tuple_index] = true;
+                    }
                 } else if (comptime isOptionalType(param_type)) {
                     tuple[tuple_index] = null;
                 } else if (comptime param.kind == .keyword_only) {
@@ -2225,7 +2349,8 @@ fn callImplKw(
         }
     }
 
-    return callAndConvert(func, tuple, mode);
+    const result = callAndConvert(func, tuple, mode);
+    return finishAutoResult(func, &tuple, auto_done[0..], result);
 }
 
 fn callAndConvert(comptime func: anytype, args_tuple: anytype, comptime mode: CallMode) ?*c.PyObject {

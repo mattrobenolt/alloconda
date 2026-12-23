@@ -590,6 +590,7 @@ pub const IoReader = struct {
         if (dest.len == 0) return 0;
 
         const memview = PyMemoryView.fromMemory(dest.ptr, dest.len, c.PyBUF_WRITE) catch return error.ReadFailed;
+        defer PyObject.decRef(memview);
 
         const result = self.obj.callMethod("readinto", .{memview}) catch return error.ReadFailed;
         defer result.deinit();
@@ -691,6 +692,7 @@ pub const IoWriter = struct {
         if (bytes.len == 0) return 0;
         const ptr: [*]u8 = @ptrCast(@constCast(bytes.ptr));
         const memview = PyMemoryView.fromMemory(ptr, bytes.len, c.PyBUF_READ) catch return error.WriteFailed;
+        defer PyObject.decRef(memview);
 
         const result = self.obj.callMethod("write", .{memview}) catch return error.WriteFailed;
         defer result.deinit();
@@ -699,7 +701,379 @@ pub const IoWriter = struct {
         if (n_signed < 0) return error.WriteFailed;
         const n: usize = @intCast(n_signed);
         if (n > bytes.len) return error.WriteFailed;
+        if (n == 0) return error.WriteFailed;
         return n;
+    }
+};
+
+/// Default internal buffer size for buffered IO adapters (8 KiB).
+pub const default_io_buffer_size: usize = 8 * 1024;
+
+const IoReaderState = struct {
+    inner: IoReader,
+    buffer: []u8,
+    owns_buffer: bool,
+    managed: bool = false,
+    released: bool = false,
+};
+
+const IoWriterState = struct {
+    inner: IoWriter,
+    buffer: []u8,
+    owns_buffer: bool,
+    managed: bool = false,
+    released: bool = false,
+};
+
+fn allocateIoBuffer(size: usize) PyError![]u8 {
+    if (size == 0) return &.{};
+    return ffi.allocator.alloc(u8, size) catch return raise(.MemoryError, "out of memory");
+}
+
+fn createIoReaderState(obj: Object, buffer: []u8, owns_buffer: bool) PyError!*IoReaderState {
+    const state = ffi.allocator.create(IoReaderState) catch return raise(.MemoryError, "out of memory");
+    state.* = .{
+        .inner = .{
+            .obj = obj.incref(),
+            .interface = IoReader.initInterface(buffer),
+        },
+        .buffer = buffer,
+        .owns_buffer = owns_buffer,
+    };
+    return state;
+}
+
+fn createOwnedIoReaderState(obj: Object, buffer_size: usize) PyError!*IoReaderState {
+    const buffer = try allocateIoBuffer(buffer_size);
+    errdefer if (buffer.len != 0) ffi.allocator.free(buffer);
+    return createIoReaderState(obj, buffer, buffer.len != 0);
+}
+
+fn releaseIoReaderState(state: *IoReaderState) void {
+    if (state.released) return;
+    state.released = true;
+    const obj = state.inner.obj;
+    state.inner.obj = .borrowed(ffi.pyNone());
+    state.inner.interface = Io.Reader.failing;
+    obj.deinit();
+    if (state.owns_buffer and state.buffer.len != 0) {
+        ffi.allocator.free(state.buffer);
+    }
+    state.buffer = &.{};
+    state.owns_buffer = false;
+}
+
+fn createIoWriterState(obj: Object, buffer: []u8, owns_buffer: bool) PyError!*IoWriterState {
+    const state = ffi.allocator.create(IoWriterState) catch return raise(.MemoryError, "out of memory");
+    state.* = .{
+        .inner = .{
+            .obj = obj.incref(),
+            .interface = IoWriter.initInterface(buffer),
+        },
+        .buffer = buffer,
+        .owns_buffer = owns_buffer,
+    };
+    return state;
+}
+
+fn createOwnedIoWriterState(obj: Object, buffer_size: usize) PyError!*IoWriterState {
+    const buffer = try allocateIoBuffer(buffer_size);
+    errdefer if (buffer.len != 0) ffi.allocator.free(buffer);
+    return createIoWriterState(obj, buffer, buffer.len != 0);
+}
+
+fn releaseIoWriterState(state: *IoWriterState) void {
+    if (state.released) return;
+    state.released = true;
+    const obj = state.inner.obj;
+    state.inner.obj = .borrowed(ffi.pyNone());
+    state.inner.interface = Io.Writer.failing;
+    obj.deinit();
+    if (state.owns_buffer and state.buffer.len != 0) {
+        ffi.allocator.free(state.buffer);
+    }
+    state.buffer = &.{};
+    state.owns_buffer = false;
+}
+
+/// Typed buffered reader parameter for call boundaries.
+///
+/// Wrap a Python binary-reader object (`readinto`) with an owned 8 KiB
+/// buffer. When used as a binding parameter, the dispatcher marks the adapter
+/// as managed and releases it automatically after the call, including on
+/// errors. Handlers may still call `deinit()` explicitly; the shared state
+/// makes that safe and prevents a double release.
+pub const IoBufferedReader = struct {
+    state: *IoReaderState,
+
+    /// Default buffer size allocated by `init` and binding parameter conversion.
+    pub const default_buffer_size: usize = default_io_buffer_size;
+
+    /// Wrap a Python binary reader with a default-sized internal buffer.
+    /// Takes its own reference to `obj`.
+    pub fn init(obj: Object) PyError!IoBufferedReader {
+        return .{ .state = try createOwnedIoReaderState(obj, default_buffer_size) };
+    }
+
+    /// Wrap a Python binary reader using a borrowed caller-provided buffer.
+    /// The buffer must outlive the adapter. Takes its own reference to `obj`.
+    pub fn initWithBuffer(obj: Object, buffer: []u8) PyError!IoBufferedReader {
+        return .{ .state = try createIoReaderState(obj, buffer, false) };
+    }
+
+    /// Create an owning adapter from a Python object (`py.fromPy` entry point).
+    pub fn fromObject(obj: Object) PyError!IoBufferedReader {
+        return init(obj);
+    }
+
+    /// Release the held Python reference and internal buffer. Safe when called
+    /// from a handler; managed binding parameters are finalized by dispatch.
+    pub fn deinit(self: *IoBufferedReader) void {
+        const state = self.state;
+        releaseIoReaderState(state);
+        if (!state.managed) ffi.allocator.destroy(state);
+        self.* = undefined;
+    }
+
+    /// Internal: release a managed binding parameter. Called by method dispatch.
+    pub fn deinitManaged(self: *IoBufferedReader) void {
+        const state = self.state;
+        releaseIoReaderState(state);
+        ffi.allocator.destroy(state);
+        self.* = undefined;
+    }
+
+    /// Internal: mark this adapter as owned by binding auto-cleanup.
+    pub fn markManaged(self: *IoBufferedReader) void {
+        self.state.managed = true;
+    }
+
+    /// Borrow the underlying Zig `std.Io.Reader` interface.
+    pub fn reader(self: IoBufferedReader) *Io.Reader {
+        return &self.state.inner.interface;
+    }
+
+    /// Read up to `buffer.len` bytes.
+    pub fn readAll(self: IoBufferedReader, buffer: []u8) PyError![]const u8 {
+        return self.state.inner.readAll(buffer);
+    }
+
+    /// Allocate `len` bytes and read up to `len` bytes into them.
+    pub fn readAllAlloc(
+        self: IoBufferedReader,
+        allocator: Allocator,
+        len: usize,
+    ) PyError!IoReader.Slice {
+        return self.state.inner.readAllAlloc(allocator, len);
+    }
+
+    /// Append all remaining bytes into `list` until EOF.
+    pub fn appendRemainingUnlimited(
+        self: IoBufferedReader,
+        allocator: Allocator,
+        list: *std.ArrayList(u8),
+    ) PyError!void {
+        return self.state.inner.appendRemainingUnlimited(allocator, list);
+    }
+};
+
+/// Typed unbuffered reader parameter for call boundaries.
+///
+/// Like `IoBufferedReader`, but performs `readinto` directly into the caller's
+/// destination slice without read-ahead buffering. Automatically released
+/// when used as a binding parameter.
+pub const IoUnbufferedReader = struct {
+    state: *IoReaderState,
+
+    /// Wrap a Python binary reader without an internal buffer.
+    /// Takes its own reference to `obj`.
+    pub fn init(obj: Object) PyError!IoUnbufferedReader {
+        return .{ .state = try createIoReaderState(obj, &.{}, false) };
+    }
+
+    /// Create an owning adapter from a Python object (`py.fromPy` entry point).
+    pub fn fromObject(obj: Object) PyError!IoUnbufferedReader {
+        return init(obj);
+    }
+
+    /// Release the held Python reference. Safe when called from a handler;
+    /// managed binding parameters are finalized by dispatch.
+    pub fn deinit(self: *IoUnbufferedReader) void {
+        const state = self.state;
+        releaseIoReaderState(state);
+        if (!state.managed) ffi.allocator.destroy(state);
+        self.* = undefined;
+    }
+
+    /// Internal: release a managed binding parameter. Called by method dispatch.
+    pub fn deinitManaged(self: *IoUnbufferedReader) void {
+        const state = self.state;
+        releaseIoReaderState(state);
+        ffi.allocator.destroy(state);
+        self.* = undefined;
+    }
+
+    /// Internal: mark this adapter as owned by binding auto-cleanup.
+    pub fn markManaged(self: *IoUnbufferedReader) void {
+        self.state.managed = true;
+    }
+
+    /// Borrow the underlying Zig `std.Io.Reader` interface.
+    pub fn reader(self: IoUnbufferedReader) *Io.Reader {
+        return &self.state.inner.interface;
+    }
+
+    /// Read up to `buffer.len` bytes.
+    pub fn readAll(self: IoUnbufferedReader, buffer: []u8) PyError![]const u8 {
+        return self.state.inner.readAll(buffer);
+    }
+
+    /// Allocate `len` bytes and read up to `len` bytes into them.
+    pub fn readAllAlloc(
+        self: IoUnbufferedReader,
+        allocator: Allocator,
+        len: usize,
+    ) PyError!IoReader.Slice {
+        return self.state.inner.readAllAlloc(allocator, len);
+    }
+
+    /// Append all remaining bytes into `list` until EOF.
+    pub fn appendRemainingUnlimited(
+        self: IoUnbufferedReader,
+        allocator: Allocator,
+        list: *std.ArrayList(u8),
+    ) PyError!void {
+        return self.state.inner.appendRemainingUnlimited(allocator, list);
+    }
+};
+
+/// Typed buffered writer parameter for call boundaries.
+///
+/// Wrap a Python binary-writer object (`write`) with an owned 8 KiB buffer.
+/// When used as a binding parameter, the dispatcher marks the adapter as
+/// managed, flushes buffered bytes on successful return, and releases it
+/// automatically on success and error. Handlers may call `deinit()`
+/// explicitly; the shared state prevents a double release.
+pub const IoBufferedWriter = struct {
+    state: *IoWriterState,
+
+    /// Default buffer size allocated by `init` and binding parameter conversion.
+    pub const default_buffer_size: usize = default_io_buffer_size;
+
+    /// Wrap a Python binary writer with a default-sized internal buffer.
+    /// Takes its own reference to `obj`.
+    pub fn init(obj: Object) PyError!IoBufferedWriter {
+        return .{ .state = try createOwnedIoWriterState(obj, default_buffer_size) };
+    }
+
+    /// Wrap a Python binary writer using a borrowed caller-provided buffer.
+    /// The buffer must outlive the adapter. Takes its own reference to `obj`.
+    pub fn initWithBuffer(obj: Object, buffer: []u8) PyError!IoBufferedWriter {
+        return .{ .state = try createIoWriterState(obj, buffer, false) };
+    }
+
+    /// Create an owning adapter from a Python object (`py.fromPy` entry point).
+    pub fn fromObject(obj: Object) PyError!IoBufferedWriter {
+        return init(obj);
+    }
+
+    /// Release the held Python reference and internal buffer. Buffered bytes
+    /// are not flushed by `deinit`; call `flush()` first when needed.
+    pub fn deinit(self: *IoBufferedWriter) void {
+        const state = self.state;
+        releaseIoWriterState(state);
+        if (!state.managed) ffi.allocator.destroy(state);
+        self.* = undefined;
+    }
+
+    /// Internal: release a managed binding parameter. Called by method dispatch.
+    pub fn deinitManaged(self: *IoBufferedWriter) void {
+        const state = self.state;
+        releaseIoWriterState(state);
+        ffi.allocator.destroy(state);
+        self.* = undefined;
+    }
+
+    /// Internal: mark this adapter as owned by binding auto-cleanup.
+    pub fn markManaged(self: *IoBufferedWriter) void {
+        self.state.managed = true;
+    }
+
+    /// Borrow the underlying Zig `std.Io.Writer` interface.
+    pub fn writer(self: IoBufferedWriter) *Io.Writer {
+        return &self.state.inner.interface;
+    }
+
+    /// Write all bytes to the underlying stream, buffering where possible.
+    pub fn writeAll(self: IoBufferedWriter, bytes: []const u8) PyError!void {
+        return self.state.inner.writeAll(bytes);
+    }
+
+    /// Flush buffered data to the underlying stream.
+    pub fn flush(self: IoBufferedWriter) PyError!void {
+        return self.state.inner.flush();
+    }
+
+    /// Internal: flush on successful binding return. No-op after explicit deinit.
+    pub fn flushForFinish(self: *IoBufferedWriter) PyError!void {
+        if (self.state.released) return;
+        return self.flush();
+    }
+};
+
+/// Typed unbuffered writer parameter for call boundaries.
+///
+/// Like `IoBufferedWriter`, but forwards `write` calls immediately without an
+/// internal buffer. Automatically released when used as a binding parameter.
+pub const IoUnbufferedWriter = struct {
+    state: *IoWriterState,
+
+    /// Wrap a Python binary writer without an internal buffer.
+    /// Takes its own reference to `obj`.
+    pub fn init(obj: Object) PyError!IoUnbufferedWriter {
+        return .{ .state = try createIoWriterState(obj, &.{}, false) };
+    }
+
+    /// Create an owning adapter from a Python object (`py.fromPy` entry point).
+    pub fn fromObject(obj: Object) PyError!IoUnbufferedWriter {
+        return init(obj);
+    }
+
+    /// Release the held Python reference. Safe when called from a handler;
+    /// managed binding parameters are finalized by dispatch.
+    pub fn deinit(self: *IoUnbufferedWriter) void {
+        const state = self.state;
+        releaseIoWriterState(state);
+        if (!state.managed) ffi.allocator.destroy(state);
+        self.* = undefined;
+    }
+
+    /// Internal: release a managed binding parameter. Called by method dispatch.
+    pub fn deinitManaged(self: *IoUnbufferedWriter) void {
+        const state = self.state;
+        releaseIoWriterState(state);
+        ffi.allocator.destroy(state);
+        self.* = undefined;
+    }
+
+    /// Internal: mark this adapter as owned by binding auto-cleanup.
+    pub fn markManaged(self: *IoUnbufferedWriter) void {
+        self.state.managed = true;
+    }
+
+    /// Borrow the underlying Zig `std.Io.Writer` interface.
+    pub fn writer(self: IoUnbufferedWriter) *Io.Writer {
+        return &self.state.inner.interface;
+    }
+
+    /// Write all bytes to the underlying stream immediately.
+    pub fn writeAll(self: IoUnbufferedWriter, bytes: []const u8) PyError!void {
+        return self.state.inner.writeAll(bytes);
+    }
+
+    /// Flush the underlying stream (a no-op for the unbuffered adapter).
+    pub fn flush(self: IoUnbufferedWriter) PyError!void {
+        return self.state.inner.flush();
     }
 };
 
@@ -2324,6 +2698,10 @@ pub fn fromPy(comptime T: type, obj: ?*c.PyObject) PyError!T {
         Bytes => try Bytes.fromObject(.borrowed(ptr)),
         BytesView => try BytesView.fromObject(.borrowed(ptr)),
         StrOrBytes => try StrOrBytes.fromObject(.borrowed(ptr)),
+        IoBufferedReader => try IoBufferedReader.fromObject(.borrowed(ptr)),
+        IoUnbufferedReader => try IoUnbufferedReader.fromObject(.borrowed(ptr)),
+        IoBufferedWriter => try IoBufferedWriter.fromObject(.borrowed(ptr)),
+        IoUnbufferedWriter => try IoUnbufferedWriter.fromObject(.borrowed(ptr)),
         Long => try Long.fromObject(.borrowed(ptr)),
         // BigInt/Int disabled for now; revisit once allocator boundary is explicit.
         Buffer => try Buffer.fromObject(.borrowed(ptr)),

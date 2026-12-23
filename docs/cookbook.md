@@ -639,6 +639,56 @@ safe because exports increment the exporting object's refcount). Release
 receives a `py.BufferRef` with the exported fields and `internal` pointer;
 errors raised by a release handler are reported as unraisable exceptions.
 
+## Typed IO adapters
+
+Bind Python binary streams as typed parameters with `py.IoBufferedReader`,
+`py.IoUnbufferedReader`, `py.IoBufferedWriter`, or `py.IoUnBufferedWriter`.
+The dispatcher converts them through `py.fromPy`, owns the wrapper during the
+call, and releases the Python reference and adapter state automatically on both
+success and error:
+
+```zig
+fn copyStream(
+    source: py.IoBufferedReader,
+    sink: py.IoBufferedWriter,
+) py.PyError!u64 {
+    var buf: [4096]u8 = undefined;
+    var total: u64 = 0;
+    while (true) {
+        const chunk = try source.readAll(&buf);
+        if (chunk.len == 0) break;
+        try sink.writeAll(chunk);
+        total += chunk.len;
+    }
+    return total;
+}
+
+fn readAllText(stream: py.IoUnbufferedReader) py.PyError!py.Bytes {
+    var list: std.ArrayList(u8) = .empty;
+    defer list.deinit(py.allocator);
+    try stream.appendRemainingUnlimited(py.allocator, &list);
+    return .fromSlice(list.items);
+}
+```
+
+- Buffered adapters own an 8 KiB internal buffer and read ahead; unbuffered
+  adapters forward `readinto`/`write` directly. For custom sizing, construct a
+  wrapper manually with `IoBufferedReader.initWithBuffer(stream, &buf)` (or the
+  writer equivalent) and call `deinit()` yourself.
+- A managed `IoBufferedWriter` flushes buffered bytes automatically on a
+  successful return; a flush error (for example `OSError` from Python `write`)
+  propagates to the caller. On handler error, buffered writer bytes are
+  discarded.
+- Calling `deinit()` explicitly inside the handler is safe and does not
+  double-free; call `flush()` first if you need buffered output. Do not keep
+  the wrapper, its `*std.Io.Reader`/`*std.Io.Writer`, or its buffer past the
+  call.
+- Use `reader.reader()` / `writer.writer()` for `std.Io` operations. Raw
+  interface errors leave the Python exception set; propagate it with
+  `py.reraise()` or use the convenience methods, which do it for you.
+- Adapters are not thread-safe and call Python, so keep the GIL held while
+  using or releasing them. Each thread should wrap its own stream.
+
 ## Converting collections
 
 Use the container helpers to build Python lists/tuples and read them back:

@@ -32,6 +32,8 @@ pub inline fn annotation(comptime T: type) []const u8 {
     if (comptime T == types.Iterator) return "Any";
     if (comptime T == types.DictIter) return "dict[Any, Any]";
     if (comptime T == types.IoReader or T == types.IoWriter) return "Any";
+    if (comptime T == types.IoBufferedReader or T == types.IoUnbufferedReader) return "Any";
+    if (comptime T == types.IoBufferedWriter or T == types.IoUnbufferedWriter) return "Any";
 
     return switch (@typeInfo(T)) {
         .optional => |opt| fmt.comptimePrint("{s} | None", .{annotation(opt.child)}),
@@ -100,6 +102,8 @@ test "annotation maps scalar and wrapper types" {
     try t.expectEqualStrings("bytes", annotation(types.Bytes));
     try t.expectEqualStrings("bytearray", annotation(types.ByteArray));
     try t.expectEqualStrings("Any", annotation(types.Object));
+    try t.expectEqualStrings("Any", annotation(types.IoBufferedReader));
+    try t.expectEqualStrings("Any", annotation(types.IoUnbufferedWriter));
     try t.expectEqualStrings("list[int]", annotation([]const i64));
     try t.expectEqualStrings("int | None", annotation(?i64));
     const ErrUnion = error{Unexpected}!i64;

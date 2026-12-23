@@ -156,6 +156,8 @@ This table summarizes reference ownership for the public wrappers and helpers.
 | `py.BytesView.fromObject(obj)` | Owning view (incref'd bytes reference or exported buffer view) | Increfs bytes or exports a buffer view | `deinit()` once (releases the buffer or reference) |
 | `py.Buffer.fromObject(obj)` / `Buffer.init(obj)` | Exported buffer view pinning the exporter | No `Object` incref; `PyObject_GetBuffer` exports a view | `release()` once when done; slice valid until released; `Buffer` has no `deinit()` |
 | `py.StrOrBytes.fromObject(obj)` | Borrowed UTF-8 slice for `str`; owning `BytesView` for bytes-like inputs | Unicode: no reference held; bytes-like: owns a `BytesView` | `deinit()` for bytes-like; safe no-op for unicode, but the source `str` must outlive the wrapper |
+| `py.IoBufferedReader` / `py.IoUnbufferedReader` | Owning reader adapter over a Python binary reader (`readinto`) | `init`/`fromObject`/`py.fromPy` incref the Python object; buffered adapters also own an internal buffer (default 8 KiB or caller-provided via `initWithBuffer`) | Manual: `deinit()` once. Binding parameter: automatically cleaned up by dispatch after the call on success and error; explicit handler `deinit()` is safe and does not double-free |
+| `py.IoBufferedWriter` / `py.IoUnbufferedWriter` | Owning writer adapter over a Python binary writer (`write`) | `init`/`fromObject`/`py.fromPy` incref the Python object; buffered adapters own an internal buffer; on successful binding return `IoBufferedWriter` flushes buffered bytes | Manual: `flush()` as needed and `deinit()` once. Binding parameter: auto-flushed on success and auto-cleaned on success/error; explicit handler `deinit()` is safe and does not double-free |
 | `py.saveError()` / `SavedError` | Owns saved exception state after clearing the pending error | Captures the pending exception | Call `restore()` once to put it back (transfers the saved references to Python; consumed), or `discard()` once to release them; never both. Both are no-ops when nothing was saved |
 | `py.clearOptional(&slot)` | Void; clears an owning optional slot | Copies the old value, sets the slot to null, then calls the old value's `deinit()` (`Py_CLEAR` order) | Slot is null afterwards; requires a child type with `deinit`; safe on null |
 | `py.visit(obj, visit, arg)` / `py.visitOptional(opt, visit, arg)` | Returns the visit callback code, or 0 when the callback is null or the optional is absent | No ownership change | Call from payload `traverse` for owned references only, never borrowed references |
@@ -181,6 +183,8 @@ arguments and return values.
 | `py.Set` | `set` | both | Borrowed wrapper |
 | `py.FrozenSet` | `frozenset` | both | Borrowed wrapper |
 | `py.Buffer` | buffer protocol | from Python | Must call `release()` |
+| `py.IoBufferedReader`, `py.IoUnbufferedReader` | binary reader (`readinto`) | from Python | Owning, call-scoped adapter; buffered version has an internal buffer, unbuffered forwards directly; auto-cleaned binding parameter |
+| `py.IoBufferedWriter`, `py.IoUnbufferedWriter` | binary writer (`write`) | from Python | Owning, call-scoped adapter; buffered version buffers and auto-flushes on successful return; auto-cleaned binding parameter |
 | `[]const u8` | `str` | from Python | Borrowed view into UTF-8 data |
 | `[:0]const u8` | `str` | from Python | Null-terminated borrowed view |
 | `[]const u8`, `[]u8`, `[:0]const u8`, `[:0]u8` | `str` | to Python | Creates new str object; existing string semantics preserved |
@@ -194,6 +198,51 @@ arguments and return values.
 | `u8`–`u64` | `int` | both | OverflowError if out of range |
 | `f32`, `f64` | `float` | both | |
 | `?T` | `T` or `None` | both | Optional types map to None |
+
+### Typed IO call-boundary adapters
+
+`py.IoBufferedReader`, `py.IoUnbufferedReader`, `py.IoBufferedWriter`, and
+`py.IoUnBufferedWriter` wrap Python binary streams as binding parameters:
+
+```zig
+fn copy(input: py.IoBufferedReader, output: py.IoBufferedWriter) py.PyError!void {
+    var buf: [4096]u8 = undefined;
+    while (true) {
+        const chunk = try input.readAll(&buf);
+        if (chunk.len == 0) break;
+        try output.writeAll(chunk);
+    }
+}
+```
+
+These types convert from Python through `py.fromPy` and take their own
+reference to the stream. When used as top-level binding parameters, method
+dispatch marks them managed and releases the Python reference, buffer, and
+adapter state after the call on both success and error. Auto-cleanup applies
+only to these four alloconda adapter types, not to arbitrary user structs with
+a `deinit` method. On a successful return, a managed `IoBufferedWriter` flushes
+buffered bytes before release; a flush error propagates to Python, and on a
+handler error buffered writer bytes are discarded.
+
+Handlers may call `deinit()` explicitly (for example after `flush()`). Managed
+adapters share an idempotent state with the dispatcher cleanup, so explicit
+handler deinit does not double-free; do not use a wrapper after `deinit()`, and
+do not retain adapters, `*std.Io` interface pointers, or borrowed buffer slices
+after the binding call returns. Manual construction (`init`, `initWithBuffer`,
+`fromObject`, or `fromPy` outside a binding) returns a normal owning wrapper
+that must be released with `deinit()`. `init`/`fromObject` for buffered
+adapters allocate the default 8 KiB internal buffer; `initWithBuffer` borrows a
+caller-provided buffer for custom sizing, and the unbuffered types use no
+buffer. Buffered readers may read ahead, so unconsumed prefetched bytes are
+lost when the adapter is released; use the unbuffered variants when the Python
+stream position must stay exact.
+
+All adapter methods call Python (`readinto`/`write`) and require the GIL.
+Underlying Python exceptions, including `OSError`, propagate unchanged through
+the convenience helpers and auto-flush; raw `std.Io` interface calls return
+`error.ReadFailed`/`error.WriteFailed` with the Python exception still set
+(propagate with `py.reraise()`). See [IO adapters](zig-api.md#io-adapters) for
+the full API.
 
 ### The toPy/fromPy contract
 

@@ -133,6 +133,75 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .str_or_bytes_sum = py.function(strOrBytesSum, .{ .doc = "Sum bytes of a str or bytes-like input" }),
     .io_read = py.function(ioRead, .{ .doc = "Read from a binary IO object" }),
     .write_all = py.function(writeAll, .{ .doc = "Write all bytes to a binary IO object" }),
+    .io_buffered_read = py.function(
+        ioBufferedRead,
+        .{ .doc = "Read with a typed buffered IO reader adapter" },
+    ),
+    .io_unbuffered_read = py.function(
+        ioUnbufferedRead,
+        .{ .doc = "Read with a typed unbuffered IO reader adapter" },
+    ),
+    .io_buffered_read_named = py.function(ioBufferedRead, .{
+        .doc = "Read with a typed buffered reader and named arguments",
+        .args = &.{ "reader", "max_len" },
+    }),
+    .io_optional_buffered_read = py.function(ioOptionalBufferedRead, .{
+        .doc = "Read with an optional typed buffered reader",
+        .args = &.{ "max_len", "reader" },
+        .defaults = &.{py.default(null)},
+    }),
+    .io_buffered_write = py.function(
+        ioBufferedWrite,
+        .{ .doc = "Write with a typed buffered IO writer adapter" },
+    ),
+    .io_unbuffered_write = py.function(
+        ioUnbufferedWrite,
+        .{ .doc = "Write with a typed unbuffered IO writer adapter" },
+    ),
+    .io_buffered_write_flush = py.function(
+        ioBufferedWriteFlush,
+        .{ .doc = "Write with a typed buffered writer and explicit flush" },
+    ),
+    .io_buffered_write_deinit = py.function(
+        ioBufferedWriteDeinit,
+        .{ .doc = "Write with a typed buffered writer and explicit deinit" },
+    ),
+    .io_buffered_read_deinit = py.function(
+        ioBufferedReadDeinit,
+        .{ .doc = "Read with a typed buffered reader and explicit deinit" },
+    ),
+    .io_buffered_read_error = py.function(
+        ioBufferedReadError,
+        .{ .doc = "Read from a typed buffered reader then raise an error" },
+    ),
+    .io_buffered_write_error = py.function(
+        ioBufferedWriteError,
+        .{ .doc = "Write to a typed buffered writer then raise an error" },
+    ),
+    .io_copy_buffered = py.function(
+        ioCopyBuffered,
+        .{ .doc = "Copy a typed buffered reader into a typed buffered writer" },
+    ),
+    .io_custom_buffer_read = py.function(
+        ioCustomBufferRead,
+        .{ .doc = "Read using a manually constructed buffered reader with a custom buffer" },
+    ),
+    .io_frompy_reader = py.function(
+        ioFromPyReader,
+        .{ .doc = "Read using py.fromPy to build a buffered reader manually" },
+    ),
+    .io_interface_read = py.function(
+        ioInterfaceRead,
+        .{ .doc = "Read through the std.Io.Reader interface of a typed adapter" },
+    ),
+    .io_interface_write = py.function(
+        ioInterfaceWrite,
+        .{ .doc = "Write through the std.Io.Writer interface of a typed adapter" },
+    ),
+    .io_buffered_read_gil_roundtrip = py.function(
+        ioBufferedReadGilRoundtrip,
+        .{ .doc = "Release the GIL inside a typed reader binding, then read" },
+    ),
 
     // List operations
     .list_len = py.function(listLen, .{ .doc = "Return length of list" }),
@@ -961,6 +1030,152 @@ fn writeAll(stream: py.Object, data: py.BytesView) !usize {
     defer writer.deinit();
     try writer.writeAll(slice);
     return slice.len;
+}
+
+fn ioReadAdapter(reader: anytype, max_len: i64) !py.Bytes {
+    const gpa = py.allocator;
+
+    if (max_len == 0) return .fromSlice(&.{});
+
+    if (max_len < 0) {
+        var buf: std.ArrayList(u8) = .empty;
+        defer buf.deinit(gpa);
+
+        try reader.appendRemainingUnlimited(gpa, &buf);
+        return .fromSlice(buf.items);
+    }
+
+    const want: usize = @intCast(max_len);
+    var buf: [1024]u8 = undefined;
+    if (want <= buf.len) {
+        const data = try reader.readAll(buf[0..want]);
+        return .fromSlice(data);
+    }
+
+    var result = try reader.readAllAlloc(gpa, want);
+    defer result.deinit(gpa);
+    return .fromSlice(result.slice());
+}
+
+fn ioWriteAdapter(writer: anytype, data: py.BytesView) !usize {
+    var view = data;
+    defer view.deinit();
+    const slice = try view.slice();
+    try writer.writeAll(slice);
+    return slice.len;
+}
+
+fn ioBufferedRead(reader: py.IoBufferedReader, max_len: i64) !py.Bytes {
+    return ioReadAdapter(reader, max_len);
+}
+
+fn ioUnbufferedRead(reader: py.IoUnbufferedReader, max_len: i64) !py.Bytes {
+    return ioReadAdapter(reader, max_len);
+}
+
+fn ioOptionalBufferedRead(max_len: i64, reader: ?py.IoBufferedReader) !py.Bytes {
+    const input = reader orelse return .fromSlice("none");
+    return ioReadAdapter(input, max_len);
+}
+
+fn ioBufferedWrite(writer: py.IoBufferedWriter, data: py.BytesView) !usize {
+    return ioWriteAdapter(writer, data);
+}
+
+fn ioUnbufferedWrite(writer: py.IoUnbufferedWriter, data: py.BytesView) !usize {
+    return ioWriteAdapter(writer, data);
+}
+
+fn ioBufferedWriteFlush(writer: py.IoBufferedWriter, data: py.BytesView) !usize {
+    const written = try ioWriteAdapter(writer, data);
+    try writer.flush();
+    return written;
+}
+
+fn ioBufferedWriteDeinit(writer: py.IoBufferedWriter, data: py.BytesView) !usize {
+    const written = try ioWriteAdapter(writer, data);
+    try writer.flush();
+    var local = writer;
+    local.deinit();
+    return written;
+}
+
+fn ioBufferedReadDeinit(reader: py.IoBufferedReader, max_len: i64) !py.Bytes {
+    const data = try ioReadAdapter(reader, max_len);
+    var local = reader;
+    local.deinit();
+    return data;
+}
+
+fn ioBufferedReadError(reader: py.IoBufferedReader) !py.Bytes {
+    var buf: [1]u8 = undefined;
+    _ = try reader.readAll(&buf);
+    return py.raise(.ValueError, "read boom");
+}
+
+fn ioBufferedWriteError(writer: py.IoBufferedWriter) !usize {
+    try writer.writeAll("partial");
+    return py.raise(.ValueError, "write boom");
+}
+
+fn ioCopyBuffered(reader: py.IoBufferedReader, writer: py.IoBufferedWriter) !u64 {
+    const gpa = py.allocator;
+    var data: std.ArrayList(u8) = .empty;
+    defer data.deinit(gpa);
+
+    try reader.appendRemainingUnlimited(gpa, &data);
+    try writer.writeAll(data.items);
+    return @intCast(data.items.len);
+}
+
+fn ioCustomBufferRead(stream: py.Object, max_len: i64) !py.Bytes {
+    var buffer: [4]u8 = undefined;
+    var reader: py.IoBufferedReader = try .initWithBuffer(stream, &buffer);
+    defer reader.deinit();
+    return ioReadAdapter(reader, max_len);
+}
+
+fn ioFromPyReader(stream: py.Object, max_len: i64) !py.Bytes {
+    var reader: py.IoBufferedReader = try py.fromPy(py.IoBufferedReader, stream.ptr);
+    defer reader.deinit();
+    return ioReadAdapter(reader, max_len);
+}
+
+fn ioInterfaceRead(reader: py.IoBufferedReader, max_len: i64) !py.Bytes {
+    const want: usize = @intCast(max_len);
+    if (want == 0) return .fromSlice(&.{});
+
+    const capped = @min(want, 1024);
+    var buf: [1024]u8 = undefined;
+    const n = reader.reader().readSliceShort(buf[0..capped]) catch |err| switch (err) {
+        error.ReadFailed => {
+            try py.reraise();
+            return py.raise(.RuntimeError, "read failed");
+        },
+    };
+    return .fromSlice(buf[0..n]);
+}
+
+fn ioInterfaceWrite(writer: py.IoBufferedWriter, data: py.BytesView) !usize {
+    var view = data;
+    defer view.deinit();
+    const slice = try view.slice();
+    writer.writer().writeAll(slice) catch |err| switch (err) {
+        error.WriteFailed => {
+            try py.reraise();
+            return py.raise(.RuntimeError, "write failed");
+        },
+    };
+    return slice.len;
+}
+
+fn ioBufferedReadGilRoundtrip(reader: py.IoBufferedReader, max_len: i64) !py.Bytes {
+    {
+        var release = py.Gil.release();
+        defer release.deinit();
+        sleepMs(1);
+    }
+    return ioReadAdapter(reader, max_len);
 }
 
 // ============================================================================

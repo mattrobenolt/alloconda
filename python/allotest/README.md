@@ -53,6 +53,10 @@ across Python versions and platforms.
 
 ### IO Operations
 - `IoReader`/`IoWriter` adapters via `readinto`/`write`
+- Typed call-boundary adapters: `IoBufferedReader`, `IoUnbufferedReader`,
+  `IoBufferedWriter`, `IoUnbufferedWriter` with automatic dispatch cleanup,
+  writer auto-flush, handler deinit safety, buffered prefetch, custom buffers,
+  error propagation, and GIL/threading coverage
 
 ### Object Operations
 - `call0`, `call1`, `call2`

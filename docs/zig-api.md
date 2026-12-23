@@ -1051,12 +1051,22 @@ Python domains with libc `free` or each other. See
 
 ## IO Adapters
 
-Use `py.IoReader` and `py.IoWriter` to wrap Python binary streams (`readinto`/`write`)
-with the Zig 0.17 `std.Io.Reader`/`std.Io.Writer` interfaces. For direct reads into
-your buffers, initialize with `initUnbuffered`:
+Alloconda adapts Python binary streams (`readinto`/`write`) to Zig 0.17's
+`std.Io.Reader` and `std.Io.Writer`. There are two families:
+
+- `py.IoReader` / `py.IoWriter` are manually constructed inside a handler from
+  a `py.Object` and a caller-provided buffer.
+- `py.IoBufferedReader`, `py.IoUnbufferedReader`, `py.IoBufferedWriter`, and
+  `py.IoUnbufferedWriter` are typed binding parameters with automatic cleanup
+  at the Python call boundary.
+
+### Manual adapters
+
+For direct reads into your buffers, initialize with `initUnbuffered` (the
+caller owns the Zig wrapper and releases it explicitly):
 
 ```zig
-var reader: py.IoReader = try .initUnbufffered(stream);
+var reader: py.IoReader = try .initUnbuffered(stream);
 defer reader.deinit();
 
 var buf: [1024]u8 = undefined;
@@ -1090,3 +1100,111 @@ defer writer.deinit();
 try writer.writeAll(payload);
 try writer.flush();
 ```
+
+### Typed call-boundary adapters
+
+Use the typed adapter parameter types to let a binding accept a Python binary
+stream directly:
+
+```zig
+fn transform(
+    reader: py.IoBufferedReader,
+    writer: py.IoBufferedWriter,
+    limit: i64,
+) py.PyError!u64 {
+    var buf: [4096]u8 = undefined;
+    var total: u64 = 0;
+    const wanted: usize = @intCast(limit);
+    while (total < wanted) {
+        const chunk = buf[0 .. @min(buf.len, wanted - @as(usize, @intCast(total)))];
+        const data = try reader.readAll(chunk);
+        if (data.len == 0) break;
+        try writer.writeAll(data);
+        total += data.len;
+    }
+    return total;
+}
+
+pub const MODULE = py.module("Example module", .{
+    .transform = py.function(transform, .{}),
+});
+```
+
+`py.fromPy` converts an incoming Python object into the matching owning adapter:
+`IoBufferedReader`/`IoBufferedWriter` allocate an internal 8 KiB buffer
+(`default_buffer_size`), while `IoUnbufferedReader`/`IoUnbufferedWriter` use no
+buffer and forward `readinto`/`write` directly. Both buffered and unbuffered
+adapters take their own reference to the Python stream and require `readinto`
+(reader) or `write` (writer); protocol methods are called lazily, so a missing
+or failing method propagates its Python exception (`AttributeError`, `OSError`,
+etc.) when the handler uses the adapter.
+
+The handler can use either the convenience methods (`readAll`, `readAllAlloc`,
+`appendRemainingUnlimited`, `writeAll`, `flush`) or the underlying interfaces:
+
+```zig
+const reader = input.reader(); // *std.Io.Reader
+var buf: [64]u8 = undefined;
+const n = reader.readSliceShort(&buf) catch |err| switch (err) {
+    error.ReadFailed => {
+        try py.reraise();
+        return py.raise(.RuntimeError, "read failed");
+    },
+};
+
+const writer = output.writer(); // *std.Io.Writer
+writer.print("count={d}", .{n}) catch |err| switch (err) {
+    error.WriteFailed => {
+        try py.reraise();
+        return py.raise(.RuntimeError, "write failed");
+    },
+};
+```
+
+The convenience helpers re-raise Python exceptions and map invalid protocol
+results (negative counts, counts larger than the buffer, non-integer results,
+or zero-progress writes) to `RuntimeError`, `TypeError`, or the original
+Python exception. Raw `std.Io` interface calls return `error.ReadFailed` /
+`error.WriteFailed` while leaving any Python exception set; propagate it with
+`py.reraise()`.
+
+#### Ownership, cleanup, and flush behavior
+
+When one of the four adapter types appears as a top-level binding parameter,
+method dispatch marks it as managed and cleans it up automatically after the
+call, on both normal return and handler or conversion errors:
+
+- The owned Python reference is released and the adapter state/buffer is freed
+  exactly once. This auto-cleanup is deliberately limited to alloconda's four
+  IO adapter types; arbitrary user structs with a `deinit` method are never
+  auto-cleaned.
+- On a successful return, `IoBufferedWriter` flushes any buffered bytes before
+  releasing. A flush exception propagates to the Python caller (and the
+  converted return value is discarded). On handler error the buffered writer
+  bytes are discarded rather than flushed.
+- A handler may call `deinit()` explicitly (for example, `var local = reader;
+  local.deinit();`). The adapter state is shared and idempotent, so the
+  dispatcher's later cleanup does not double-release or double-free. Use
+  `flush()` before an explicit `writer.deinit()` if you want buffered bytes
+  written; `deinit()` itself never flushes.
+- Adapters are call-scoped handles. Do not retain the wrapper, its `*std.Io`
+  interface pointer, or slices into its buffer after the call returns, and do
+  not store managed adapters in class payloads that outlive the call.
+- Optional parameters (`?py.IoBufferedReader`, etc.) and defaults of `None` are
+  supported. For direct `py.fromPy(py.IoBufferedReader, ptr)` calls outside a
+  binding, the wrapper is not auto-managed: call `deinit()` yourself.
+
+Buffered readers may read ahead into their internal buffer. Unconsumed
+prefetched bytes are discarded when the adapter is released at the end of the
+call; use `IoUnbufferedReader` when the Python stream position must stay exact
+across calls. For a custom buffer size, manually construct a wrapper with
+`IoBufferedReader.initWithBuffer(stream, &buf)` (or the writer equivalent);
+the buffer is borrowed and must outlive the wrapper. `init(obj)` allocates the
+default buffer, and `init`/`fromObject` take their own reference to the object.
+
+The adapters hold Python references and call Python methods, so all adapter
+operations, explicit `deinit`, and automatic cleanup require the GIL. You may
+release the GIL around pure native work while the adapter is alive, but must
+reacquire it before reading, writing, flushing, or returning from the binding.
+Adapters are not safe to share across threads; each thread should wrap its own
+Python stream.
