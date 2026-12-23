@@ -8,6 +8,49 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Buffer protocol slots
+  ([#39](https://github.com/mattrobenolt/alloconda/issues/39)):
+  `py.buffer(.{ .get, .release })` installs `bf_getbuffer`/`bf_releasebuffer`
+  handlers on `py.Class`/`py.BaseClass`, including `*Payload` receivers.
+  `py.BufferFlags` exposes requested `PyBUF_*` capabilities, `py.BufferView`
+  handles writable/readonly validation and shape/strides/format metadata, and
+  `py.BufferRef` is passed to release; `BufferError` is available as a
+  `py.Exception` kind, and exports follow CPython refcount, lifetime, and
+  unraisable release-error rules.
+- No-dict/slots classes
+  ([#56](https://github.com/mattrobenolt/alloconda/issues/56)):
+  `.withNoDict()` and its `.withSlots()` alias on `py.Class`/`py.BaseClass`
+  create dict-free layouts with no instance dictionary, while layout-aware
+  payload offsets and access (`payloadFrom`, `payloadFromOrNull`,
+  `Class.new()` / `newWithPayload()`, `*Payload` receivers, and lifecycle
+  hooks), plus GC tracking, work across Python 3.11–3.15. Existing
+  dict-enabled class behavior is unchanged.
+- Python memory allocators
+  ([#2](https://github.com/mattrobenolt/alloconda/issues/2)):
+  `py.memAllocator`, `py.rawAllocator`, and `py.objAllocator` implement Zig's
+  `std.mem.Allocator` over CPython's memory domains, with alignment handling
+  (including over-aligned requests), OOM mapped to `error.OutOfMemory`, and
+  `resize`/`remap` semantics; `py.PyMemDomain` and `py.domainAllocator(domain)`
+  select a domain at runtime. ABI3 builds targeting Python below 3.13 fall
+  back to libc `malloc`/`realloc`/`free` for `py.rawAllocator`, where
+  `PyMem_Raw*` is not part of the limited API.
+- Richer conversions and wrappers
+  ([#7](https://github.com/mattrobenolt/alloconda/issues/7)):
+  `py.Set`, `py.FrozenSet`, and `py.ByteArray` wrappers (with
+  `Object.isSet`/`isFrozenSet`/`isByteArray`), `fromPy`/`toPy` conversions for
+  Zig tuple structs, fixed arrays, slices, and struct↔dict mappings, and
+  `py.fromPyAlloc(T, obj, allocator)` for allocator-owned slices. Existing
+  `[]const u8`/`[]u8` mappings to Python `str` are preserved.
+- Opt-in ABI3 stable-ABI wheel support
+  ([#10](https://github.com/mattrobenolt/alloconda/issues/10)):
+  `[tool.alloconda] abi3`/`abi3-version` (including version-string shorthand)
+  and `--abi3`/`--abi3-version` on `build`, `wheel`, `wheel-all`, and
+  `develop` build against the Python limited API. Headers are translated with
+  `Py_LIMITED_API`, wheels use `cp3XX-abi3` tags and `.abi3.so` suffixes, and
+  `wheel-all` emits one ABI3 wheel per platform; core limited-API
+  compatibility covers dict/payload layout, receivers, GC, and `__del__`
+  finalization, with limitations documented in the build backend, CLI, and
+  package docs.
 - Method signature parity: `MethodOptions.args` now supports Python-style `/`
   positional-only and `*` keyword-only markers, plus `*name`
   (`py.Tuple`/`?py.Tuple`) and `**name` (`py.Dict`/`?py.Dict`) variadic
@@ -145,6 +188,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Updated cookbook, type/API reference, build backend, CLI, and package
+  documentation for buffer protocol slots, no-dict classes, Python memory
+  allocators, richer conversions/wrappers, and ABI3 stable-ABI wheels; added
+  `allotest` tests for buffer slots, no-dict classes, allocators, conversions,
+  and wrappers, plus `alloconda` backend ABI3 tests.
 - `alloconda init` now pins `build-system.requires` to the running source/git
   revision when invoked from a checkout (or warns that PyPI may be behind if
   the revision cannot be determined), while released index installs keep plain
