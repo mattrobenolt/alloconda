@@ -11,21 +11,6 @@ its wheels; a generated scaffold sets it to `>=3.11`, separate from the CLI and
 build backend's Python 3.14+ requirement. See [Packaging](build-backend.md) for
 the recommended build-and-test workflow.
 
-**Version note:** Plain `uvx alloconda` currently resolves the published PyPI
-release `0.0.1a8`, which predates `new`, `sdist`, `publish`, `generate-ci`,
-`cache`, `-v`, and `--use-pypi-zig`. `alloconda --version` prints `0.0.1a8` for
-both that release and the current `main` checkout, so it does not distinguish
-them. To follow this guide against current `main`, run the CLI from the root of
-an alloconda source checkout or a pinned git revision:
-
-```bash
-uvx --from ./python/alloconda alloconda --help
-uvx --from 'git+https://github.com/mattrobenolt/alloconda@<commit>#subdirectory=python/alloconda' alloconda --help
-```
-
-The examples below write `uvx alloconda`; substitute the source or git
-invocation above until a release includes the documented commands.
-
 ## Running via uvx
 
 Use `uvx` to run the CLI:
@@ -35,9 +20,6 @@ uvx alloconda build
 uvx alloconda wheel
 uvx alloconda wheel-all --python-version 3.15 --include-musllinux
 ```
-
-Until a new release is published, use the source or pinned git `--from` form
-shown above rather than plain `uvx alloconda` to run current `main`.
 
 ## Scaffold
 
@@ -51,7 +33,7 @@ minimal `README.md` when one is missing, and a
 exists, it adds the `build-system` and `[tool.alloconda] package-dir` entries;
 if one is missing, `alloconda init` creates a basic `pyproject.toml` with
 `[project]` metadata, `requires-python`, an empty dependency list, and the
-alloconda build backend. Current `main` scaffolds write a minimal `README.md`
+alloconda build backend. Current scaffolds write a minimal `README.md`
 when one is missing and set `[project] readme = "README.md"`: when creating
 `pyproject.toml` they also set `requires-python = ">=3.11"`, and when
 `pyproject.toml` already exists they add `readme` only when it is absent,
@@ -354,8 +336,7 @@ With `--no-publish`, the generated workflow only builds and checks
 distributions, so no PyPI trusted-publisher configuration is needed. The
 generated build steps invoke `uvx ... alloconda ...` without a `--from` pin,
 which requires a released `alloconda` version containing `wheel-all` and
-`sdist`; see the version note at the top of this guide if you are using current
-`main` before the next release.
+`sdist`.
 
 ## Inspect
 

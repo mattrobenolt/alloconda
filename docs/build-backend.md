@@ -3,11 +3,6 @@
 Alloconda provides a PEP 517 build backend so standard tooling can build wheels,
 editable wheels, and source distributions for your extension.
 
-The examples below use the current `main` CLI. Plain `uvx alloconda` currently
-resolves the older PyPI release `0.0.1a8`, which lacks commands such as `sdist`;
-see the [CLI guide](python-cli.md) for running current `main` from a source
-checkout or pinned git revision until the next release.
-
 ## Build backend setup
 
 Add this to `pyproject.toml`:
@@ -153,8 +148,8 @@ versions your wheels support:
 
 `[project] requires-python` in `pyproject.toml` is separate from both of those
 requirements: it controls which Python versions are allowed to install the
-project and its wheels. When `init`/`new` creates `pyproject.toml`, current
-`main` sets `requires-python = ">=3.11"`; existing `pyproject.toml` metadata is
+project and its wheels. When `init`/`new` creates `pyproject.toml`, `alloconda`
+sets `requires-python = ">=3.11"`; existing `pyproject.toml` metadata is
 preserved, and scaffolds created by older releases may have recorded the Python
 that ran the CLI (for example `>=3.15`), which would prevent installing wheels
 on Python 3.11–3.14. Adjust `requires-python` to the versions your project

@@ -4,21 +4,6 @@ Alloconda can build, verify, and upload distributions in one step with
 `alloconda publish`, or you can build and upload the pieces manually with
 `alloconda wheel-all`/`alloconda sdist`, `twine`, and a CI workflow.
 
-**Version note:** The current PyPI release (`0.0.1a8`) predates `publish`,
-`generate-ci`, and `sdist`, and plain `uvx alloconda` resolves that older
-release. `alloconda --version` prints `0.0.1a8` for both that release and the
-current `main` checkout, so it does not distinguish them. To use the commands
-in this guide against current `main` before the next release, run the CLI from
-the root of a source checkout or a pinned git revision:
-
-```bash
-uvx --from ./python/alloconda alloconda publish --help
-uvx --from 'git+https://github.com/mattrobenolt/alloconda@<commit>#subdirectory=python/alloconda' alloconda publish --help
-```
-
-The examples below write `uvx alloconda ...`; substitute the source or pinned
-git invocation above until a release includes these commands.
-
 There are two different publishing stories in this repository:
 
 - **The `alloconda` package itself** is the pure-Python CLI and build backend
@@ -180,9 +165,7 @@ Options:
 
 The generated build steps invoke `uvx --python 3.15 alloconda ...` without a
 `--from` pin, so they require a released `alloconda` version that includes
-`wheel-all` and `sdist`. The current PyPI release (`0.0.1a8`) predates `sdist`;
-until a new release is published, edit the generated workflow to run the CLI
-from a source checkout or pinned git revision, or use your own workflow.
+`wheel-all` and `sdist`.
 
 After generating with the default publish job, configure the PyPI trusted
 publisher with the workflow filename (for example `publish.yml`) and

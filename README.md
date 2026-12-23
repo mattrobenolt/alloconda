@@ -36,34 +36,7 @@ wheels from one machine.
 
 ## Quickstart
 
-Requires `uv`. These instructions describe the current `main` branch; the
-published PyPI release (`0.0.1a8`) predates the Zig 0.17/Python 3.15 tree, its
-automatic `ziglang` resolution, the current binding and CLI features, and the
-`new`, `sdist`, `publish`, `generate-ci`, `cache`, `-v`, and `--use-pypi-zig`
-CLI additions. Plain `uvx alloconda` resolves that older PyPI release, and
-`alloconda --version` prints `0.0.1a8` for both the release and the current
-`main` checkout, so it does not distinguish them. Until a new release is
-published, run current `main` from a source checkout or a pinned git revision:
-
-```bash
-# From the alloconda repository root:
-uvx --from ./python/alloconda alloconda new hello_alloconda
-# Or from anywhere, pinned to a git revision:
-uvx --from 'git+https://github.com/mattrobenolt/alloconda@<commit>#subdirectory=python/alloconda' alloconda new hello_alloconda
-```
-
-On `main`, Zig 0.17 is used from `PATH` when present; otherwise the CLI falls
-back to the `ziglang` PyPI package (or `uvx --from ziglang python-zig`), and
-`alloconda init` adds `alloconda[zig]` to `build-system.requires` when no system
-Zig is found. When `alloconda init` is run from a source or git checkout, it
-pins `build-system.requires` to the running revision so build isolation matches
-the CLI only when that commit is reachable from `origin`; if the revision is
-unpushed or cannot be determined, it warns and keeps the plain requirement. A
-local `--alloconda-path` checkout writes a local `file://` build requirement.
-
-Until a release includes the current CLI, substitute the source checkout or
-pinned git `--from` invocation shown above for plain `uvx alloconda` in these
-commands:
+Requires `uv`. The examples use the released CLI via `uvx`:
 
 ```bash
 uvx alloconda new hello_alloconda
@@ -72,13 +45,22 @@ uvx alloconda develop
 uv run python -c "import hello_alloconda; print(hello_alloconda.hello('alloconda'))"
 ```
 
+Zig 0.17 is used from `PATH` when present; otherwise the CLI falls back to the
+`ziglang` PyPI package (or `uvx --from ziglang python-zig`), and
+`alloconda init` adds `alloconda[zig]` to `build-system.requires` when no system
+Zig is found. When `alloconda init` is run from a source or git checkout, it
+pins `build-system.requires` to the running revision so build isolation matches
+the CLI only when that commit is reachable from `origin`; if the revision is
+unpushed or cannot be determined, it warns and keeps the plain requirement. A
+local `--alloconda-path` checkout writes a local `file://` build requirement.
+
 `alloconda new` creates the project directory, `build.zig`, `build.zig.zon`,
 `src/root.zig`, `python/<project_name>/`, a minimal `README.md`, and a basic
 `pyproject.toml` (or run `alloconda init` inside an existing directory; both
 add the build backend to `pyproject.toml`, creating it when missing, and write
-a minimal `README.md` when none exists). When current `main` generates
+a minimal `README.md` when none exists). When `alloconda` generates
 `pyproject.toml`, it sets `[project] requires-python = ">=3.11"` and
-`readme = "README.md"`. For an existing `pyproject.toml`, current `alloconda
+`readme = "README.md"`. For an existing `pyproject.toml`, `alloconda
 init`/`new` add `[project] readme = "README.md"` when `readme` is absent,
 preserving an existing `readme`, a dynamic `readme`, and `requires-python`.
 `twine check --strict` requires the README metadata. Older scaffolds or

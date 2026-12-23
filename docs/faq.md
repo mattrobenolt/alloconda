@@ -1,20 +1,5 @@
 # FAQ
 
-## Why does plain `uvx alloconda` lack commands shown in the docs?
-
-Plain `uvx alloconda` currently resolves the published PyPI release
-`0.0.1a8`, which predates current `main` commands and flags such as `new`,
-`sdist`, `publish`, `generate-ci`, `cache`, `-v`, and `--use-pypi-zig`. The
-current checkout's `alloconda --version` also prints `0.0.1a8`, so the version
-string alone does not distinguish the stale release from `main`. Until a new
-release is published, run the CLI from the root of a source checkout or a pinned
-git revision:
-
-```bash
-uvx --from ./python/alloconda alloconda --help
-uvx --from 'git+https://github.com/mattrobenolt/alloconda@<commit>#subdirectory=python/alloconda' alloconda --help
-```
-
 ## Why does `twine check --strict` fail on a fresh project?
 
 `twine check --strict` treats warnings as errors, including missing
@@ -34,7 +19,7 @@ key if `readme` already exists.
 The `alloconda` CLI and build backend require Python 3.14+, while the extensions
 and wheels they build target Python 3.11–3.15. `[project] requires-python`
 controls which Python versions can install your project and its wheels; when the
-scaffold creates `pyproject.toml`, current `main` sets it to `>=3.11`, while
+scaffold creates `pyproject.toml`, `alloconda` sets it to `>=3.11`, while
 older scaffolds may have written the Python that ran the CLI (for example
 `>=3.15`), which blocks installation on Python 3.11–3.14. Adjust
 `requires-python` to the versions your project supports, and keep building and

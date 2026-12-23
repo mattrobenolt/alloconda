@@ -19,7 +19,7 @@ members = [
 
 [[package]]
 name = "alloconda"
-version = "0.0.1a8"
+version = "0.0.1a9"
 source = { editable = "python/alloconda" }
 dependencies = [
     { name = "click" },

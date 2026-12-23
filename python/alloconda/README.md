@@ -18,26 +18,12 @@ The CLI/backend requirement is separate from wheel targets: build with Python
 target Python 3.11–3.15. Running `uv sync` under 3.11–3.13 can fail during build
 isolation because the `alloconda` backend requires Python 3.14+. The
 `[project] requires-python` field controls which Python versions can install
-your project and its wheels; when the scaffold creates `pyproject.toml` on
-current `main`, it sets `requires-python = ">=3.11"`, while older scaffolds may
+your project and its wheels; when the scaffold creates `pyproject.toml`, it
+sets `requires-python = ">=3.11"`, while older scaffolds may
 have written the CLI's Python (for example `>=3.15`). Existing `pyproject.toml`
 metadata is preserved; adjust it to the versions your project supports. See the
 [packaging guide](https://alloconda.withmatt.com/build-backend.html#python-versions-for-building-and-testing)
 for the recommended build-and-test workflow.
-
-## Current `main` versus PyPI
-
-The published PyPI release is `0.0.1a8` and predates current `main` commands and
-flags documented in this README (`new`, `sdist`, `publish`, `generate-ci`,
-`cache`, `-v`, and `--use-pypi-zig`). `alloconda --version` prints `0.0.1a8` for
-both that release and the current `main` checkout, so it does not distinguish
-them. Until a new release is published, run current `main` from the root of an
-alloconda source checkout or a pinned git revision:
-
-```bash
-uvx --from ./python/alloconda alloconda --help
-uvx --from 'git+https://github.com/mattrobenolt/alloconda@<commit>#subdirectory=python/alloconda' alloconda --help
-```
 
 ## Global Options
 
@@ -298,7 +284,7 @@ If it does not exist, `init`/`new` creates a basic `pyproject.toml` with
 `[project]` name/version/description/readme/requires-python/dependencies
 metadata and the alloconda build-system and `package-dir` settings. Both
 commands write a minimal `README.md` when one is missing; when the scaffold
-creates `pyproject.toml`, current `main` sets
+creates `pyproject.toml`, it sets
 `[project] readme = "README.md"` and `requires-python = ">=3.11"`. When
 `pyproject.toml` already exists, current `init`/`new` add
 `[project] readme = "README.md"` if `readme` is absent, preserving an existing
@@ -581,11 +567,8 @@ Use `build-step` to run a specific Zig build step (e.g. `lib` runs `zig build li
 
 ## Using the ziglang PyPI package
 
-On the current `main` tree, the CLI resolves Zig in this order: system `zig`
-from `PATH`, an installed `ziglang` PyPI package, then
-`uvx --from ziglang python-zig`. The published PyPI release (`0.0.1a8`)
-predates this automatic resolution and the recent binding and CLI features; see
-the version note above for running current `main`.
+The CLI resolves Zig in this order: system `zig` from `PATH`, an installed
+`ziglang` PyPI package, then `uvx --from ziglang python-zig`.
 
 To force the `ziglang` PyPI package, install it with:
 

@@ -1,6 +1,6 @@
 [project]
 name = "alloconda"
-version = "0.0.1a8"
+version = "0.0.1a9"
 description = "Zig-first Python extensions with cross-compiled wheels"
 readme = "README.md"
 requires-python = ">=3.14"

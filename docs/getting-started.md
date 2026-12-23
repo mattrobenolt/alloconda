@@ -10,17 +10,7 @@ This tutorial creates a tiny extension module that exposes `hello(name)`.
 - `uv` for project init and running the CLI via `uvx`.
 - Network access for `zig fetch` (or pass `--alloconda-path`).
 
-These instructions describe the current `main` branch; the published PyPI
-release (`0.0.1a8`) predates the Zig 0.17/Python 3.15 tree, its automatic
-`ziglang` resolution, `new`/`sdist`/`publish`/`generate-ci`, and recent binding
-and CLI features. Plain `uvx alloconda` resolves that older release, and
-`alloconda --version` prints `0.0.1a8` for both it and the current `main`
-checkout, so it does not distinguish them. Until a new release is published, run
-the CLI from the root of a source checkout
-(`uvx --from ./python/alloconda alloconda ...`) or pin a git revision
-(`uvx --from 'git+https://github.com/mattrobenolt/alloconda@<commit>#subdirectory=python/alloconda' alloconda ...`).
-The examples below write `uvx alloconda`; substitute the source or pinned git
-invocation when following current `main`.
+The examples use the released CLI via `uvx`.
 
 ## 1) Initialize a Python project (uv)
 
@@ -67,7 +57,7 @@ requirement; released installs keep the plain PyPI `alloconda` requirement.
 The default module name is `_<project_name>` (so `_hello_alloconda` here).
 
 Current `alloconda init` and `alloconda new` write a minimal `README.md` when
-one is missing. When they create `pyproject.toml`, current `main` sets
+one is missing. When they create `pyproject.toml`, `alloconda` sets
 `[project] readme = "README.md"` and `[project] requires-python = ">=3.11"`.
 When `pyproject.toml` already exists, they add `[project] readme =
 "README.md"` if `readme` is absent, preserving an existing `readme`, a dynamic
