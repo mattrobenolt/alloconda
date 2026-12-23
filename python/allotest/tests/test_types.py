@@ -186,6 +186,50 @@ class TestIntConversion:
     #     assert allotest.int_roundtrip(negative) == negative
 
 
+class TestOverflowCheckedInt:
+    """Test Object.asI64Overflow and Long.asI64Overflow."""
+
+    def test_in_range(self) -> None:
+        for func in (allotest.obj_as_i64_overflow, allotest.long_as_i64_overflow):
+            assert func(0) == (0, 0, False)
+            assert func(42) == (42, 0, False)
+            assert func(-1) == (-1, 0, False)
+            assert func(2**63 - 1) == (2**63 - 1, 0, False)
+            assert func(-(2**63)) == (-(2**63), 0, False)
+            assert func(True) == (1, 0, False)
+            assert func(False) == (0, 0, False)
+
+    def test_positive_overflow(self) -> None:
+        for func in (allotest.obj_as_i64_overflow, allotest.long_as_i64_overflow):
+            value, overflow, error_set = func(2**63)
+            assert value == -1
+            assert overflow > 0
+            assert error_set is False
+            value, overflow, error_set = func(2**100)
+            assert value == -1
+            assert overflow > 0
+            assert error_set is False
+
+    def test_negative_overflow(self) -> None:
+        for func in (allotest.obj_as_i64_overflow, allotest.long_as_i64_overflow):
+            value, overflow, error_set = func(-(2**63) - 1)
+            assert value == -1
+            assert overflow < 0
+            assert error_set is False
+            value, overflow, error_set = func(-(2**100))
+            assert value == -1
+            assert overflow < 0
+            assert error_set is False
+
+    def test_non_int_type_error(self) -> None:
+        for func in (allotest.obj_as_i64_overflow, allotest.long_as_i64_overflow):
+            for bad in ("42", 3.14, None, object()):
+                with pytest.raises(TypeError, match="expected int"):
+                    func(bad)
+            # A caught TypeError does not leave an exception set.
+            assert func(7) == (7, 0, False)
+
+
 class TestList:
     """Test list operations."""
 

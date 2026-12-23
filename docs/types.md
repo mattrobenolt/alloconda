@@ -131,7 +131,9 @@ This table summarizes reference ownership for the public wrappers and helpers.
 | `Object.incref()` | Owned `Object` | Increfs | `deinit()` |
 | `py.Object.from(value)` | Owned `Object` | Creates a new reference; never consumes an owned wrapper argument (increfs it) | `deinit()` |
 | `Object.call(args)` | Owned `Object` | New reference | `deinit()` |
+| `Object.callKw(args, kwargs)` | Owned `Object` | New reference; arguments are not consumed | `deinit()` |
 | `Object.callMethod(name, args)` | Owned `Object` | New reference | `deinit()` |
+| `Object.callMethodKw(name, args, kwargs)` | Owned `Object` | New reference; method receiver and arguments are not consumed | `deinit()` |
 | `Object.getAttr(name)`, `Object.genericGetAttr(name)`, `Object.getAttrOrNull(name)` | Owned `Object` (`?Object` for `getAttrOrNull`) | New reference | `deinit()` when non-null |
 | `Object.str()`, `Object.repr()` | Owned `Object` | New reference | `deinit()` |
 | `Object.toPyObject()` (and `Bytes`/`ByteArray`/`List`/`Dict`/`Tuple`/`Set`/`FrozenSet.toPyObject()`) | Raw `*c.PyObject` | Owned wrapper transfers its reference without incref; borrowed wrapper is incref'd so the result is an owned reference | Do not use or `deinit()` an owned wrapper after transfer; a borrowed wrapper is unchanged |
@@ -150,7 +152,7 @@ This table summarizes reference ownership for the public wrappers and helpers.
 | `Set.contains`/`add`/`discard`/`clear`, `FrozenSet.contains`, `ByteArray.resize`/`appendSlice`/`clear` | Mutates or inspects container; keys/bytes are not consumed | Helper takes its own reference(s) | Caller still owns any wrapper arguments; keys are converted via `toPyNewRef` |
 | `ByteArray.slice()` | Borrowed mutable `[]u8` | No refcount change | Valid until the bytearray is resized, deinit'ed, or the GIL is released |
 | `Set.toSlice`, `FrozenSet.toSlice` | Owned `[]T` slice allocated with the supplied allocator | Copies elements via `fromPy` | Free with the same allocator; borrowed element views require the set to stay alive |
-| Helper arguments (`Object.setAttr`, `Object.call`, `callMethod`, `List.set`, `List.append`, `Tuple.set`, `Dict.setItem`, etc.) | Void or new result; arguments are not consumed | Helper takes its own reference(s) even when the call fails | Caller still owns and must `deinit()` its wrapper if owned |
+| Helper arguments (`Object.setAttr`, `Object.call`, `callMethod`, `callKw`, `callMethodKw`, `List.set`, `List.append`, `Tuple.set`, `Dict.setItem`, etc.) | Void or new result; arguments are not consumed | Helper takes its own reference(s) even when the call fails | Caller still owns and must `deinit()` its wrapper if owned |
 | `List.set`, `List.append`, `Tuple.set`, `Dict.setItem` | Void (mutates container) | Non-consuming; container takes its own reference(s), including on failure | Release the caller's own wrapper if owned |
 | `List.fromSlice`, `List.from`, `Tuple.fromSlice`, `Tuple.from`, `Dict.fromEntries` | Owned container | Non-consuming for element wrappers; creates its own references | `deinit()` the returned container; caller wrappers stay valid |
 | `py.BytesView.fromObject(obj)` | Owning view (incref'd bytes reference or exported buffer view) | Increfs bytes or exports a buffer view | `deinit()` once (releases the buffer or reference) |
@@ -623,7 +625,7 @@ const State = struct {
         py.clearOptional(&self.handle);
     }
 
-    pub fn traverse(self: *State, visit: py.c.visitproc, arg: ?*anyopaque) c_int {
+    pub fn traverse(self: *State, visit: py.VisitProc, arg: py.VisitArg) c_int {
         const rc = py.visitOptional(self.child, visit, arg);
         if (rc != 0) return rc;
         return py.visitOptional(self.handle, visit, arg);
@@ -670,7 +672,9 @@ release it in both `clear` and `deinit`.
   `traverse`, and `clear` are reserved names on payload types, and a hook with
   the wrong signature is a compile error (`fn (*Payload) void` for
   `init`/`deinit`/`clear`, and
-  `fn (*Payload, c.visitproc, ?*anyopaque) c_int` for `traverse`).
+  `fn (*Payload, py.VisitProc, py.VisitArg) c_int` for `traverse`).
+  `py.VisitProc` is the public alias for `c.visitproc` and `py.VisitArg`
+  aliases `?*anyopaque`, so traverse hooks do not need to import `py.c`.
 - `deinit` runs during `tp_dealloc` and must release every owned reference and
   native resource left in the payload. It must tolerate a zero-initialized
   payload (for example, if construction failed before `init`) and must be
@@ -695,8 +699,8 @@ release it in both `clear` and `deinit`.
   `?py.List`, `?py.Bytes`, and other optionals whose child type declares
   `deinit`; `?py.Buffer` does not qualify because `Buffer` uses `release()`).
 - `py.visit(obj, visit, arg)` and `py.visitOptional(obj, visit, arg)` handle the
-  null `visitproc` check and call `visit(obj.ptr, arg)`; they return 0 when the
-  visit function is null or the optional object is absent, and otherwise
+  null `py.VisitProc` check and call `visit(obj.ptr, arg)`; they return 0 when
+  the visit function is null or the optional object is absent, and otherwise
   propagate the visit return code.
 - A payload that owns Python references needs both `deinit` and
   `traverse`/`clear`. Defining `traverse`/`clear` without `deinit` leaks on
@@ -872,7 +876,7 @@ fn items(obj: py.Object) py.PyError!py.List {
 }
 ```
 
-## Object helpers: repr, equality, and NotImplemented
+## Object helpers: repr, equality, isinstance, and NotImplemented
 
 `Object.repr()` calls `PyObject_Repr` and returns an owned `py.Object` holding
 the representation string. `Object.equals(other)` calls
@@ -889,6 +893,51 @@ if (try value.equals(other)) {
 
 const not_impl = py.notImplemented();  // borrowed; do not deinit
 ```
+
+### Runtime type checks
+
+`Object.isInstance(py_type)` calls `PyObject_IsInstance` and returns a `bool`.
+`py_type` is an arbitrary runtime `py.Object` holding a Python type (or a tuple
+of types), so checks work with stdlib and application types as well as
+Zig-defined classes:
+
+```zig
+fn isUuid(value: py.Object) py.PyError!bool {
+    const uuid_mod = try py.importModule("uuid");
+    defer uuid_mod.deinit();
+    const uuid_type = try uuid_mod.getAttr("UUID");
+    defer uuid_type.deinit();
+    return value.isInstance(uuid_type);
+}
+```
+
+Non-type arguments raise `TypeError` as `error.PythonError`, and exceptions from
+a custom `__instancecheck__` propagate. `Class.isInstance(obj)` remains
+available for Zig class wrappers and checks against the generated class type;
+`Object.isInstance` is for runtime Python type objects.
+
+### Overflow-checked integer extraction
+
+`Object.asI64Overflow()` and `py.Long.asI64Overflow(obj)` extract a signed
+64-bit value and report overflow through `py.LongOverflow` instead of raising
+`OverflowError`:
+
+```zig
+const parsed = try value.asI64Overflow();
+if (parsed.overflow == 0) {
+    // parsed.value is the exact i64 value
+} else if (parsed.overflow > 0) {
+    // Python int is greater than std.math.maxInt(i64); parsed.value is -1
+} else {
+    // Python int is less than std.math.minInt(i64); parsed.value is -1
+}
+```
+
+`py.LongOverflow` has `value: i64` and `overflow: c_int` fields. `overflow` is
+0 for in-range values, positive for positive overflow, and negative for
+negative overflow; overflow does not set a Python exception. Non-int inputs
+raise `TypeError` as `error.PythonError`. Use `value.as(i64)` when an
+`OverflowError` is preferred.
 
 ## Type annotations for object returns
 
@@ -915,6 +964,9 @@ protocols, aliases, and generics. See [Type stubs](zig-api.md#type-stubs-pyi) an
 
 ## Calling Python objects
 
+`Object.call` and `Object.callMethod` pass positional arguments as a Zig tuple
+literal and propagate Python exceptions as `error.PythonError`:
+
 ```zig
 // Call with no arguments
 const result = try callable.call(.{});
@@ -932,3 +984,49 @@ defer upper.deinit();
 const result = try obj.callMethod("format", .{value1, value2});
 defer result.deinit();
 ```
+
+`Object.callKw(args, kwargs)` and `Object.callMethodKw(name, args, kwargs)` add
+keyword arguments. `args` is still a tuple literal (use `.{}` for no positional
+arguments). `kwargs` can be a named struct literal, a `py.Dict`, a `py.Object`
+holding a dict, or `.{}` for no keyword arguments:
+
+```zig
+// Keyword constructor: uuid.UUID(bytes=...)
+const uuid_mod = try py.importModule("uuid");
+defer uuid_mod.deinit();
+const uuid_type = try uuid_mod.getAttr("UUID");
+defer uuid_type.deinit();
+const value = try uuid_type.callKw(.{}, .{ .bytes = raw_bytes });
+defer value.deinit();
+
+// Positional and keyword arguments: datetime.datetime(2024, 1, 2, tzinfo=...)
+const datetime_mod = try py.importModule("datetime");
+defer datetime_mod.deinit();
+const datetime_type = try datetime_mod.getAttr("datetime");
+defer datetime_type.deinit();
+const moment = try datetime_type.callKw(.{ 2024, 1, 2 }, .{ .tzinfo = tzinfo });
+defer moment.deinit();
+
+// Keyword method call with a struct literal
+const parts = try text.callMethodKw("split", .{}, .{ .sep = "," });
+defer parts.deinit();
+
+// Keyword method call with an existing dict wrapper
+var kwargs: py.Dict = try .init();
+defer kwargs.deinit();
+try kwargs.setItem("sep", ",");
+const other = try text.callMethodKw("split", .{}, kwargs);
+defer other.deinit();
+```
+
+Struct fields become Python keyword names and convert through `toPyNewRef`, so
+wrapper values are never consumed. Optional (`?T`) struct fields whose value is
+`null` are omitted from the keyword dict; use a `py.Dict` or a non-optional
+field containing `py.none()` when an explicit `None` keyword value is required.
+A `py.Dict` or `py.Object` passed as `kwargs` is also not consumed, and the
+returned `Object` is owned. Invalid keyword names, wrong argument counts,
+missing methods, non-dict keyword containers, and exceptions raised by the
+callable propagate as `error.PythonError` with the Python exception set. The
+low-level building block is `py.ffi.PyObject.call(obj, args, kwargs)`, which
+wraps `PyObject_Call` with a positional tuple and an optional keyword dict or
+`null`.

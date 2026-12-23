@@ -1,5 +1,9 @@
 """Tests for Object operations, callables, and attributes."""
 
+import datetime
+import sys
+import uuid
+
 import pytest
 
 import allotest
@@ -57,6 +61,85 @@ class TestObjCall:
     def test_call_wrong_arg_count(self) -> None:
         with pytest.raises(TypeError):
             allotest.obj_call1(lambda: 1, "unused")
+
+
+class TestObjCallKw:
+    """Test calling Python objects with keyword arguments."""
+
+    def test_callkw_empty(self) -> None:
+        assert allotest.obj_callkw0(lambda: 42) == 42
+
+    def test_callkw_keyword_only(self) -> None:
+        def capture(*, value: int) -> int:
+            return value
+
+        assert allotest.obj_callkw1(capture, 42) == 42
+
+    def test_callkw_positional_and_keyword(self) -> None:
+        def combine(positional: int, *, keyword: int) -> int:
+            return positional + keyword
+
+        assert allotest.obj_callkw_mixed(combine, 40, 2) == 42
+
+    def test_callkw_omits_null_optional_fields(self) -> None:
+        assert allotest.obj_callkw_optional(allotest.kwargs_collect, 5, None) == {
+            "required": 5
+        }
+        assert allotest.obj_callkw_optional(allotest.kwargs_collect, 5, 6) == {
+            "required": 5,
+            "optional": 6,
+        }
+
+    def test_callkw_dict_kwargs(self) -> None:
+        def capture(**kwargs: object) -> dict[str, object]:
+            return kwargs
+
+        kwargs = {"a": 1, "b": "two"}
+        assert allotest.obj_callkw_dict(capture, kwargs) == kwargs
+        assert kwargs == {"a": 1, "b": "two"}
+
+    def test_callkw_object_kwargs(self) -> None:
+        def capture(**kwargs: object) -> dict[str, object]:
+            return kwargs
+
+        assert allotest.obj_callkw_object_kwargs(capture, {"x": 10}) == {"x": 10}
+        with pytest.raises(TypeError, match="expected dict"):
+            allotest.obj_callkw_object_kwargs(capture, 42)
+
+    def test_callkw_does_not_consume_owned_wrapper(self) -> None:
+        def capture(positional: int, *, value: int) -> tuple[int, int]:
+            return positional, value
+
+        first, second, preserved = allotest.obj_callkw_owned(capture)
+        assert first == (1000011, 1000011)
+        assert second == (1000011, 1000011)
+        assert preserved == 1000011
+
+    def test_callkw_result_refcount(self) -> None:
+        sentinel = object()
+        before = sys.getrefcount(sentinel)
+        result = allotest.obj_callkw1(lambda *, value: value, sentinel)
+        assert result is sentinel
+        assert sys.getrefcount(sentinel) == before + 1
+        del result
+        assert sys.getrefcount(sentinel) == before
+
+    def test_callkw_errors(self) -> None:
+        with pytest.raises(TypeError):
+            allotest.obj_callkw0(42)
+        with pytest.raises(TypeError):
+            allotest.obj_callkw1(lambda: 1, 1)
+        with pytest.raises(TypeError):
+            allotest.obj_callkw_mixed(lambda positional: positional, 1, 2)
+
+        def boom(*, value: int) -> None:
+            del value
+            raise ValueError("kw boom")
+
+        with pytest.raises(ValueError, match="kw boom"):
+            allotest.obj_callkw1(boom, 1)
+        # Subsequent calls still work after propagated exceptions.
+        assert allotest.obj_callkw1(lambda *, value: value, 7) == 7
 
 
 class TestObjAttributes:
@@ -164,6 +247,39 @@ class TestObjMethods:
     def test_callmethod_wrong_args(self) -> None:
         with pytest.raises(TypeError):
             allotest.obj_callmethod1("hello", "upper", "unused")
+
+
+class TestObjCallMethodKw:
+    """Test calling Python methods with keyword arguments."""
+
+    def test_callmethodkw_no_kwargs(self) -> None:
+        class Target:
+            def capture(self, *, value: int | None = None) -> int | None:
+                return value
+
+        assert allotest.obj_callmethodkw0(Target(), "capture") is None
+
+    def test_callmethodkw_keyword(self) -> None:
+        class Target:
+            def capture(
+                self, *, value: int | None = None, extra: int | None = None
+            ) -> tuple[int | None, int | None]:
+                return value, extra
+
+        assert allotest.obj_callmethodkw1(Target(), "capture", 42) == (42, None)
+
+    def test_callmethodkw_mixed(self) -> None:
+        class Target:
+            def combine(self, positional: int, *, keyword: int) -> int:
+                return positional + keyword
+
+        assert allotest.obj_callmethodkw_mixed(Target(), "combine", 40, 2) == 42
+
+    def test_callmethodkw_errors(self) -> None:
+        with pytest.raises(AttributeError):
+            allotest.obj_callmethodkw1("hello", "missing", 1)
+        with pytest.raises(TypeError):
+            allotest.obj_callmethodkw1("hello", "upper", 1)
 
 
 class TestIsCallable:
@@ -292,6 +408,81 @@ class TestTypeChecks:
         assert allotest.is_dict({"a": 1}) is True
         assert allotest.is_dict([]) is False
         assert allotest.is_dict("hello") is False
+
+
+class TestIsInstance:
+    """Test Object.isInstance against runtime Python types."""
+
+    def test_true_and_false(self) -> None:
+        assert allotest.obj_is_instance(1, int) is True
+        assert allotest.obj_is_instance(1, str) is False
+        assert allotest.obj_is_instance("hello", str) is True
+        assert allotest.obj_is_instance(None, type(None)) is True
+
+    def test_subclasses(self) -> None:
+        class MyInt(int):
+            pass
+
+        class MyList(list):
+            pass
+
+        assert allotest.obj_is_instance(True, int) is True
+        assert allotest.obj_is_instance(1, bool) is False
+        assert allotest.obj_is_instance(MyInt(1), int) is True
+        assert allotest.obj_is_instance(MyInt(1), MyInt) is True
+        values = MyList([1, 2])
+        assert allotest.obj_is_instance(values, list) is True
+        assert allotest.obj_is_instance(values, MyList) is True
+        assert allotest.obj_is_instance([1, 2], MyList) is False
+
+    def test_runtime_stdlib_types(self) -> None:
+        moment = datetime.datetime(2024, 1, 2)
+        assert allotest.obj_is_instance(moment, datetime.datetime) is True
+        assert allotest.obj_is_instance(moment, datetime.date) is True
+        assert (
+            allotest.obj_is_instance(datetime.date(2024, 1, 2), datetime.datetime)
+            is False
+        )
+        value = uuid.UUID(bytes=bytes(range(16)))
+        assert allotest.obj_is_instance(value, uuid.UUID) is True
+        assert allotest.obj_is_instance(value, str) is False
+
+    def test_zig_classes(self) -> None:
+        assert (
+            allotest.obj_is_instance(allotest.PayloadBox(1), allotest.PayloadBox)
+            is True
+        )
+        assert allotest.obj_is_instance(allotest.Adder(), allotest.PayloadBox) is False
+
+        class PyAdder(allotest.BaseAdder):
+            pass
+
+        assert allotest.obj_is_instance(PyAdder(), allotest.BaseAdder) is True
+        assert allotest.obj_is_instance(PyAdder(), allotest.Adder) is False
+
+    def test_tuple_of_types(self) -> None:
+        assert allotest.obj_is_instance(1, (int, str)) is True
+        assert allotest.obj_is_instance(1.5, (int, str)) is False
+
+    def test_non_type_raises_type_error(self) -> None:
+        with pytest.raises(TypeError):
+            allotest.obj_is_instance(1, 42)
+        with pytest.raises(TypeError):
+            allotest.obj_is_instance("x", "int")
+        assert allotest.obj_is_instance(1, int) is True
+
+    def test_custom_instancecheck_error_propagates(self) -> None:
+        class Meta(type):
+            def __instancecheck__(cls, instance: object) -> bool:
+                del cls, instance
+                raise ValueError("instancecheck boom")
+
+        class Weird(metaclass=Meta):
+            pass
+
+        with pytest.raises(ValueError, match="instancecheck boom"):
+            allotest.obj_is_instance(1, Weird)
+        assert allotest.obj_is_instance(1, int) is True
 
 
 class TestObjectReprAndEquals:

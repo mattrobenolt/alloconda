@@ -15,6 +15,12 @@ pub const allocator = heap.c_allocator;
 /// Python C API bindings translated from Python.h at build time.
 pub const c = @import("python_c");
 
+/// Opaque context pointer passed to a GC traverse hook.
+pub const VisitArg = ?*anyopaque;
+
+/// C callback type for GC traverse hooks (`visitproc`).
+pub const VisitProc = ?*const fn ([*c]c.PyObject, VisitArg) callconv(.c) c_int;
+
 /// Python memory allocator domain selected by the allocator factories below.
 pub const PyMemDomain = enum {
     /// `PyMem_RawMalloc`/`PyMem_RawRealloc`/`PyMem_RawFree`: thread-safe and
@@ -323,6 +329,27 @@ pub const PyObject = struct {
         return objectOrError(c.PyObject_CallObject(obj, args));
     }
 
+    /// New reference: call `PyObject_Call` with a positional tuple and an
+    /// optional keyword dictionary. Pass `null` for `kwargs` when there are no
+    /// keyword arguments.
+    pub inline fn call(
+        obj: *c.PyObject,
+        args: *c.PyObject,
+        kwargs: ?*c.PyObject,
+    ) !*c.PyObject {
+        return objectOrError(c.PyObject_Call(obj, args, kwargs));
+    }
+
+    /// Return true if `obj` is an instance of `cls` or a subclass.
+    ///
+    /// Propagates `TypeError` for non-type arguments and errors raised by a
+    /// custom `__instancecheck__` as `error.PythonError`.
+    pub inline fn isInstance(obj: *c.PyObject, cls: *c.PyObject) !bool {
+        const result = c.PyObject_IsInstance(obj, cls);
+        if (result < 0) return error.PythonError;
+        return result != 0;
+    }
+
     /// New reference.
     pub inline fn getAttrString(obj: *c.PyObject, name: [:0]const u8) !*c.PyObject {
         return objectOrError(c.PyObject_GetAttrString(obj, @ptrCast(name.ptr)));
@@ -558,7 +585,7 @@ pub fn checkedPayloadPtr(comptime Payload: type, obj: *c.PyObject) errors.PyErro
 /// C API analog: PyObject_VisitManagedDict / PyObject_ClearManagedDict helpers.
 pub const PyManagedDict = if (@hasDecl(c, "PyObject_VisitManagedDict"))
     struct {
-        pub inline fn visit(obj: *c.PyObject, visitfn: c.visitproc, arg: ?*anyopaque) c_int {
+        pub inline fn visit(obj: *c.PyObject, visitfn: VisitProc, arg: VisitArg) c_int {
             return c.PyObject_VisitManagedDict(obj, visitfn, arg);
         }
 
@@ -568,7 +595,7 @@ pub const PyManagedDict = if (@hasDecl(c, "PyObject_VisitManagedDict"))
     }
 else if (@hasDecl(c, "_PyObject_VisitManagedDict"))
     struct {
-        pub inline fn visit(obj: *c.PyObject, visitfn: c.visitproc, arg: ?*anyopaque) c_int {
+        pub inline fn visit(obj: *c.PyObject, visitfn: VisitProc, arg: VisitArg) c_int {
             return c._PyObject_VisitManagedDict(obj, visitfn, arg);
         }
 
@@ -578,7 +605,7 @@ else if (@hasDecl(c, "_PyObject_VisitManagedDict"))
     }
 else
     struct {
-        pub inline fn visit(_: *c.PyObject, _: c.visitproc, _: ?*anyopaque) c_int {
+        pub inline fn visit(_: *c.PyObject, _: VisitProc, _: VisitArg) c_int {
             return 0;
         }
 
@@ -906,6 +933,17 @@ pub const PyMemoryView = struct {
     }
 };
 
+/// Result of extracting a Python `int` as `i64` with overflow reporting.
+///
+/// `overflow` is 0 when `value` fits in `i64`, positive when the Python int is
+/// greater than `std.math.maxInt(i64)`, and negative when it is less than
+/// `std.math.minInt(i64)`. On overflow `value` is -1 and no Python exception
+/// is set.
+pub const LongOverflow = struct {
+    value: i64,
+    overflow: c_int,
+};
+
 /// C API analog: PyLong_* helpers.
 pub const PyLong = struct {
     pub inline fn asLongLong(obj: *c.PyObject) !i64 {
@@ -920,7 +958,7 @@ pub const PyLong = struct {
         return @intCast(value);
     }
 
-    pub inline fn asLongLongAndOverflow(obj: *c.PyObject) !struct { value: i64, overflow: c_int } {
+    pub inline fn asLongLongAndOverflow(obj: *c.PyObject) !LongOverflow {
         var overflow: c_int = 0;
         const value = c.PyLong_AsLongLongAndOverflow(obj, &overflow);
         try errors.reraise();

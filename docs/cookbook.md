@@ -208,7 +208,7 @@ const StreamState = struct {
         self.teardown();
     }
 
-    pub fn traverse(self: *StreamState, visit: py.c.visitproc, arg: ?*anyopaque) c_int {
+    pub fn traverse(self: *StreamState, visit: py.VisitProc, arg: py.VisitArg) c_int {
         const rc = py.visitOptional(self.loop, visit, arg);
         if (rc != 0) return rc;
         const rc2 = py.visitOptional(self.future, visit, arg);
@@ -446,7 +446,7 @@ const State = struct {
         py.clearOptional(&self.owner);
     }
 
-    pub fn traverse(self: *State, visit: py.c.visitproc, arg: ?*anyopaque) c_int {
+    pub fn traverse(self: *State, visit: py.VisitProc, arg: py.VisitArg) c_int {
         if (self.stream) |stream| {
             const rc = py.visit(stream.obj, visit, arg);
             if (rc != 0) return rc;

@@ -1,6 +1,8 @@
 """Tests for Python interop: imports and method calls."""
 
+import datetime
 import math
+import uuid
 
 import pytest
 
@@ -72,6 +74,30 @@ class TestCallUpper:
         result = allotest.call_upper(s)
         assert result == "A" * 1000
         assert len(result) == 1000
+
+
+class TestKeywordConstructors:
+    """Test keyword constructor calls through Object.callKw."""
+
+    def test_uuid_from_bytes(self) -> None:
+        raw = bytes(range(16))
+        result = allotest.make_uuid_from_bytes(raw)
+        assert result == uuid.UUID(bytes=raw)
+        assert isinstance(result, uuid.UUID)
+
+    def test_uuid_from_bytes_propagates_error(self) -> None:
+        with pytest.raises(ValueError):
+            allotest.make_uuid_from_bytes(b"short")
+
+    def test_datetime_with_tzinfo(self) -> None:
+        result = allotest.make_datetime_with_tzinfo(2024, 1, 2, datetime.UTC)
+        expected = datetime.datetime(2024, 1, 2, tzinfo=datetime.UTC)
+        assert result == expected
+        assert result.tzinfo is datetime.UTC
+
+    def test_datetime_with_invalid_tzinfo_propagates(self) -> None:
+        with pytest.raises(TypeError):
+            allotest.make_datetime_with_tzinfo(2024, 1, 2, 42)
 
 
 class TestMethodCallChaining:

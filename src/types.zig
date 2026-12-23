@@ -10,6 +10,7 @@ const raise = errors.raise;
 const raiseFmt = errors.raiseFmt;
 const ffi = @import("ffi.zig");
 const c = ffi.c;
+const LongOverflow = ffi.LongOverflow;
 const PyBool = ffi.PyBool;
 const PyBuffer = ffi.PyBuffer;
 const PyByteArray = ffi.PyByteArray;
@@ -29,6 +30,8 @@ const PySet = ffi.PySet;
 const PyTuple = ffi.PyTuple;
 const PyType = ffi.PyType;
 const PyUnicode = ffi.PyUnicode;
+const VisitArg = ffi.VisitArg;
+const VisitProc = ffi.VisitProc;
 const math = @import("math.zig");
 
 /// Wrapper for a Python object with ownership tracking.
@@ -73,6 +76,15 @@ pub const Object = struct {
     /// Convert to a Zig value.
     pub fn as(self: Object, comptime T: type) PyError!T {
         return fromPy(T, self.ptr);
+    }
+
+    /// Extract a signed 64-bit integer and report overflow without raising.
+    ///
+    /// Returns `error.PythonError` with `TypeError` set for non-int values.
+    /// For ints outside the `i64` range, `overflow` is positive or negative,
+    /// `value` is -1, and no Python exception is set.
+    pub fn asI64Overflow(self: Object) PyError!LongOverflow {
+        return Long.asI64Overflow(self);
     }
 
     /// Convert a Zig value into a new Python object.
@@ -183,6 +195,15 @@ pub const Object = struct {
         return checkBuffer(self.ptr);
     }
 
+    /// Return true if this object is an instance of `py_type` or a subclass.
+    ///
+    /// `py_type` may be any runtime Python type object (or a tuple of types,
+    /// as accepted by `isinstance`). Non-type arguments raise `TypeError`;
+    /// errors from a custom `__instancecheck__` propagate.
+    pub fn isInstance(self: Object, py_type: Object) PyError!bool {
+        return PyObject.isInstance(self.ptr, py_type.ptr);
+    }
+
     /// Check if this object is a dataclass (type or instance).
     pub fn isDataclass(self: Object) PyError!bool {
         const dataclasses_mod = dataclasses();
@@ -248,6 +269,28 @@ pub const Object = struct {
         return .owned(try PyObject.callObject(self.ptr, tuple));
     }
 
+    /// Call with positional arguments from a Zig tuple and keyword arguments
+    /// from a named struct literal or `py.Dict`.
+    ///
+    /// `args` must be a tuple literal (use `.{}` for no positional arguments).
+    /// `kwargs` may be:
+    /// - a named struct literal: field names become Python keyword names,
+    ///   values convert through `toPyNewRef`, and optional (`?T`) fields whose
+    ///   value is `null` are omitted from the keyword dict.
+    /// - a `py.Dict` or `py.Object` holding a dict.
+    /// - `.{}` (empty tuple) for no keyword arguments.
+    ///
+    /// Arguments are converted with new references and are never consumed.
+    /// The returned `Object` is owned; Python exceptions propagate as
+    /// `error.PythonError`.
+    pub fn callKw(self: Object, args: anytype, kwargs: anytype) PyError!Object {
+        const tuple = try buildCallArgsTuple(args);
+        defer PyObject.decRef(tuple);
+        const kwargs_obj = try buildCallKwargs(kwargs);
+        defer kwargs_obj.deinit();
+        return .owned(try PyObject.call(self.ptr, tuple, kwargs_obj.ptr));
+    }
+
     /// Create a new instance of a type object via PyType_GenericNew.
     pub fn newInstance(self: Object, args: ?Object, kwargs: ?Object) PyError!Object {
         const type_obj: *c.PyTypeObject = @ptrCast(@alignCast(self.ptr));
@@ -300,6 +343,21 @@ pub const Object = struct {
         const meth = try self.getAttr(name);
         defer meth.deinit();
         return meth.call(args);
+    }
+
+    /// Call a method with positional arguments from a Zig tuple and keyword
+    /// arguments from a named struct literal or `py.Dict`.
+    ///
+    /// Behaves like `callMethod` with the keyword handling of `callKw`.
+    pub fn callMethodKw(
+        self: Object,
+        name: [:0]const u8,
+        args: anytype,
+        kwargs: anytype,
+    ) PyError!Object {
+        const meth = try self.getAttr(name);
+        defer meth.deinit();
+        return meth.callKw(args, kwargs);
     }
 };
 
@@ -1550,6 +1608,17 @@ pub const Long = union(enum) {
     pub fn unsignedMask(obj: Object) PyError!u64 {
         if (!obj.isLong()) return raise(.TypeError, "expected int");
         return PyLong.asUnsignedLongLongMask(obj.ptr);
+    }
+
+    /// Parse a Python int as a signed 64-bit value, reporting overflow instead
+    /// of raising `OverflowError`.
+    ///
+    /// Non-int inputs raise `TypeError`. Ints outside the `i64` range return a
+    /// `LongOverflow` with a nonzero `overflow`, `value` set to -1, and no
+    /// Python exception set.
+    pub fn asI64Overflow(obj: Object) PyError!LongOverflow {
+        if (!obj.isLong()) return raise(.TypeError, "expected int");
+        return PyLong.asLongLongAndOverflow(obj.ptr);
     }
 
     pub fn toPyObject(value: Long) PyError!*c.PyObject {
@@ -3108,6 +3177,74 @@ fn iterateToSlice(comptime T: type, obj: *c.PyObject, allocator: Allocator) PyEr
     return values.toOwnedSlice(allocator) catch return raise(.MemoryError, "out of memory");
 }
 
+// ============================================================================
+// Object call helpers
+// ============================================================================
+
+fn buildCallArgsTuple(args: anytype) PyError!*c.PyObject {
+    const Args = @TypeOf(args);
+    const info = @typeInfo(Args);
+    if (info != .@"struct" or !info.@"struct".is_tuple) {
+        @compileError("callKw() expects args to be a tuple literal");
+    }
+    const field_names = info.@"struct".field_names;
+    const field_types = info.@"struct".field_types;
+    const tuple = try PyTuple.new(field_names.len);
+    errdefer PyObject.decRef(tuple);
+    inline for (field_names, field_types, 0..) |field_name, field_type, i| {
+        const item = try toPyNewRef(field_type, @field(args, field_name));
+        // PyTuple_SetItem steals the reference, including on error.
+        try PyTuple.setItem(tuple, i, item);
+    }
+    return tuple;
+}
+
+fn setKwarg(dict: *c.PyObject, comptime name: []const u8, value: anytype) PyError!void {
+    const value_obj = try toPyNewRef(@TypeOf(value), value);
+    defer PyObject.decRef(value_obj);
+    const key: [:0]const u8 = comptime ffi.cstr(name);
+    try PyDict.setItemString(dict, key, value_obj);
+}
+
+fn buildStructKwargs(kwargs: anytype) PyError!Object {
+    const Kwargs = @TypeOf(kwargs);
+    const info = @typeInfo(Kwargs);
+    if (info != .@"struct") {
+        @compileError("callKw() expects kwargs as a named struct literal, py.Dict, or .{}");
+    }
+    const st = info.@"struct";
+    if (st.is_tuple and st.field_names.len != 0) {
+        @compileError("callKw() expects kwargs as a named struct literal, py.Dict, or .{}");
+    }
+    var dict: Dict = try .init();
+    errdefer dict.deinit();
+    inline for (st.field_names, st.field_types, st.field_attrs) |field_name, field_type, attrs| {
+        if (comptime !attrs.@"comptime") {
+            const value = @field(kwargs, field_name);
+            if (comptime isOptionalType(field_type)) {
+                if (value) |inner| {
+                    try setKwarg(dict.obj.ptr, field_name, inner);
+                }
+            } else {
+                try setKwarg(dict.obj.ptr, field_name, value);
+            }
+        }
+    }
+    return dict.obj;
+}
+
+fn buildCallKwargs(kwargs: anytype) PyError!Object {
+    const Kwargs = @TypeOf(kwargs);
+    return switch (Kwargs) {
+        Dict => kwargs.obj.incref(),
+        Object => blk: {
+            if (!kwargs.isDict()) return raise(.TypeError, "expected dict");
+            break :blk kwargs.incref();
+        },
+        else => buildStructKwargs(kwargs),
+    };
+}
+
 /// Borrow Python None as an Object.
 pub fn none() Object {
     return .borrowed(ffi.pyNone());
@@ -3122,7 +3259,7 @@ pub fn notImplemented() Object {
 ///
 /// Returns 0 when `visit_fn` is null; otherwise calls `visit_fn(obj.ptr, arg)`
 /// and propagates its return code.
-pub fn visit(obj: Object, visit_fn: c.visitproc, arg: ?*anyopaque) c_int {
+pub fn visit(obj: Object, visit_fn: VisitProc, arg: VisitArg) c_int {
     const visit_cb = visit_fn orelse return 0;
     return visit_cb(obj.ptr, arg);
 }
@@ -3130,7 +3267,7 @@ pub fn visit(obj: Object, visit_fn: c.visitproc, arg: ?*anyopaque) c_int {
 /// Visit an optional object from a GC `traverse` hook.
 ///
 /// Returns 0 when the object is absent or `visit_fn` is null.
-pub fn visitOptional(obj: ?Object, visit_fn: c.visitproc, arg: ?*anyopaque) c_int {
+pub fn visitOptional(obj: ?Object, visit_fn: VisitProc, arg: VisitArg) c_int {
     const value = obj orelse return 0;
     return visit(value, visit_fn, arg);
 }
@@ -3175,9 +3312,9 @@ pub fn isOptionalType(comptime T: type) bool {
 test "visit helpers handle null callbacks and optional objects" {
     const Probe = struct {
         var calls: usize = 0;
-        var last_arg: ?*anyopaque = null;
+        var last_arg: VisitArg = null;
 
-        fn callback(_: [*c]c.PyObject, arg: ?*anyopaque) callconv(.c) c_int {
+        fn callback(_: [*c]c.PyObject, arg: VisitArg) callconv(.c) c_int {
             calls += 1;
             last_arg = arg;
             return 1;
@@ -3190,7 +3327,7 @@ test "visit helpers handle null callbacks and optional objects" {
     const dummy: *c.PyObject = @ptrFromInt(@alignOf(c.PyObject));
     const obj: Object = .borrowed(dummy);
     var marker: u8 = 0;
-    const arg: ?*anyopaque = @ptrCast(&marker);
+    const arg: VisitArg = @ptrCast(&marker);
 
     try std.testing.expectEqual(@as(c_int, 0), visit(obj, null, arg));
     try std.testing.expectEqual(@as(c_int, 0), visitOptional(null, Probe.callback, arg));

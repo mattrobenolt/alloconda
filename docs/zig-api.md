@@ -928,6 +928,10 @@ Generated class wrappers also provide instance and payload checks:
 
 - `Class.isInstance(obj: py.Object) bool` returns true when `obj` is an
   instance of the class or a subclass, using `PyType_IsSubtype`.
+- `Object.isInstance(py_type: py.Object) PyError!bool` checks an object against
+  any runtime Python type object (or tuple of types), including stdlib types
+  and Zig classes, using `PyObject_IsInstance`. Non-type arguments raise
+  `TypeError`, and errors from a custom `__instancecheck__` propagate.
 - `Class.payloadFromOrNull(obj: py.Object) ?*Payload` returns the payload
   pointer for instances (including subclasses) and `null` for other objects
   without raising an exception. It is available only for classes declared with
@@ -1116,7 +1120,7 @@ const TokenState = struct {
         py.clearOptional(&self.source);
     }
 
-    pub fn traverse(self: *TokenState, visit: py.c.visitproc, arg: ?*anyopaque) c_int {
+    pub fn traverse(self: *TokenState, visit: py.VisitProc, arg: py.VisitArg) c_int {
         return py.visitOptional(self.source, visit, arg);
     }
 
@@ -1197,7 +1201,7 @@ const State = struct {
         self.* = undefined;
     }
 
-    pub fn traverse(self: *State, visit: py.c.visitproc, arg: ?*anyopaque) c_int {
+    pub fn traverse(self: *State, visit: py.VisitProc, arg: py.VisitArg) c_int {
         return py.visitOptional(self.child, visit, arg);
     }
 
@@ -1211,7 +1215,9 @@ const State = struct {
   `init`, `deinit`, `traverse`, and `clear` are reserved on payload types.
   Declaring `init`, `deinit`, or `clear` with a signature other than
   `fn (*Payload) void`, or `traverse` with a signature other than
-  `fn (*Payload, c.visitproc, ?*anyopaque) c_int`, is a compile error.
+  `fn (*Payload, py.VisitProc, py.VisitArg) c_int`, is a compile error.
+  `py.VisitProc` is the public alias for `c.visitproc` and `py.VisitArg`
+  aliases `?*anyopaque`.
 - `init` runs after a new instance's payload storage is allocated and zeroed
   on the `tp_new` path (and in `Class.new()`). It does not run for
   `Class.newWithPayload`, because the supplied value is already initialized.
@@ -1524,9 +1530,38 @@ fn copyBytes(value: py.StrOrBytes) !py.Bytes {
 `py.Sequence` wraps
 `PySequence_Fast` for list/tuple iteration, `py.Iterator` wraps
 `PyObject_GetIter`/`PyIter_Next`, and `Object.mappingItems()` wraps
-`PyMapping_Items`. In payload `traverse` hooks, `py.visit(obj, visit, arg)` and
-`py.visitOptional(obj, visit, arg)` handle the null `visitproc` check and
-propagate the visit return code.
+`PyMapping_Items`. In payload `traverse` hooks, use the public `py.VisitProc`
+and `py.VisitArg` aliases in the hook signature, then call
+`py.visit(obj, visit, arg)` and `py.visitOptional(obj, visit, arg)`; they handle
+the null callback check and propagate the visit return code. `py.VisitProc`
+aliases `c.visitproc` and `py.VisitArg` aliases `?*anyopaque`.
+
+`Object.callKw(args, kwargs)` and `Object.callMethodKw(name, args, kwargs)` call
+with positional arguments from a tuple literal and keyword arguments from a
+named struct literal (field names become keyword names; optional null fields
+are omitted) or a `py.Dict`/`py.Object` holding a dict. Arguments are not
+consumed, results are owned, and exceptions propagate:
+
+```zig
+const parsed = try text.callMethodKw("split", .{}, .{ .sep = "," });
+defer parsed.deinit();
+
+const uuid_mod = try py.importModule("uuid");
+defer uuid_mod.deinit();
+const uuid_type = try uuid_mod.getAttr("UUID");
+defer uuid_type.deinit();
+const value = try uuid_type.callKw(.{}, .{ .bytes = raw_bytes });
+defer value.deinit();
+```
+
+`Object.isInstance(py_type)` calls `PyObject_IsInstance` against any runtime
+Python type object (or tuple of types) and returns `bool`, propagating
+`TypeError` for non-types and errors from `__instancecheck__`. For
+overflow-checked integer extraction, `Object.asI64Overflow()` and
+`py.Long.asI64Overflow(obj)` return `py.LongOverflow` with `value: i64` and
+`overflow: c_int` (0 in range, positive/negative on overflow, with no Python
+exception set); non-int inputs raise `TypeError`. The lower-level
+`py.ffi.PyObject.call(obj, args, kwargs)` wraps `PyObject_Call` directly.
 
 ## Richer type conversions
 

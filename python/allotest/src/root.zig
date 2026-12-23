@@ -156,6 +156,14 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
         .returns = "str | None",
     }),
     .int64_or_uint64 = py.function(int64OrUint64, .{ .doc = "Parse int as signed/unsigned 64-bit" }),
+    .obj_as_i64_overflow = py.function(
+        objAsI64Overflow,
+        .{ .doc = "Extract i64 via Object.asI64Overflow and report overflow and error state", .args = &.{"value"} },
+    ),
+    .long_as_i64_overflow = py.function(
+        longAsI64Overflow,
+        .{ .doc = "Extract i64 via Long.asI64Overflow and report overflow and error state", .args = &.{"value"} },
+    ),
     .mask_u32 = py.function(maskU32, .{ .doc = "Mask int to u32" }),
     .mask_u64 = py.function(maskU64, .{ .doc = "Mask int to u64" }),
     // TODO: BigInt/Int disabled for now; revisit once allocator boundary is explicit.
@@ -303,6 +311,40 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .obj_call0 = py.function(objCall0, .{ .doc = "Call object with no args" }),
     .obj_call1 = py.function(objCall1, .{ .doc = "Call object with one arg" }),
     .obj_call2 = py.function(objCall2, .{ .doc = "Call object with two args" }),
+    .obj_callkw0 = py.function(
+        objCallKw0,
+        .{ .doc = "Call object with empty positional and keyword arguments", .args = &.{"obj"} },
+    ),
+    .obj_callkw1 = py.function(
+        objCallKw1,
+        .{ .doc = "Call object with a keyword argument", .args = &.{ "obj", "value" } },
+    ),
+    .obj_callkw_mixed = py.function(
+        objCallKwMixed,
+        .{
+            .doc = "Call object with one positional and one keyword argument",
+            .args = &.{ "obj", "positional", "keyword" },
+        },
+    ),
+    .obj_callkw_optional = py.function(
+        objCallKwOptional,
+        .{
+            .doc = "Call object with a keyword struct containing optional null fields",
+            .args = &.{ "obj", "required", "optional" },
+        },
+    ),
+    .obj_callkw_dict = py.function(
+        objCallKwDict,
+        .{ .doc = "Call object with keyword arguments from a py.Dict", .args = &.{ "obj", "kwargs" } },
+    ),
+    .obj_callkw_object_kwargs = py.function(
+        objCallKwObjectKwargs,
+        .{ .doc = "Call object with keyword arguments from an Object holding a dict", .args = &.{ "obj", "kwargs" } },
+    ),
+    .obj_callkw_owned = py.function(
+        objCallKwOwned,
+        .{ .doc = "Pass an owned wrapper as positional and keyword argument twice", .args = &.{"obj"} },
+    ),
     .obj_getattr = py.function(objGetattr, .{ .doc = "Get attribute from object" }),
     .obj_setattr = py.function(objSetattr, .{ .doc = "Set attribute on object" }),
     .obj_setattr_owned = py.function(
@@ -379,6 +421,21 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     ),
     .obj_callmethod0 = py.function(objCallmethod0, .{ .doc = "Call method with no args" }),
     .obj_callmethod1 = py.function(objCallmethod1, .{ .doc = "Call method with one arg" }),
+    .obj_callmethodkw0 = py.function(
+        objCallMethodKw0,
+        .{ .doc = "Call method with empty positional and keyword arguments", .args = &.{ "obj", "name" } },
+    ),
+    .obj_callmethodkw1 = py.function(
+        objCallMethodKw1,
+        .{ .doc = "Call method with a keyword argument", .args = &.{ "obj", "name", "value" } },
+    ),
+    .obj_callmethodkw_mixed = py.function(
+        objCallMethodKwMixed,
+        .{
+            .doc = "Call method with one positional and one keyword argument",
+            .args = &.{ "obj", "name", "positional", "keyword" },
+        },
+    ),
     .obj_is_callable = py.function(objIsCallable, .{ .doc = "Check if object is callable" }),
     .obj_is_none = py.function(objIsNone, .{ .doc = "Check if object is None" }),
     .obj_repr = py.function(objRepr, .{ .doc = "Return repr(obj) via Object.repr", .args = &.{"obj"} }),
@@ -401,6 +458,10 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .is_tuple = py.function(isTuple, .{ .doc = "Check if object is tuple" }),
     .is_dict = py.function(isDict, .{ .doc = "Check if object is dict" }),
     .is_dataclass = py.function(isDataclass, .{ .doc = "Check if object is a dataclass" }),
+    .obj_is_instance = py.function(
+        objIsInstance,
+        .{ .doc = "Check Object.isInstance against a runtime Python type", .args = &.{ "obj", "py_type" } },
+    ),
 
     // Error handling - each exception type
     .raise_type_error = py.function(raiseTypeError, .{ .doc = "Raise TypeError" }),
@@ -518,6 +579,17 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     // Python interop
     .import_math_pi = py.function(importMathPi, .{ .doc = "Import math.pi" }),
     .call_upper = py.function(callUpper, .{ .doc = "Call .upper() on a string" }),
+    .make_uuid_from_bytes = py.function(
+        makeUuidFromBytes,
+        .{ .doc = "Construct uuid.UUID with a bytes keyword argument", .args = &.{"data"} },
+    ),
+    .make_datetime_with_tzinfo = py.function(
+        makeDatetimeWithTzinfo,
+        .{
+            .doc = "Construct datetime.datetime with a tzinfo keyword argument",
+            .args = &.{ "year", "month", "day", "tzinfo" },
+        },
+    ),
 
     // GIL release and signal checks
     .gil_sleep_ms = py.function(gilSleepMs, .{ .doc = "Sleep with the GIL released" }),
@@ -944,6 +1016,16 @@ fn int64OrUint64(value: py.Object) !py.Tuple {
         .unsigned => |v| result.set(1, v),
     };
     return result;
+}
+
+fn objAsI64Overflow(value: py.Object) !py.Tuple {
+    const result = try value.asI64Overflow();
+    return py.Tuple.from(.{ result.value, result.overflow, py.errorOccurred() });
+}
+
+fn longAsI64Overflow(value: py.Object) !py.Tuple {
+    const result = try py.Long.asI64Overflow(value);
+    return py.Tuple.from(.{ result.value, result.overflow, py.errorOccurred() });
 }
 
 fn maskU32(value: py.Object) ?u32 {
@@ -1501,6 +1583,52 @@ fn objCall2(obj: py.Object, arg1: py.Object, arg2: py.Object) !py.Object {
     return obj.call(.{ arg1, arg2 });
 }
 
+fn objCallKw0(obj: py.Object) !py.Object {
+    return obj.callKw(.{}, .{});
+}
+
+fn objCallKw1(obj: py.Object, value: py.Object) !py.Object {
+    return obj.callKw(.{}, .{ .value = value });
+}
+
+fn objCallKwMixed(obj: py.Object, positional: py.Object, keyword: py.Object) !py.Object {
+    return obj.callKw(.{positional}, .{ .keyword = keyword });
+}
+
+const CallKwOptions = struct {
+    required: i64,
+    optional: ?i64 = null,
+    omitted: ?i64 = null,
+    label: ?[]const u8 = null,
+};
+
+fn objCallKwOptional(obj: py.Object, required: i64, optional: ?i64) !py.Object {
+    const options: CallKwOptions = .{ .required = required, .optional = optional };
+    return obj.callKw(.{}, options);
+}
+
+fn objCallKwDict(obj: py.Object, kwargs: py.Dict) !py.Object {
+    return obj.callKw(.{}, kwargs);
+}
+
+fn objCallKwObjectKwargs(obj: py.Object, kwargs: py.Object) !py.Object {
+    return obj.callKw(.{}, kwargs);
+}
+
+fn objCallKwOwned(obj: py.Object) !py.Tuple {
+    const value: py.Object = try .from(@as(i64, 1_000_011));
+    defer value.deinit();
+    const first = try obj.callKw(.{value}, .{ .value = value });
+    defer first.deinit();
+    const second = try obj.callKw(.{value}, .{ .value = value });
+    defer second.deinit();
+    const preserved = try value.as(i64);
+    if (preserved != 1_000_011) {
+        return py.raise(.RuntimeError, "owned wrapper corrupted after callKw");
+    }
+    return py.Tuple.from(.{ first, second, preserved });
+}
+
 fn objGetattr(obj: py.Object, name: [:0]const u8) !py.Object {
     return obj.getAttr(name);
 }
@@ -1648,6 +1776,23 @@ fn objCallmethod1(obj: py.Object, name: [:0]const u8, arg: py.Object) !py.Object
     return obj.callMethod(name, .{arg});
 }
 
+fn objCallMethodKw0(obj: py.Object, name: [:0]const u8) !py.Object {
+    return obj.callMethodKw(name, .{}, .{});
+}
+
+fn objCallMethodKw1(obj: py.Object, name: [:0]const u8, value: py.Object) !py.Object {
+    return obj.callMethodKw(name, .{}, .{ .value = value });
+}
+
+fn objCallMethodKwMixed(
+    obj: py.Object,
+    name: [:0]const u8,
+    positional: py.Object,
+    keyword: py.Object,
+) !py.Object {
+    return obj.callMethodKw(name, .{positional}, .{ .keyword = keyword });
+}
+
 fn objIsCallable(obj: py.Object) bool {
     return obj.isCallable();
 }
@@ -1706,6 +1851,10 @@ fn isDict(obj: py.Object) bool {
 
 fn isDataclass(obj: py.Object) !bool {
     return obj.isDataclass();
+}
+
+fn objIsInstance(obj: py.Object, py_type: py.Object) !bool {
+    return obj.isInstance(py_type);
 }
 
 // ============================================================================
@@ -1950,6 +2099,27 @@ fn callUpper(value: []const u8) ![]const u8 {
     const out = try obj.callMethod("upper", .{});
     defer out.deinit();
     return out.as([]const u8);
+}
+
+fn makeUuidFromBytes(data: py.Bytes) !py.Object {
+    const uuid_mod = try py.importModule("uuid");
+    defer uuid_mod.deinit();
+    const uuid_type = try uuid_mod.getAttr("UUID");
+    defer uuid_type.deinit();
+    return uuid_type.callKw(.{}, .{ .bytes = data });
+}
+
+fn makeDatetimeWithTzinfo(
+    year: i64,
+    month: i64,
+    day: i64,
+    tzinfo: py.Object,
+) !py.Object {
+    const datetime_mod = try py.importModule("datetime");
+    defer datetime_mod.deinit();
+    const datetime_type = try datetime_mod.getAttr("datetime");
+    defer datetime_type.deinit();
+    return datetime_type.callKw(.{ year, month, day }, .{ .tzinfo = tzinfo });
 }
 
 // ============================================================================
@@ -2920,7 +3090,7 @@ const GcState = struct {
         self.* = undefined;
     }
 
-    pub fn traverse(self: *GcState, visit: py.c.visitproc, arg: ?*anyopaque) c_int {
+    pub fn traverse(self: *GcState, visit: py.VisitProc, arg: py.VisitArg) c_int {
         return py.visitOptional(self.ref, visit, arg);
     }
 
@@ -3700,7 +3870,7 @@ const BufferState = struct {
         self.* = undefined;
     }
 
-    pub fn traverse(self: *BufferState, visit: py.c.visitproc, arg: ?*anyopaque) c_int {
+    pub fn traverse(self: *BufferState, visit: py.VisitProc, arg: py.VisitArg) c_int {
         return py.visitOptional(self.ref, visit, arg);
     }
 
@@ -3915,7 +4085,7 @@ const NoDictState = struct {
         self.* = undefined;
     }
 
-    pub fn traverse(self: *NoDictState, visit: py.c.visitproc, arg: ?*anyopaque) c_int {
+    pub fn traverse(self: *NoDictState, visit: py.VisitProc, arg: py.VisitArg) c_int {
         return py.visitOptional(self.ref, visit, arg);
     }
 

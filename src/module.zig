@@ -20,6 +20,8 @@ const PyDict = ffi.PyDict;
 const PyUnicode = ffi.PyUnicode;
 const PyManagedDict = ffi.PyManagedDict;
 const PyGc = ffi.PyGc;
+const VisitProc = ffi.VisitProc;
+const VisitArg = ffi.VisitArg;
 const default_dict_offset: c.Py_ssize_t = ffi.default_dict_offset;
 const managedDictGcEnabled = ffi.managedDictGcEnabled;
 const method_mod = @import("method.zig");
@@ -1980,10 +1982,10 @@ fn payloadHooks(comptime Payload: type) PayloadHooks {
     if (has_traverse and has_clear) {
         validatePayloadHook(
             Payload,
-            fn (*Payload, c.visitproc, ?*anyopaque) c_int,
+            fn (*Payload, VisitProc, VisitArg) c_int,
             "traverse",
             fmt.comptimePrint(
-                "fn (*{s}, c.visitproc, ?*anyopaque) c_int",
+                "fn (*{s}, py.VisitProc, py.VisitArg) c_int",
                 .{@typeName(Payload)},
             ),
         );
@@ -2129,8 +2131,8 @@ fn traverseObject(
     comptime Payload: type,
     comptime layout: ffi.ClassLayout,
     self: ?*c.PyObject,
-    visit: c.visitproc,
-    arg: ?*anyopaque,
+    visit: VisitProc,
+    arg: VisitArg,
 ) c_int {
     const obj = self orelse return 0;
     const visit_fn = visit orelse return 0;
@@ -2201,8 +2203,8 @@ fn PayloadRuntime(comptime Payload: type, comptime layout: ffi.ClassLayout) type
 
         fn traverse(
             self: ?*c.PyObject,
-            visit: c.visitproc,
-            arg: ?*anyopaque,
+            visit: VisitProc,
+            arg: VisitArg,
         ) callconv(.c) c_int {
             return traverseObject(Payload, layout, self, visit, arg);
         }
