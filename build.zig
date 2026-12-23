@@ -171,10 +171,31 @@ const stub_loader_script =
 /// Clone a module graph for host-side stub generation using an unoptimized,
 /// unstripped build. Reusing the user's optimized/stripped modules in a mixed
 /// debug compilation can crash the Zig 0.17 compiler.
+/// Resolve Python include headers for the interpreter that loads the stub
+/// generator helper (the host `python3` or `$PYTHON`), independent of any
+/// target Python headers used to compile the extension itself.
+fn resolveHostPythonInclude(b: *std.Build) ?[]const u8 {
+    const python_exe = b.graph.environ_map.get("PYTHON") orelse "python3";
+    if (queryPythonInclude(b, &.{
+        python_exe,
+        "-c",
+        "import sysconfig; print(sysconfig.get_path('include'))",
+    })) |path| {
+        if (pythonIncludeDirExists(b, path)) {
+            poisonPythonIncludeCache(b);
+            return path;
+        }
+    }
+    const fallback = resolvePythonInclude(b) orelse return null;
+    poisonPythonIncludeCache(b);
+    return fallback;
+}
+
 fn cloneModuleForHostDebug(
     b: *std.Build,
     source: *std.Build.Module,
     memo: *std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module),
+    host_python_c: *std.Build.Module,
 ) *std.Build.Module {
     if (memo.get(source)) |existing| return existing;
     const clone = b.createModule(.{
@@ -193,7 +214,13 @@ fn cloneModuleForHostDebug(
         }
     }
     for (source.import_table.keys(), source.import_table.values()) |name, dep| {
-        clone.addImport(name, cloneModuleForHostDebug(b, dep, memo));
+        if (std.mem.eql(u8, name, "python_c")) {
+            // The helper is loaded by the host interpreter, so its bindings
+            // must match the host headers rather than the target wheel's.
+            clone.addImport(name, host_python_c);
+        } else {
+            clone.addImport(name, cloneModuleForHostDebug(b, dep, memo, host_python_c));
+        }
     }
     return clone;
 }
@@ -220,9 +247,19 @@ fn addStubArtifact(
         .strip = false,
         .link_libc = true,
     });
+    const host_include = resolveHostPythonInclude(b) orelse @panic(
+        "alloconda: could not find host Python include headers for stub generation",
+    );
+    const host_python: Options = .{
+        .include_path = .{ .cwd_relative = host_include },
+    };
+    const host_python_c = createPythonModule(b, b.graph.host, .debug, host_python);
     var memo: std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module) = .empty;
     defer memo.deinit(b.allocator);
-    stub_module.addImport("user", cloneModuleForHostDebug(b, user_module, &memo));
+    stub_module.addImport(
+        "user",
+        cloneModuleForHostDebug(b, user_module, &memo, host_python_c),
+    );
 
     const stub_lib = b.addLibrary(.{
         .name = "alloconda-stubgen",
