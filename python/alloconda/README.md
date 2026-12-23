@@ -257,7 +257,9 @@ Options:
 - `--use-pypi-zig`: use the `ziglang` PyPI package instead of system zig
 
 If `--alloconda-path` is omitted, alloconda is fetched from GitHub and pinned in
-`build.zig.zon`.
+`build.zig.zon`. Fingerprint resolution and dependency fetching display an
+animated spinner on interactive terminals and single-line status messages in
+non-interactive, CI, and verbose logs.
 
 If `pyproject.toml` exists, the build backend stanza is added automatically.
 If it does not exist, `init`/`new` creates a basic `pyproject.toml` with

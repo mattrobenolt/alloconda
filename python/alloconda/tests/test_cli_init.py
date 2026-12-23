@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import shutil
 import subprocess
@@ -12,7 +14,8 @@ import pytest
 from click.testing import CliRunner
 
 from alloconda import cli_init
-from alloconda.cli_init import init, resolve_alloconda_requirement
+from alloconda import cli_output as out
+from alloconda.cli_init import init, new, resolve_alloconda_requirement
 
 
 def _patch_fingerprint(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -506,3 +509,144 @@ def test_init_creates_basic_pyproject_when_missing(
     assert data["build-system"]["requires"] == ["alloconda"]
     assert data["build-system"]["build-backend"] == "alloconda.build_backend"
     assert data["tool"]["alloconda"]["package-dir"] == "python/demo"
+
+
+ALLOCONDA_URL = "git+https://github.com/mattrobenolt/alloconda?ref=main"
+
+
+def _patch_slow_zig_commands(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    fetch_stderr: str = "",
+    fetch_stdout: str = "",
+) -> None:
+    monkeypatch.setattr(cli_init, "_read_alloconda_direct_url", lambda: (True, None))
+    _patch_zig(monkeypatch, available=True)
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if "build" in cmd:
+            return subprocess.CompletedProcess(
+                cmd,
+                1,
+                stdout="",
+                stderr="error: missing fingerprint\nuse this value: 0x1234abcd\n",
+            )
+        if "fetch" in cmd:
+            return subprocess.CompletedProcess(
+                cmd,
+                1 if fetch_stderr else 0,
+                stdout=fetch_stdout,
+                stderr=fetch_stderr,
+            )
+        raise AssertionError(f"unexpected command: {cmd}")
+
+    monkeypatch.setattr(cli_init.subprocess, "run", fake_run)
+
+
+def test_init_reports_progress_for_fingerprint_and_fetch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _patch_slow_zig_commands(monkeypatch, fetch_stdout="fetched alloconda dependency\n")
+    dest = tmp_path / "demo"
+    dest.mkdir()
+
+    result = CliRunner().invoke(
+        init, ["--dir", str(dest), "--alloconda-path", ALLOCONDA_URL]
+    )
+
+    assert result.exit_code == 0, result.output
+    output = result.output
+    assert "Resolving project fingerprint..." in output
+    assert "Resolved project fingerprint" in output
+    assert "Fetching alloconda dependency (this may take a moment)..." in output
+    assert "Fetched alloconda dependency" in output
+    assert "fetched alloconda dependency" in output
+    assert output.index("Resolving project fingerprint...") < output.index(
+        "Fetching alloconda dependency (this may take a moment)..."
+    )
+    assert output.index("Resolved project fingerprint") < output.index(
+        "Fetching alloconda dependency (this may take a moment)..."
+    )
+    assert "\r" not in output
+    assert "\x1b" not in output
+    assert all(frame not in output for frame in out.SPINNER_FRAMES)
+    zon = (dest / "build.zig.zon").read_text()
+    assert ".fingerprint = 0x1234abcd" in zon
+
+
+def test_new_reports_progress_messages(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _patch_slow_zig_commands(monkeypatch)
+    dest = tmp_path / "myproj"
+
+    result = CliRunner().invoke(new, [str(dest), "--alloconda-path", ALLOCONDA_URL])
+
+    assert result.exit_code == 0, result.output
+    output = result.output
+    assert "Resolving project fingerprint..." in output
+    assert "Fetching alloconda dependency (this may take a moment)..." in output
+    assert output.index("Resolving project fingerprint...") < output.index(
+        "Fetching alloconda dependency (this may take a moment)..."
+    )
+    assert "\r" not in output
+    assert "\x1b" not in output
+    assert all(frame not in output for frame in out.SPINNER_FRAMES)
+
+
+def test_scaffold_project_prints_progress_before_slow_commands(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(cli_init, "_read_alloconda_direct_url", lambda: (True, None))
+    _patch_zig(monkeypatch, available=True)
+    stream = io.StringIO()
+    snapshots: list[str] = []
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        snapshots.append(stream.getvalue())
+        if "build" in cmd:
+            return subprocess.CompletedProcess(
+                cmd,
+                1,
+                stdout="",
+                stderr="use this value: 0xfeedface\n",
+            )
+        if "fetch" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        raise AssertionError(f"unexpected command: {cmd}")
+
+    monkeypatch.setattr(cli_init.subprocess, "run", fake_run)
+    with contextlib.redirect_stdout(stream):
+        cli_init.scaffold_project(tmp_path / "demo", alloconda_path=ALLOCONDA_URL)
+
+    assert len(snapshots) == 2
+    assert "Resolving project fingerprint..." in snapshots[0]
+    assert (
+        "Fetching alloconda dependency (this may take a moment)..." not in snapshots[0]
+    )
+    assert "Resolved project fingerprint" in snapshots[1]
+    assert "Fetching alloconda dependency (this may take a moment)..." in snapshots[1]
+    output = stream.getvalue()
+    assert "Fetched alloconda dependency" in output
+    assert "\r" not in output
+    assert "\x1b" not in output
+
+
+def test_init_fetch_failure_reports_stderr_without_success(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _patch_slow_zig_commands(monkeypatch, fetch_stderr="fatal: repository not found\n")
+    dest = tmp_path / "demo"
+    dest.mkdir()
+
+    result = CliRunner().invoke(
+        init, ["--dir", str(dest), "--alloconda-path", ALLOCONDA_URL]
+    )
+
+    assert result.exit_code != 0
+    assert "Fetching alloconda dependency" in result.output
+    assert "Fetched alloconda dependency" not in result.output
+    assert "zig fetch failed (exit code 1)" in result.output
+    assert "fatal: repository not found" in result.output
+    assert "\r" not in result.output
+    assert "\x1b" not in result.output

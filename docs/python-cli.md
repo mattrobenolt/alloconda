@@ -45,6 +45,11 @@ uvx alloconda new hello_alloconda
 unless `--force` is passed. Options mirror `init`: `--name`, `--module-name`,
 `--alloconda-path`, `--force`, and `--use-pypi-zig`.
 
+While resolving the project fingerprint and fetching the alloconda dependency,
+`init` and `new` show an animated spinner on interactive terminals and
+single-line status messages (with completion lines) in non-interactive, CI, and
+verbose logs.
+
 For a released alloconda install, the generated `[build-system] requires` is
 `alloconda` (or `alloconda[zig]` when no system Zig is on `PATH`). When
 `alloconda init` runs from a source/git checkout, detected through PEP 610

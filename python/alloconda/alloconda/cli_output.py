@@ -5,9 +5,11 @@ from __future__ import annotations
 import contextlib
 import os
 import sys
+import threading
+import time
 from collections.abc import Generator
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Self, TextIO
 
 import click
 
@@ -64,6 +66,11 @@ def _style(
     if not supports_color():
         return text
     return click.style(text, fg=fg, bold=bold, dim=dim)
+
+
+def _emit_success(message: str, stream: TextIO | None = None) -> None:
+    styled = f"{_style(SUCCESS, 'green', bold=True)} {message}"
+    click.echo(styled, file=stream)
 
 
 def success(message: str, **kwargs: Any) -> None:
@@ -187,6 +194,105 @@ def verbose_section(title: str) -> Generator[None]:
         elapsed = time.time() - start
         styled = f"{_style('└─', 'cyan', dim=True)} {_style(f'completed in {elapsed:.2f}s', 'cyan', dim=True)}"
         click.echo(styled)
+
+
+SPINNER_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
+
+
+def _stream_is_tty(stream: Any) -> bool:
+    isatty = getattr(stream, "isatty", None)
+    if not callable(isatty):
+        return False
+    try:
+        return bool(isatty())
+    except OSError, ValueError:
+        return False
+
+
+def spinner_enabled(stream: Any = None) -> bool:
+    """Return whether animated progress output should be used."""
+    if _verbose or _quiet:
+        return False
+    if os.environ.get("CI"):
+        return False
+    if os.environ.get("TERM") == "dumb":
+        return False
+    if stream is None:
+        stream = sys.stdout
+    return _stream_is_tty(stream)
+
+
+@contextlib.contextmanager
+def spinner(
+    message: str,
+    *,
+    success: str | None = None,
+    failure: str | None = None,
+    show_elapsed: bool = False,
+    interval: float = 0.1,
+    stream: TextIO | None = None,
+) -> Generator[None]:
+    """Show progress for a potentially slow operation.
+
+    On an interactive terminal (unless verbose or quiet) this animates a
+    spinner next to *message* until the context exits. In non-interactive
+    environments such as pipes, CI, verbose, and quiet modes it prints a
+    single status line flushed immediately so logs show what is running and
+    no spinner frames or control characters are emitted.
+
+    If *success* or *failure* is provided, a completion line is printed after
+    clearing the spinner line. Set *show_elapsed* to append the elapsed time
+    to that completion line.
+    """
+    start = time.monotonic()
+    target_stream = stream if stream is not None else sys.stdout
+    interactive = spinner_enabled(target_stream)
+    stop_event = threading.Event()
+    thread: threading.Thread | None = None
+
+    def elapsed_suffix() -> str:
+        if not show_elapsed:
+            return ""
+        return f" ({time.monotonic() - start:.1f}s)"
+
+    def animate() -> None:
+        index = 1
+        frames = SPINNER_FRAMES
+        while not stop_event.wait(interval):
+            frame = _style(frames[index % len(frames)], "cyan")
+            try:
+                click.echo(f"\r{frame} {message}", file=stream, nl=False)
+            except OSError, ValueError:
+                return
+            index += 1
+
+    if interactive:
+        first = _style(SPINNER_FRAMES[0], "cyan")
+        click.echo(f"\r{first} {message}", file=stream, nl=False)
+        thread = threading.Thread(target=animate, name="alloconda-spinner", daemon=True)
+        thread.start()
+    else:
+        click.echo(f"{_style(ARROW, 'cyan')} {message}", file=stream)
+
+    failed = False
+    try:
+        yield
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        if interactive:
+            stop_event.set()
+            if thread is not None:
+                thread.join(timeout=1.0)
+            # Clear the spinner line before printing completion output.
+            click.echo("\r\x1b[2K", file=stream, nl=False)
+        suffix = elapsed_suffix()
+        if failed:
+            if failure is not None:
+                error(f"{failure}{suffix}", file=stream)
+        elif success is not None:
+            _emit_success(f"{success}{suffix}", stream)
 
 
 class ProgressBar:

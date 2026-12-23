@@ -70,33 +70,64 @@ def save_alloconda_dependency(
     use_pypi_zig: bool = False,
 ) -> None:
     cmd = [*resolve_zig_command(use_pypi_zig), "fetch", "--save=alloconda", url]
-    out.step("Fetching alloconda dependency")
     out.verbose_cmd(cmd)
-    try:
-        subprocess.run(cmd, check=True, cwd=dest_dir)
-    except subprocess.CalledProcessError as exc:
-        raise click.ClickException(f"zig fetch failed: {exc}") from exc
+    captured_stdout = ""
+    captured_stderr = ""
+    with out.spinner(
+        "Fetching alloconda dependency (this may take a moment)...",
+        success="Fetched alloconda dependency",
+    ):
+        try:
+            result = subprocess.run(
+                cmd,
+                cwd=dest_dir,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except OSError as exc:
+            raise click.ClickException(f"zig fetch failed: {exc}") from exc
+        captured_stdout = result.stdout.strip()
+        captured_stderr = result.stderr.strip()
+        if result.returncode != 0:
+            detail = captured_stderr or captured_stdout
+            message = f"zig fetch failed (exit code {result.returncode})"
+            if detail:
+                message = f"{message}: {detail}"
+            raise click.ClickException(message)
+    if captured_stdout:
+        out.plain(captured_stdout)
+    if captured_stderr:
+        out.plain(captured_stderr, err=True)
 
 
 def resolve_fingerprint(dest_dir: Path, use_pypi_zig: bool = False) -> str:
     cache_dir = dest_dir / ".zig-cache"
     had_cache = cache_dir.exists()
-    result = subprocess.run(
-        [*resolve_zig_command(use_pypi_zig), "build"],
-        cwd=dest_dir,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if not had_cache and cache_dir.exists():
-        shutil.rmtree(cache_dir)
-    if result.returncode == 0:
-        return ""
-    match = FINGERPRINT_RE.search(result.stderr)
-    if not match:
-        message = result.stderr.strip() or "zig build failed"
-        raise click.ClickException(f"Could not determine fingerprint: {message}")
-    return match.group(1)
+    cmd = [*resolve_zig_command(use_pypi_zig), "build"]
+    out.verbose_cmd(cmd)
+    with out.spinner(
+        "Resolving project fingerprint...",
+        success="Resolved project fingerprint",
+    ):
+        try:
+            result = subprocess.run(
+                cmd,
+                cwd=dest_dir,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        finally:
+            if not had_cache and cache_dir.exists():
+                shutil.rmtree(cache_dir)
+        if result.returncode == 0:
+            return ""
+        match = FINGERPRINT_RE.search(result.stderr)
+        if not match:
+            message = result.stderr.strip() or "zig build failed"
+            raise click.ClickException(f"Could not determine fingerprint: {message}")
+        return match.group(1)
 
 
 def update_fingerprint(path: Path, fingerprint: str) -> None:
