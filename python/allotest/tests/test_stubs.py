@@ -190,6 +190,13 @@ def test_generated_stub_contains_expected_signatures() -> None:
         "def str_or_bytes_copy(arg0: str | bytes | bytearray | memoryview, /) -> bytes:"
     ) in source
 
+    # Hidden `.module_state` parameters are not part of Python signatures.
+    assert "def state_add(delta: int) -> int:" in source
+    assert "def state_get_count() -> int:" in source
+    assert "def state_set_cache(value: Any | None = None) -> None:" in source
+    assert "def state_get_cache() -> Any | None:" in source
+    assert "def state_from_module(module: Any) -> int:" in source
+
     # Classes, properties, methods, class/static methods, and dunder slots.
     assert "class MyError(Exception):" in source
     assert '"""Custom test exception."""' in source

@@ -832,6 +832,70 @@ alloconda clears the instance dict, then calls the payload `clear` hook.
 For comparison, `tp_traverse` visits the type object first, then the instance
 dict, then the payload `traverse` hook.
 
+## Module state holding Python references
+
+Per-module state opted in with `Module.withState(State)` uses the same
+reference-cleanup rules as class payloads. CPython zero-initializes the state,
+so `init` should set defaults when needed; `clear`/`traverse` let the GC see
+cached Python objects, and `deinit` releases them during module deallocation
+(`m_free`):
+
+```zig
+const State = struct {
+    cached: ?py.OwnedObject = null,
+
+    pub fn init(self: *State, module_obj: *py.c.PyObject) py.PyError!void {
+        self.* = .{};
+        _ = module_obj;
+    }
+
+    pub fn traverse(self: *State, visit: py.VisitProc, arg: py.VisitArg) c_int {
+        return py.visitOptional(self.cached, visit, arg);
+    }
+
+    pub fn clear(self: *State) void {
+        py.clearOptional(&self.cached);
+    }
+
+    pub fn deinit(self: *State) void {
+        py.clearOptional(&self.cached);
+    }
+};
+
+pub const MODULE = py.module("Example", .{
+    .set_cached = py.function(setCached, .{
+        .args = &.{"value"},
+        .module_state = true,
+    }),
+}).withState(State);
+
+fn setCached(state: *State, value: ?py.Object) void {
+    const next: ?py.OwnedObject = if (value) |obj| obj.incref() else null;
+    const old = state.cached;
+    state.cached = next;
+    if (old) |obj| obj.deinit();
+}
+```
+
+- Cache owned references in module state with owning wrappers (`?py.OwnedObject`
+  and the other `?py.Owned*` aliases). `py.clearOptional` rejects borrowed
+  wrapper optionals at compile time; borrowed `py.Object` remains the type for
+  Python function arguments and transient views (the setter above increfs the
+  borrowed argument into owned storage).
+- Release cached references in `Py_CLEAR`/`Py_SETREF` order:
+  `py.clearOptional(&slot)` nulls the slot before dropping the old reference.
+- `traverse` and `clear` must be paired, and `clear` must be idempotent.
+  CPython may call `m_clear` before `m_free`, and `m_free` also invokes
+  `clear` before `deinit`; `deinit` must therefore be safe on zero-initialized,
+  partially initialized, and already-cleared state. State that owns Python
+  references needs `deinit`; otherwise cycles are only cleared when CPython
+  calls `m_clear`.
+- Module-level functions can receive state directly with `.module_state = true`
+  (hidden first `*State` parameter), or code with a module object can use
+  `py.moduleState(State, module_obj)`. See [Module state and
+  cleanup](zig-api.md#module-state-and-cleanup) for hook signatures, reload
+  behavior, and subinterpreter limitations.
+
 ## Creating containers
 
 Use tuple literals for ergonomic container creation:
@@ -1011,6 +1075,9 @@ When a binding returns a more specific Python type, set `.returns` in its
 
 The string is emitted verbatim in the generated stub and has no runtime effect.
 Property setters keep their derived value annotation and `-> None` return.
+Module-state handlers are ordinary bindings: generated stubs omit the hidden
+`*State` parameter automatically, and cached `?py.OwnedObject` returns render as
+`Any | None` unless `.returns` is set.
 Generated stubs do not synthesize imports or type aliases for explicit
 annotations; use a built-in type, a union, or a class defined in the same stub,
 or keep a hand-written `.pyi` stub for precise object graphs, imported types,

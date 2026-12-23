@@ -248,16 +248,24 @@ fn methodMeta(comptime field_name: []const u8, comptime spec: anytype) Method {
     }
     const fn_info = @typeInfo(Func).@"fn";
     const name: []const u8 = if (options.name) |custom| custom[0..custom.len] else field_name;
-    const hidden = comptime method_mod.receiverInfo(spec.func, kind, options.py_self).hidden;
+    const hidden = comptime method_mod.receiverInfo(spec.func, kind, options.py_self, options.module_state).hidden;
     const all_types = comptime method_mod.paramTypes(fn_info.param_types);
     const visible_types = comptime method_mod.argTypes(all_types, hidden);
-    method_mod.validateArgNames(spec.func, options.args, kind, options.py_self, options.options_param);
+    method_mod.validateArgNames(
+        spec.func,
+        options.args,
+        kind,
+        options.py_self,
+        options.module_state,
+        options.options_param,
+    );
     method_mod.validateDefaultsFor(
         spec.func,
         options.args,
         options.defaults,
         kind,
         options.py_self,
+        options.module_state,
         name,
         options.options_param,
     );
@@ -313,7 +321,7 @@ fn buildParamArray(
 ) [count]Param {
     @setEvalBranchQuota(200000);
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
-    const hidden = comptime method_mod.receiverInfo(func, kind, options.py_self).hidden;
+    const hidden = comptime method_mod.receiverInfo(func, kind, options.py_self, options.module_state).hidden;
     const all_types = comptime method_mod.paramTypes(fn_info.param_types);
     const visible_types = comptime method_mod.argTypes(all_types, hidden);
     if (comptime options.options_param) {

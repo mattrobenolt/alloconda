@@ -43,11 +43,16 @@ complete:
   slots ([#39](https://github.com/mattrobenolt/alloconda/issues/39)), no-dict
   and slots-only classes ([#56](https://github.com/mattrobenolt/alloconda/issues/56)),
   richer conversions and wrappers (most of
-  [#7](https://github.com/mattrobenolt/alloconda/issues/7)), typed IO adapters
-  ([#47](https://github.com/mattrobenolt/alloconda/issues/47)), generated stub
-  precision ([#59](https://github.com/mattrobenolt/alloconda/issues/59)), and
-  nested submodules ([#27](https://github.com/mattrobenolt/alloconda/issues/27))
-  have landed.
+  [#7](https://github.com/mattrobenolt/alloconda/issues/7)), compile-time
+  owned/borrowed wrapper types
+  ([#55](https://github.com/mattrobenolt/alloconda/issues/55)), PEP 489
+  multi-phase module initialization with per-module state/cleanup
+  ([#12](https://github.com/mattrobenolt/alloconda/issues/12)), typed IO
+  adapters ([#47](https://github.com/mattrobenolt/alloconda/issues/47)),
+  generated stub precision
+  ([#59](https://github.com/mattrobenolt/alloconda/issues/59)), and nested
+  submodules ([#27](https://github.com/mattrobenolt/alloconda/issues/27)) have
+  landed.
 - The CLI covers scaffolding (`init`/`new`), builds, editable installs, single
   wheels, cross-compiled wheel matrices, source distributions (`sdist`),
   publishing (`publish`/`generate-ci`), inspection with wheel validation
@@ -99,13 +104,6 @@ and remaining work is consolidated under `0.1.0`.
 
 ### Release blockers
 
-- [#12 Multi-phase module init (PEP 489)](https://github.com/mattrobenolt/alloconda/issues/12):
-  modules still use single-phase initialization; multi-phase initialization and
-  subinterpreter support are not implemented. This blocker explicitly includes
-  module state and cleanup for cached references, including releasing cached
-  references on module teardown and subinterpreter safety. Nested submodules are
-  plain module objects created eagerly during the parent's single-phase
-  initialization, with no `__path__`, import specs, or lazy loading.
 - [#7 Richer type conversions](https://github.com/mattrobenolt/alloconda/issues/7):
   tuple, fixed array, slice, and struct/dict conversions and `py.fromPyAlloc`
   have landed. Remaining: opt-in `[]u8`/`[]const u8` ↔ `bytes` mappings (keeping
@@ -165,10 +163,8 @@ and remaining work is consolidated under `0.1.0`.
 
 - All issues assigned to the
   [`0.1.0` milestone](https://github.com/mattrobenolt/alloconda/milestone/4)
-  are closed, including the release blockers
-  ([#55](https://github.com/mattrobenolt/alloconda/issues/55),
-  [#12](https://github.com/mattrobenolt/alloconda/issues/12),
-  [#7](https://github.com/mattrobenolt/alloconda/issues/7),
+  are closed, including the remaining release blockers
+  ([#7](https://github.com/mattrobenolt/alloconda/issues/7),
   [#64](https://github.com/mattrobenolt/alloconda/issues/64),
   [#65](https://github.com/mattrobenolt/alloconda/issues/65),
   [#66](https://github.com/mattrobenolt/alloconda/issues/66),
@@ -180,9 +176,9 @@ and remaining work is consolidated under `0.1.0`.
   [#70](https://github.com/mattrobenolt/alloconda/issues/70)).
 - The pgz feedback escape hatches are addressed: keyword calls, runtime type
   checks, overflow-checked integer extraction, and traverse-hook signatures are
-  available without raw `py.c`/`py.ffi` escapes, and module state with cached
-  reference cleanup is implemented and tested, including subinterpreter safety
-  as scoped in [#12](https://github.com/mattrobenolt/alloconda/issues/12).
+  available without raw `py.c`/`py.ffi` escapes, and PEP 489 multi-phase module
+  initialization with cached reference cleanup via `Module.withState` is
+  implemented and tested.
 - An API stability and deprecation policy is documented, and the `alloconda`
   package classifier is moved off `Development Status :: 3 - Alpha`.
 - The full Python 3.11–3.15 CI matrix is green.
@@ -197,6 +193,13 @@ scheduled after it ships, with priority guided by adoption and feedback:
 
 - Async support beyond protocol slots: there is no async runtime or event-loop
   integration, and `am_send` / async generators are not implemented.
+- Subinterpreters and lazy submodules: modules use PEP 489 multi-phase
+  initialization and support opt-in per-module state/cleanup, but alloconda
+  does not emit a `Py_mod_multiple_interpreters` slot because static
+  class/exception/module caches remain process-wide; CPython 3.12+ rejects
+  subinterpreter imports. Nested submodules remain eager plain module objects
+  with no `__path__`, import specs, or lazy loading. See
+  [#12](https://github.com/mattrobenolt/alloconda/issues/12).
 - Windows: not supported; the toolkit targets macOS and Linux (manylinux and
   musllinux) only.
 - ABI3 limitations: stable-ABI wheels are opt-in with a Python 3.11 minimum,

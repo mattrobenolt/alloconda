@@ -8,6 +8,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- PEP 489 multi-phase module initialization and per-module state hooks
+  ([#12](https://github.com/mattrobenolt/alloconda/issues/12)):
+  `py.module(...)` now emits a multi-phase `PyModuleDef` (`PyModuleDef_Init` +
+  `Py_mod_exec`) backed by static entry storage; `Module.withState(State)`
+  allocates CPython-managed per-module state with optional `init`, `deinit`,
+  and paired `traverse`/`clear` GC hooks; `py.function` supports
+  `.module_state = true` to inject the state pointer as a hidden first
+  parameter; and `py.moduleState(State, module_obj)` / `Module.state(...)`
+  expose typed access with `TypeError` validation. `importlib.reload` preserves state, re-imports
+  get fresh state, nested submodules remain eager plain module objects, and
+  subinterpreter support is not claimed (no `Py_mod_multiple_interpreters`
+  slot; CPython 3.12+ rejects subinterpreter imports).
 - Generated stub precision for `py.Object` returns and built-in dunders
   ([#59](https://github.com/mattrobenolt/alloconda/issues/59)):
   `MethodOptions.returns` emits an explicit Python return annotation verbatim

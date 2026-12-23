@@ -249,6 +249,20 @@ pub fn refCount(obj: *c.PyObject) c.Py_ssize_t {
 /// PyModuleDef_HEAD_INIT - initializer for PyModuleDef.m_base.
 pub const py_module_def_head_init = mem.zeroes(c.PyModuleDef_Base);
 
+/// PEP 489 multi-phase module APIs required by alloconda. PyModuleDef_Init,
+/// PyModule_GetState, PyModuleDef_Slot, and Py_mod_exec are part of the stable
+/// ABI since Python 3.5, so they are present on every supported target.
+pub const has_module_def_init = @hasDecl(c, "PyModuleDef_Init");
+pub const has_module_get_def = @hasDecl(c, "PyModule_GetDef");
+pub const has_module_get_state = @hasDecl(c, "PyModule_GetState");
+pub const has_module_exec_slot = @hasDecl(c, "Py_mod_exec") and @hasDecl(c, "PyModuleDef_Slot");
+
+/// Py_mod_multiple_interpreters (Python 3.12+, limited API >= 3.12). alloconda
+/// does not emit this slot by default because shared static caches (class and
+/// exception type references, cached Python modules) are not per-interpreter.
+pub const has_multiple_interpreters_slot = @hasDecl(c, "Py_mod_multiple_interpreters") and
+    @hasDecl(c, "Py_MOD_MULTIPLE_INTERPRETERS_SUPPORTED");
+
 /// Base object storage layout for types with __dict__ on Python <3.12 and
 /// ABI3 builds.
 pub const DefaultTypeStorage = extern struct {
@@ -410,9 +424,31 @@ pub const PyMem = struct {
 
 /// C API analog: PyModule_* helpers.
 pub const PyModule = struct {
-    /// New reference.
-    pub inline fn create(def: *c.PyModuleDef) !*c.PyObject {
-        return objectOrError(c.PyModule_Create(def));
+    /// Initialize a static module definition for PEP 489 multi-phase import.
+    ///
+    /// PyModuleDef_Init is idempotent for a given definition address; calling
+    /// it from multiple interpreter initializations returns the same object.
+    pub inline fn defInit(def: *c.PyModuleDef) !*c.PyObject {
+        if (comptime !has_module_def_init) {
+            @compileError("alloconda requires Python headers with PyModuleDef_Init (Python 3.5+)");
+        }
+        const raw = c.PyModuleDef_Init(def);
+        if (raw == null) return error.PythonError;
+        return @ptrCast(raw);
+    }
+
+    /// Return the module definition associated with a multi-phase module.
+    pub inline fn getDef(obj: *c.PyObject) ?*c.PyModuleDef {
+        if (comptime !has_module_get_def) return null;
+        const def = c.PyModule_GetDef(obj);
+        if (def == null) return null;
+        return @ptrCast(def);
+    }
+
+    /// Return the raw per-module state pointer, or null when unavailable.
+    pub inline fn getState(obj: *c.PyObject) ?*anyopaque {
+        if (comptime !has_module_get_state) return null;
+        return c.PyModule_GetState(obj);
     }
 
     /// New reference: create a module object without a static definition.
@@ -442,6 +478,41 @@ pub const PyModule = struct {
         return voidOrError(c.PyModule_AddObjectRef(obj, @ptrCast(name.ptr), value));
     }
 };
+
+fn moduleDefExposesSize() bool {
+    return switch (@typeInfo(c.PyModuleDef)) {
+        .@"struct" => @hasField(c.PyModuleDef, "m_size"),
+        else => false,
+    };
+}
+
+/// Validate that `module_obj` is a module with per-module state and return a
+/// typed pointer to it.
+///
+/// Raises TypeError when the object is not a module, has no state, or its
+/// definition state size does not match `@sizeOf(State)`. Matching the state
+/// type name is compile-time only; callers must pass the module's state type.
+pub fn moduleState(comptime State: type, module_obj: *c.PyObject) errors.PyError!*State {
+    if (comptime @sizeOf(State) == 0) {
+        @compileError("module state type must have non-zero size");
+    }
+    if (comptime @alignOf(State) > @alignOf(std.c.max_align_t)) {
+        @compileError("module state type alignment exceeds max_align_t");
+    }
+    const raw = PyModule.getState(module_obj) orelse {
+        if (errors.errorOccurred()) return error.PythonError;
+        return errors.raise(.TypeError, "module has no alloconda module state");
+    };
+    if (comptime has_module_get_def and moduleDefExposesSize()) {
+        if (PyModule.getDef(module_obj)) |def| {
+            const size = def.m_size;
+            if (size >= 0 and @as(usize, @intCast(size)) != @sizeOf(State)) {
+                return errors.raise(.TypeError, "module state type does not match the module definition");
+            }
+        }
+    }
+    return @ptrCast(@alignCast(raw));
+}
 
 /// C API analog: PyType_* helpers.
 pub const PyType = struct {

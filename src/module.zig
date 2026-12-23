@@ -12,7 +12,6 @@ const cstr = ffi.cstr;
 const limited_api = ffi.limited_api;
 const PyObject = ffi.PyObject;
 const PyErr = ffi.PyErr;
-const PyMem = ffi.PyMem;
 const PyModule = ffi.PyModule;
 const PyImport = ffi.PyImport;
 const PyType = ffi.PyType;
@@ -99,6 +98,51 @@ const dict_member_def: [2]PyMemberDef = .{
 // Module definition
 // ============================================================================
 
+comptime {
+    if (!ffi.has_module_def_init or !ffi.has_module_get_state or !ffi.has_module_exec_slot) {
+        @compileError("alloconda requires Python headers with PEP 489 multi-phase module support");
+    }
+}
+
+/// PEP 489 execution slot shared by every alloconda module.
+fn moduleExec(module_obj_raw: ?*c.PyObject) callconv(.c) c_int {
+    const module_obj = module_obj_raw orelse {
+        errors.setError(.RuntimeError, "module exec received a null module object");
+        return -1;
+    };
+    const storage = entryStorageForModule(module_obj) orelse {
+        errors.setError(.RuntimeError, "module definition is not managed by alloconda");
+        return -1;
+    };
+    storage.module.exec(module_obj) catch |err| {
+        errors.setPythonError(err);
+        return -1;
+    };
+    return 0;
+}
+
+// No Py_mod_multiple_interpreters slot: alloconda keeps shared static caches
+// (class/exception type references and cached Python modules), so Python
+// 3.12+ rejects subinterpreter imports instead of sharing unsafe state.
+const module_slots: [2]c.PyModuleDef_Slot = .{
+    .{ .slot = c.Py_mod_exec, .value = @ptrCast(@constCast(&moduleExec)) },
+    .{ .slot = 0, .value = null },
+};
+
+/// Mutable storage for a module definition passed to `PyModuleDef_Init`.
+///
+/// `def` must remain the first field so `PyModule_GetDef` results can recover
+/// the owning `Module` with `@fieldParentPtr`.
+pub const EntryStorage = struct {
+    def: c.PyModuleDef,
+    module: Module,
+};
+
+fn entryStorageForModule(module_obj: *c.PyObject) ?*EntryStorage {
+    const def = PyModule.getDef(module_obj) orelse return null;
+    return @alignCast(@fieldParentPtr("def", def));
+}
+
 /// Python extension module definition and constructor helpers.
 pub const Module = struct {
     name: []const u8,
@@ -108,6 +152,7 @@ pub const Module = struct {
     attrs: ?[]const Attribute = null,
     exceptions: ?[]const PyException = null,
     submodules: ?[]const NestedModule = null,
+    state_init: ?*const fn (*c.PyObject) PyError!void = null,
     // Comptime metadata used to render Python type stubs via `stub`.
     stub_methods: []const stubgen.Method = &.{},
     stub_attrs: []const stubgen.Attribute = &.{},
@@ -115,7 +160,7 @@ pub const Module = struct {
     stub_exceptions: []const stubgen.ExceptionInfo = &.{},
     stub_submodules: []const stubgen.Submodule = &.{},
 
-    /// Create a module definition with name and docstring.
+    /// Create a multi-phase module definition with name and docstring.
     pub fn init(comptime name: []const u8, comptime doc: []const u8) Module {
         return .{
             .name = name,
@@ -124,9 +169,9 @@ pub const Module = struct {
                 .m_base = ffi.py_module_def_head_init,
                 .m_name = cstr(name),
                 .m_doc = cstr(doc),
-                .m_size = -1,
+                .m_size = 0,
                 .m_methods = null,
-                .m_slots = null,
+                .m_slots = @ptrCast(@constCast(&module_slots)),
                 .m_traverse = null,
                 .m_clear = null,
                 .m_free = null,
@@ -194,6 +239,55 @@ pub const Module = struct {
         return next;
     }
 
+    /// Opt into per-module state allocated and zeroed by CPython (`m_size`).
+    ///
+    /// `State` may define optional public hooks:
+    /// - `init(self: *State, module_obj: *c.PyObject) PyError!void` (or a
+    ///   borrowed `module_obj: py.Object`) runs during the exec slot before
+    ///   attributes, exceptions, types, and submodules are populated.
+    /// - `traverse(self: *State, visit: py.VisitProc, arg: py.VisitArg) c_int`
+    ///   and `clear(self: *State) void` must be provided together and enable
+    ///   module GC traversal/clearing for owned Python references.
+    /// - `deinit(self: *State) void` runs during module deallocation.
+    pub fn withState(self: Module, comptime State: type) Module {
+        if (comptime @sizeOf(State) == 0) {
+            @compileError(fmt.comptimePrint(
+                "module state type {s} must have non-zero size",
+                .{@typeName(State)},
+            ));
+        }
+        if (comptime @alignOf(State) > @alignOf(std.c.max_align_t)) {
+            @compileError(fmt.comptimePrint(
+                "module state type {s} alignment exceeds max_align_t",
+                .{@typeName(State)},
+            ));
+        }
+
+        const hooks = comptime stateHooks(State);
+        var next = self;
+        next.inner.m_size = @intCast(@sizeOf(State));
+        next.state_init = if (hooks.init) &StateRuntime(State).init else null;
+        next.inner.m_traverse = if (hooks.traverse) &StateRuntime(State).traverse else null;
+        next.inner.m_clear = if (hooks.clear) &StateRuntime(State).clear else null;
+        next.inner.m_free = if (hooks.deinit or hooks.clear) &StateRuntime(State).free else null;
+        return next;
+    }
+
+    /// Return a mutable storage value to initialize with `PyModuleDef_Init`.
+    pub fn initEntryStorage(self: Module) EntryStorage {
+        return .{ .def = self.inner, .module = self };
+    }
+
+    /// Initialize the static module definition for `PyInit_<name>`.
+    pub fn entry(storage: *EntryStorage) PyError!*c.PyObject {
+        return PyModule.defInit(&storage.def);
+    }
+
+    /// Return a typed pointer to a module's per-module state.
+    pub fn state(comptime State: type, module_obj: *c.PyObject) PyError!*State {
+        return moduleState(State, module_obj);
+    }
+
     /// Render a Python type stub (`.pyi`) for this module.
     ///
     /// The caller owns the returned buffer. Build helpers use this from a
@@ -212,21 +306,12 @@ pub const Module = struct {
         }, allocator);
     }
 
-    /// Create the Python module object.
-    pub fn create(self: *const Module) PyError!*c.PyObject {
-        const def_ptr = try PyMem.alloc(@sizeOf(c.PyModuleDef));
-        errdefer PyMem.free(def_ptr);
-
-        const def: *c.PyModuleDef = @ptrCast(@alignCast(def_ptr));
-        def.* = self.inner;
-
-        const module_obj = try PyModule.create(def);
-        errdefer PyObject.decRef(module_obj);
+    /// Execute module initialization for the PEP 489 exec slot.
+    fn exec(self: *const Module, module_obj: *c.PyObject) PyError!void {
+        if (self.state_init) |state_init| try state_init(module_obj);
         const runtime_name = moduleRuntimeName(module_obj, self.name);
-
         try self.populateModule(module_obj, runtime_name);
         try self.registerSubmodules(module_obj, runtime_name);
-        return module_obj;
     }
 
     fn populateModule(
@@ -353,6 +438,168 @@ pub const Submodule = struct {
         return next;
     }
 };
+
+/// Return a typed pointer to a module's per-module state.
+///
+/// Raises TypeError when `module_obj` is not a module, has no alloconda
+/// state, or its state size does not match `@sizeOf(State)`.
+pub fn moduleState(comptime State: type, module_obj: *c.PyObject) PyError!*State {
+    return ffi.moduleState(State, module_obj);
+}
+
+const StateHooks = struct {
+    init: bool = false,
+    deinit: bool = false,
+    clear: bool = false,
+    traverse: bool = false,
+};
+
+fn validateStateHook(
+    comptime State: type,
+    comptime Expected: type,
+    comptime name: []const u8,
+    comptime expected_text: []const u8,
+) void {
+    const Actual = @TypeOf(@field(State, name));
+    if (Actual != Expected) {
+        @compileError(fmt.comptimePrint(
+            "module state type {s} has invalid '{s}' hook: expected `{s}`, found `{s}`",
+            .{ @typeName(State), name, expected_text, @typeName(Actual) },
+        ));
+    }
+}
+
+fn validateStateInit(comptime State: type) void {
+    const Actual = @TypeOf(@field(State, "init"));
+    const ExpectedRaw = fn (*State, *c.PyObject) PyError!void;
+    const ExpectedObject = fn (*State, Object) PyError!void;
+    if (Actual != ExpectedRaw and Actual != ExpectedObject) {
+        @compileError(fmt.comptimePrint(
+            "module state type {s} has invalid 'init' hook: expected " ++
+                "`fn (*{s}, *py.c.PyObject) py.PyError!void` or " ++
+                "`fn (*{s}, py.Object) py.PyError!void`, found `{s}`",
+            .{ @typeName(State), @typeName(State), @typeName(State), @typeName(Actual) },
+        ));
+    }
+}
+
+fn stateHooks(comptime State: type) StateHooks {
+    switch (@typeInfo(State)) {
+        .@"struct", .@"union", .@"enum", .@"opaque" => {},
+        else => return .{},
+    }
+
+    var hooks: StateHooks = .{};
+    if (@hasDecl(State, "init")) {
+        validateStateInit(State);
+        hooks.init = true;
+    }
+    if (@hasDecl(State, "deinit")) {
+        validateStateHook(
+            State,
+            fn (*State) void,
+            "deinit",
+            fmt.comptimePrint("fn (*{s}) void", .{@typeName(State)}),
+        );
+        hooks.deinit = true;
+    }
+
+    const has_traverse = @hasDecl(State, "traverse");
+    const has_clear = @hasDecl(State, "clear");
+    if (has_traverse and !has_clear) {
+        @compileError(fmt.comptimePrint(
+            "module state type {s} defines traverse without clear; define both together",
+            .{@typeName(State)},
+        ));
+    }
+    if (has_clear and !has_traverse) {
+        @compileError(fmt.comptimePrint(
+            "module state type {s} defines clear without traverse; define both together",
+            .{@typeName(State)},
+        ));
+    }
+    if (has_traverse and has_clear) {
+        validateStateHook(
+            State,
+            fn (*State, VisitProc, VisitArg) c_int,
+            "traverse",
+            fmt.comptimePrint(
+                "fn (*{s}, py.VisitProc, py.VisitArg) c_int",
+                .{@typeName(State)},
+            ),
+        );
+        validateStateHook(
+            State,
+            fn (*State) void,
+            "clear",
+            fmt.comptimePrint("fn (*{s}) void", .{@typeName(State)}),
+        );
+        hooks.traverse = true;
+        hooks.clear = true;
+    }
+    return hooks;
+}
+
+fn StateRuntime(comptime State: type) type {
+    const hooks = comptime stateHooks(State);
+    return struct {
+        fn getState(module_obj: *c.PyObject) PyError!*State {
+            return moduleState(State, module_obj);
+        }
+
+        fn init(module_obj: *c.PyObject) PyError!void {
+            if (comptime hooks.init) {
+                const state_ptr = try getState(module_obj);
+                if (comptime @TypeOf(State.init) == fn (*State, *c.PyObject) PyError!void) {
+                    try state_ptr.init(module_obj);
+                } else {
+                    try state_ptr.init(Object.borrowed(module_obj));
+                }
+            }
+        }
+
+        fn traverse(
+            module_obj: [*c]c.PyObject,
+            visit: VisitProc,
+            arg: VisitArg,
+        ) callconv(.c) c_int {
+            if (comptime !hooks.traverse) return 0;
+            if (module_obj == null) return 0;
+            const state_ptr = getState(@ptrCast(module_obj)) catch {
+                PyErr.clear();
+                return 0;
+            };
+            return state_ptr.traverse(visit, arg);
+        }
+
+        fn clear(module_obj: [*c]c.PyObject) callconv(.c) c_int {
+            if (comptime !hooks.clear) return 0;
+            if (module_obj == null) return 0;
+            const state_ptr = getState(@ptrCast(module_obj)) catch {
+                PyErr.clear();
+                return 0;
+            };
+            state_ptr.clear();
+            return 0;
+        }
+
+        fn free(module_raw: ?*anyopaque) callconv(.c) void {
+            const raw = module_raw orelse return;
+            const module_obj: *c.PyObject = @ptrCast(@alignCast(raw));
+            const state_ptr = getState(module_obj) catch {
+                PyErr.clear();
+                return;
+            };
+            // CPython can call m_free after m_clear (normal GC clearing) or
+            // directly on failed exec / deallocation without m_clear. Run
+            // clear first so owned references are released in both cases and
+            // states that only provide GC hooks still clean up; hooks must be
+            // idempotent and deinit must be safe after clear.
+            if (comptime hooks.clear) state_ptr.clear();
+            if (comptime hooks.deinit) state_ptr.deinit();
+        }
+    };
+}
 
 /// Runtime module name as imported, with the build-time name as fallback.
 fn moduleRuntimeName(module_obj: *c.PyObject, fallback: []const u8) []const u8 {

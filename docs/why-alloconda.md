@@ -117,6 +117,9 @@ The binding library covers the common shape of a CPython extension:
 - Modules with functions, instance methods, class methods, static methods,
   docstrings, named arguments, module attributes (`withAttrs`), and nested
   submodules (`py.submodule` / `.withSubmodules`, including grandchildren).
+- PEP 489 multi-phase module initialization with opt-in per-module state and
+  lifecycle/GC cleanup hooks (`Module.withState`, `.module_state`,
+  `py.moduleState`).
 - Method signatures with default argument values (`py.default` / `.defaults`),
   positional-only (`/`) and keyword-only (`*`) markers, `*args`/`**kwargs`
   capture, and struct-based options parameters (`options_param`).
@@ -227,13 +230,6 @@ backlog.
   preserve the current `str` default, and recursive allocation for nested slices
   inside arrays, tuples, and structs (currently converted field by field with
   `py.fromPyAlloc`).
-- Module initialization ([#12](https://github.com/mattrobenolt/alloconda/issues/12)):
-  modules use single-phase initialization; multi-phase init (PEP 489) and
-  subinterpreter support are not implemented. This blocker explicitly includes
-  module state and cleanup for cached references, including releasing cached
-  references on module teardown and subinterpreter safety. Nested submodules are
-  plain module objects created eagerly during the parent's single-phase
-  initialization, with no `__path__`, import specs, or lazy loading.
 - Keyword-argument call helpers ([#64](https://github.com/mattrobenolt/alloconda/issues/64)):
   pgz had to drop to `c.PyObject_Call` to call constructors with keyword
   arguments such as `UUID(bytes=...)` and `datetime(..., tzinfo=...)`. Add safe
@@ -282,6 +278,15 @@ scheduled after it ships, prioritized by adoption and feedback:
   are implemented and asyncio integration works through normal Python calls, but
   there is no async runtime or event-loop integration, and `am_send` / async
   generators are not implemented.
+- Subinterpreters and lazy submodules: modules use PEP 489 multi-phase
+  initialization and support opt-in per-module state/cleanup, but alloconda
+  does not emit a `Py_mod_multiple_interpreters` slot because shared static
+  caches (class/exception type references and cached Python modules) remain
+  process-wide; CPython 3.12+ rejects loading alloconda modules in
+  subinterpreters. Nested submodules remain plain module objects created
+  eagerly during the parent's exec slot, with no `__path__`, import specs, or
+  lazy loading. See
+  [#12](https://github.com/mattrobenolt/alloconda/issues/12).
 - Windows: not supported; the CLI and wheel targets cover macOS and Linux
   (manylinux and musllinux) only.
 - ABI3: stable-ABI wheels are opt-in with a Python 3.11 minimum, and the
@@ -328,7 +333,7 @@ the latest PyO3 or maturin releases.
 | Classes and memory | `#[pyclass]` types with Python GC integration | `py.Class`/`py.BaseClass`, inline payloads, no-dict/slots layouts (`.withNoDict()`/`.withSlots()`), lifecycle/GC hooks, buffer slots, and Python memory-domain allocators; traverse-hook aliases are a 0.1.0 blocker ([#67](https://github.com/mattrobenolt/alloconda/issues/67)), with consuming `setOwned` setters ([#69](https://github.com/mattrobenolt/alloconda/issues/69)) and a higher-level visitor ([#71](https://github.com/mattrobenolt/alloconda/issues/71)) after 0.1.0 |
 | Automatic type conversions | Broad built-in conversions plus ecosystem crates | Primitives, strings, optionals, tuples, fixed arrays, returned slices, struct↔dict, `py.fromPyAlloc`, and explicit wrappers for common Python objects; opt-in byte mappings and recursive slice allocation remain in [#7](https://github.com/mattrobenolt/alloconda/issues/7) |
 | Buffer and IO interop | Buffer inputs via `PyBuffer` and stream handling through Python APIs | `py.Buffer`/`py.BytesView`/`py.StrOrBytes` inputs, `py.buffer` export slots, manual `py.IoReader`/`py.IoWriter`, and typed call-boundary IO adapters |
-| Submodules | Supported through PyO3 module APIs | `py.submodule`/`.withSubmodules` with eager single-phase module objects; multi-phase init, module state/cleanup, subinterpreter safety, lazy loading, and `__path__` tracked in [#12](https://github.com/mattrobenolt/alloconda/issues/12) |
+| Submodules | Supported through PyO3 module APIs | PEP 489 multi-phase modules (`PyModuleDef_Init` + `Py_mod_exec`), opt-in module state/cleanup (`.withState`), and `py.submodule`/`.withSubmodules` eagerly creating plain module objects during exec; subinterpreter support is not claimed (CPython 3.12+ rejects imports), and lazy loading/`__path__` are not implemented ([#12](https://github.com/mattrobenolt/alloconda/issues/12)) |
 | Async/await | Available through PyO3 async integrations | Protocol slots only; no async runtime, `am_send`, or async generators |
 | Stable ABI (`abi3`) | Supported via PyO3's `abi3` feature | Opt-in ABI3 wheels (`--abi3`/`abi3 = true`) with a Python 3.11 minimum and documented limited-API caveats |
 | Stub generation | Available through ecosystem tooling | Generated `.pyi` from module/class metadata, including nested submodules, installed with `py.typed`; hand-written stubs preserved; `MethodOptions.returns` and built-in dunder annotations cover `py.Object` returns and properties, and hand-authored aliases/generics/union coexistence docs in [#70](https://github.com/mattrobenolt/alloconda/issues/70) |
@@ -345,14 +350,16 @@ and Linux.
 
 It is not yet a drop-in replacement for a mature PyO3/maturin project that
 needs Windows wheels, an async runtime integration (`am_send`, async
-generators), multi-phase initialization or subinterpreter support, or a broad
-library of automatic conversions. The
+generators), subinterpreter support, or a broad library of automatic
+conversions. The owned/borrowed reference split
+([#55](https://github.com/mattrobenolt/alloconda/issues/55)) and PEP 489
+multi-phase initialization with opt-in module state/cleanup
+([#12](https://github.com/mattrobenolt/alloconda/issues/12)) have landed;
+subinterpreter support and lazy/`__path__` submodules remain documented
+post-0.1.0 gaps. The
 [0.1.0 milestone](https://github.com/mattrobenolt/alloconda/milestone/4)
-release blockers are the owned/borrowed reference split
-([#55](https://github.com/mattrobenolt/alloconda/issues/55)), multi-phase
-initialization with module state/cleanup and subinterpreter safety
-([#12](https://github.com/mattrobenolt/alloconda/issues/12)),
-the remaining conversions ([#7](https://github.com/mattrobenolt/alloconda/issues/7)),
+release blockers are the remaining conversions
+([#7](https://github.com/mattrobenolt/alloconda/issues/7)),
 keyword-call helpers ([#64](https://github.com/mattrobenolt/alloconda/issues/64)),
 runtime `Object.isInstance`
 ([#65](https://github.com/mattrobenolt/alloconda/issues/65)),

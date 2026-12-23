@@ -30,6 +30,12 @@ fn hello(name: []const u8) []const u8 {
 
 The module name comes from `addPythonLibrary(.name=...)`.
 
+`py.module(...)` produces a PEP 489 multi-phase module definition. The
+generated `PyInit_<name>` entry point calls `PyModuleDef_Init` to return the
+module definition object, and alloconda installs a `Py_mod_exec` slot that
+runs per-module initialization and registers attributes, exceptions, types, and
+submodules on each import. Modules without `.withState` use `m_size = 0`.
+
 ## Module attributes
 
 Attach constants to the module with `withAttrs`:
@@ -45,6 +51,117 @@ pub const MODULE = py.module("Example module", .{
     .DEFAULT_SIZE = DEFAULT_SIZE,
 });
 ```
+
+## Module state and cleanup
+
+Use `.withState(State)` to opt into per-module state. CPython allocates and
+zero-initializes an instance of `State` for every module object
+(`m_size = @sizeOf(State)`), so mutable values do not bleed between separate
+imports. State types must have non-zero size and no stricter alignment than
+`max_align_t`. Because CPython zeroes the storage instead of applying Zig
+field defaults, define an `init` hook when the state has non-zero defaults.
+
+The state type may define these optional public hooks:
+
+```zig
+const State = struct {
+    cache: ?py.OwnedObject = null,
+    calls: u64 = 0,
+
+    pub fn init(self: *State, module_obj: *py.c.PyObject) py.PyError!void {
+        self.* = .{};
+        // `module_obj` is also available as a borrowed py.Object when the
+        // hook parameter is declared as `module_obj: py.Object`.
+        _ = module_obj;
+    }
+
+    pub fn traverse(self: *State, visit: py.VisitProc, arg: py.VisitArg) c_int {
+        return py.visitOptional(self.cache, visit, arg);
+    }
+
+    pub fn clear(self: *State) void {
+        py.clearOptional(&self.cache);
+    }
+
+    pub fn deinit(self: *State) void {
+        py.clearOptional(&self.cache);
+    }
+};
+
+pub const MODULE = py.module("Example module", .{
+    .set_cache = py.function(setCache, .{
+        .doc = "Store an owned Python reference in module state",
+        .args = &.{"value"},
+        .module_state = true,
+    }),
+    .get_cache = py.function(getCache, .{
+        .doc = "Return the cached reference or None",
+        .module_state = true,
+    }),
+}).withState(State);
+
+fn setCache(state: *State, value: ?py.Object) void {
+    const next: ?py.OwnedObject = if (value) |obj| obj.incref() else null;
+    const old = state.cache;
+    state.cache = next;
+    if (old) |obj| obj.deinit(); // Py_SETREF order: replace before releasing
+}
+
+fn getCache(state: *State) ?py.OwnedObject {
+    if (state.cache) |obj| return obj.incref();
+    return null;
+}
+```
+
+Cached references in module state must use owning wrappers (`?py.OwnedObject`
+or another `?py.Owned*` alias) so `py.clearOptional` and `deinit()` work.
+Borrowed `py.Object` is the parameter/transient-view type; handlers must
+`.incref()` before storing a borrowed argument in module state.
+
+Hook behavior:
+
+- `init` runs in the `Py_mod_exec` slot before attributes, exceptions, types,
+  and submodules are registered. It may return `py.PyError!void` to fail the
+  import. Accepts `module_obj: *py.c.PyObject` or a borrowed `module_obj:
+  py.Object`.
+- `traverse` and `clear` must be defined together. They enable `m_traverse` and
+  `m_clear` so the GC can see owned Python references in module state and break
+  cycles. `traverse` has signature `fn (*State, py.VisitProc, py.VisitArg)
+  c_int` and must visit every owned reference with `py.visit` /
+  `py.visitOptional` and propagate a nonzero result.
+- `deinit` runs during module deallocation (`m_free`). It must release every
+  owned reference and native resource left in the state, be idempotent, and be
+  safe on zero-initialized, partially initialized, or already-cleared state.
+- CPython may call `m_clear` before `m_free`, and `m_free` also runs `clear`
+  before `deinit` so failed exec and deallocation paths without `m_clear` still
+  clean up. Make `clear` idempotent and make `deinit` safe after `clear` has
+  nulled fields. Release owned references in `Py_CLEAR`/`Py_SETREF` order with
+  `py.clearOptional`.
+
+Module-level bindings can retrieve state in two ways:
+
+- Add `.module_state = true` to `py.function(...)`. The handler's hidden first
+  parameter must be a pointer to the module state type (`*State`); it is
+  excluded from `.args`, `.defaults`, and generated stub parameters. Handlers
+  returning cached `py.OwnedObject` values render as `Any` (or `Any | None`)
+  in generated stubs unless they set `.returns`.
+- From code holding a module object, call
+  `py.moduleState(State, module_obj)` (or `py.Module.state(State,
+  module_obj)`). The helper validates that the object is a module with a
+  matching state size and raises `TypeError` otherwise.
+
+`importlib.reload` on a multi-phase extension preserves the module object and
+its state instead of re-running `exec`; removing the module from `sys.modules`
+and importing again creates a fresh module and state, and the old module's
+cleanup hooks run when it is collected.
+
+Alloconda does not emit a `Py_mod_multiple_interpreters` slot. On Python
+3.12+, CPython therefore refuses loading alloconda modules in subinterpreters
+(`ImportError: module ... does not support loading in subinterpreters`) rather
+than sharing unsafe process-wide caches. State hooks themselves are
+per-module, but alloconda still keeps static class/exception type references
+and cached Python modules, so subinterpreter support is not claimed. Python
+3.11 has no `Py_mod_multiple_interpreters` gating slot.
 
 ## Nested modules (submodules)
 
@@ -107,18 +224,19 @@ Child modules are created eagerly while the parent module is created:
 
 ### Submodule limitations
 
-- Submodules are plain Python module objects created during the parent's
-  single-phase initialization. There is no lazy loading, custom finder, or
-  separate module state; every child is created eagerly when the parent is
-  created, and `PyInit` is only run once per interpreter for a single-phase
-  extension module.
+- Submodules are plain Python module objects created eagerly during the
+  parent's multi-phase `Py_mod_exec` slot. There is no lazy loading, custom
+  finder, or separate `withState` storage for children; every child is created
+  when the parent exec slot runs.
 - The parent module is not turned into a real filesystem package: alloconda
   does not set `__path__` on the parent or children. Import forms work because
   the children are pre-populated in `sys.modules`. If an entry is removed from
   `sys.modules`, `import parent.child` fails with `ModuleNotFoundError` (the
   parent is not a package); `from parent import child` still resolves through
-  the parent attribute while the parent object is alive, and re-importing the
-  parent extension does not recreate the removed `sys.modules` entry.
+  the parent attribute while the parent object is alive. Re-importing the
+  parent while it is still cached does not recreate the removed entry;
+  removing the parent from `sys.modules` and importing it again runs its exec
+  slot and creates fresh child modules.
 - Child modules have no import spec or loader (`__spec__` is `None`), so
   `importlib.util.find_spec`, `importlib.reload`, and spec-based tooling do not
   discover or reload them. Attribute access, normal imports, and
@@ -131,8 +249,10 @@ Child modules are created eagerly while the parent module is created:
   unqualified exception names so registration prefixes the child's runtime
   name automatically. Class names follow the flat-module rule: use a short
   name so `withSubmodules` can qualify it with the parent's compile-time path.
-- Submodules use the same single-phase module model as flat modules, so
-  existing restrictions on module state and subinterpreters apply.
+- Submodules are plain `PyModule_New` module objects, not separate PEP 489
+  definitions, so they do not have their own `ModuleState` hooks. The parent
+  module's state hooks and subinterpreter limitations are described in
+  [Module state and cleanup](#module-state-and-cleanup).
 
 ## Type stubs (`.pyi`)
 
@@ -448,7 +568,7 @@ them. Unsupported combinations are compile errors.
 
 | Binding form | Definition and receiver | Supported `MethodOptions` | `.py_self` |
 |--------------|------------------------|--------------------------|------------|
-| Function | `py.function(fn, .{...})`; no receiver | `.name`, `.doc`, `.returns`, `.args` (names, `/`, `*`, `*args`, `**kwargs`), `.defaults`, `.options_param` | No |
+| Function | `py.function(fn, .{...})`; no receiver | `.name`, `.doc`, `.returns`, `.args` (names, `/`, `*`, `*args`, `**kwargs`), `.defaults`, `.options_param`; `.module_state` for module-level state injection | No |
 | Instance method | `py.method(fn, .{...})`; `self: py.Object`/`?py.Object` or `*Payload` | `.name`, `.doc`, `.returns`, `.args`, `.defaults`, `.options_param`; `.py_self` with a `*Payload` receiver | Yes, with `*Payload` only |
 | Class method | `py.classmethod(fn, .{...})`; `cls: py.Object` or `?py.Object` | `.name`, `.doc`, `.returns`, `.args`, `.defaults`, `.options_param` | No |
 | Static method | `py.staticmethod(fn, .{...})`; no receiver | `.name`, `.doc`, `.returns`, `.args`, `.defaults`, `.options_param` | No |
@@ -467,6 +587,11 @@ Notes:
   should not be renamed with `.name`. `.doc` is accepted on all `MethodOptions`
   bindings and is emitted in generated stubs; property docstrings use
   `py.property(.{ .doc = ... })`.
+- `.module_state = true` is accepted only on module-level `py.function`
+  bindings and injects the module's per-module state pointer (`Module.withState`)
+  as a hidden first `*State` parameter. It is excluded from `.args`,
+  `.defaults`, and generated stub parameters; combining it with `.py_self` or
+  another binding form is a compile error.
 - `.returns` sets the Python return annotation emitted in generated stubs and
   has no runtime effect. It is accepted on all `MethodOptions` bindings and
   emitted verbatim; use it for object-returning methods and properties or to

@@ -413,6 +413,17 @@ ENABLED: bool
 OPTIONAL: str | None
 PI: float
 
+# Module state
+def state_add(delta: int) -> int: ...
+def state_get_count() -> int: ...
+def state_set_cache(value: Any | None = ...) -> None: ...
+def state_get_cache() -> Any | None: ...
+def state_init_name_len() -> int: ...
+def state_hook_flags() -> int: ...
+def state_from_module(module: Any) -> int: ...
+def module_state_hook_counts() -> tuple[Any, ...]: ...
+def module_state_fail_next_init() -> None: ...
+
 # Classes
 class MyError(Exception):
     code: int
@@ -1028,6 +1039,8 @@ __all__ = [
     "mask_u64",
     "mixed_args_kwargs",
     "mixed_args_no_kwargs",
+    "module_state_fail_next_init",
+    "module_state_hook_counts",
     "my_error_type",
     "new_stop_async_iteration",
     "new_unregistered_error",
@@ -1133,6 +1146,13 @@ __all__ = [
     "slice_return_const",
     "slice_return_mutable",
     "slice_struct_return",
+    "state_add",
+    "state_from_module",
+    "state_get_cache",
+    "state_get_count",
+    "state_hook_flags",
+    "state_init_name_len",
+    "state_set_cache",
     "str_or_bytes_copy",
     "str_or_bytes_len",
     "str_or_bytes_sum",

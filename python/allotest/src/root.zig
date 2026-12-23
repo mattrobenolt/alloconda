@@ -782,6 +782,44 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .slice_struct_return = py.function(sliceStructReturn, .{ .doc = "Return a struct containing a slice field" }),
     .point_object = py.function(pointObject, .{ .doc = "Build an Object from a struct via Object.from" }),
     .dict_to_point_sum = py.function(dictToPointSum, .{ .doc = "Convert a dict with Object.as and sum fields" }),
+
+    // Per-module state and cleanup hooks
+    .state_add = py.function(moduleStateAdd, .{
+        .doc = "Add to the per-module state counter",
+        .args = &.{"delta"},
+        .module_state = true,
+    }),
+    .state_get_count = py.function(moduleStateGetCount, .{
+        .doc = "Return the per-module state counter",
+        .module_state = true,
+    }),
+    .state_set_cache = py.function(moduleStateSetCache, .{
+        .doc = "Store an owned Python reference in module state",
+        .args = &.{"value"},
+        .module_state = true,
+    }),
+    .state_get_cache = py.function(moduleStateGetCache, .{
+        .doc = "Return the cached Python reference or None",
+        .module_state = true,
+    }),
+    .state_init_name_len = py.function(moduleStateInitNameLen, .{
+        .doc = "Return the module name length observed by state init",
+        .module_state = true,
+    }),
+    .state_hook_flags = py.function(moduleStateHookFlags, .{
+        .doc = "Return bit flags for configured state traverse/clear/free hooks",
+        .module_state = true,
+    }),
+    .module_state_hook_counts = py.function(moduleStateHookCounts, .{
+        .doc = "Return module state (init, traverse, clear, deinit) hook counts",
+    }),
+    .state_from_module = py.function(moduleStateFromModule, .{
+        .doc = "Read the state counter through py.moduleState(module)",
+        .args = &.{"module"},
+    }),
+    .module_state_fail_next_init = py.function(moduleStateFailNextInit, .{
+        .doc = "Make the next module state init fail with partial state",
+    }),
 }).withAttrs(.{
     .VERSION = module_version,
     .DEFAULT_SIZE = default_size,
@@ -877,7 +915,7 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     }).withAttrs(.{
         .EXTRA_TAG = extra_tag,
     }),
-});
+}).withState(ModuleState);
 
 const module_version: []const u8 = "0.1.0";
 const default_size: i64 = 256;
@@ -885,6 +923,112 @@ const enabled: bool = true;
 const optional_name: ?[]const u8 = null;
 const pi: f64 = 3.14159;
 var del_count: usize = 0;
+
+// ============================================================================
+// Per-module state
+// ============================================================================
+
+var module_state_init_count: usize = 0;
+var module_state_traverse_count: usize = 0;
+var module_state_clear_count: usize = 0;
+var module_state_deinit_count: usize = 0;
+var module_state_fail_next: bool = false;
+
+const ModuleState = struct {
+    calls: i64 = 0,
+    cache: ?py.OwnedObject = null,
+    init_name_len: usize = 0,
+    hook_flags: i64 = 0,
+
+    pub fn init(self: *ModuleState, module_obj: py.Object) py.PyError!void {
+        self.* = .{};
+        module_state_init_count += 1;
+        if (module_state_fail_next) {
+            module_state_fail_next = false;
+            self.calls = 7;
+            const partial: py.OwnedObject = try .from("partial-state");
+            self.cache = partial;
+            return py.raise(.RuntimeError, "simulated module state init failure");
+        }
+        if (py.ffi.PyModule.getName(module_obj.ptr)) |name| {
+            self.init_name_len = name.len;
+        } else |_| {
+            py.clearError();
+        }
+        if (py.ffi.PyModule.getDef(module_obj.ptr)) |def| {
+            var flags: i64 = 0;
+            if (def.m_traverse != null) flags |= 1;
+            if (def.m_clear != null) flags |= 2;
+            if (def.m_free != null) flags |= 4;
+            self.hook_flags = flags;
+        }
+    }
+
+    pub fn traverse(self: *ModuleState, visit: py.VisitProc, arg: py.VisitArg) c_int {
+        module_state_traverse_count += 1;
+        return py.visitOptional(self.cache, visit, arg);
+    }
+
+    pub fn clear(self: *ModuleState) void {
+        py.clearOptional(&self.cache);
+        module_state_clear_count += 1;
+    }
+
+    pub fn deinit(self: *ModuleState) void {
+        py.clearOptional(&self.cache);
+        module_state_deinit_count += 1;
+        self.* = undefined;
+    }
+};
+
+fn moduleStateAdd(state: *ModuleState, delta: i64) i64 {
+    state.calls += delta;
+    return state.calls;
+}
+
+fn moduleStateGetCount(state: *ModuleState) i64 {
+    return state.calls;
+}
+
+fn moduleStateSetCache(state: *ModuleState, value: ?py.Object) void {
+    const next = if (value) |obj| obj.incref() else null;
+    const old = state.cache;
+    state.cache = next;
+    if (old) |obj| obj.deinit();
+}
+
+fn moduleStateGetCache(state: *ModuleState) ?py.OwnedObject {
+    if (state.cache) |obj| return obj.incref();
+    return null;
+}
+
+fn moduleStateInitNameLen(state: *ModuleState) usize {
+    return state.init_name_len;
+}
+
+fn moduleStateHookFlags(state: *ModuleState) i64 {
+    return state.hook_flags;
+}
+
+fn moduleStateFromModule(module_obj: py.Object) !i64 {
+    const state = try py.moduleState(ModuleState, module_obj.ptr);
+    const alias = try py.Module.state(ModuleState, module_obj.ptr);
+    if (state != alias) return py.raise(.RuntimeError, "module state accessors disagree");
+    return state.calls;
+}
+
+fn moduleStateHookCounts() !py.OwnedTuple {
+    return py.Tuple.from(.{
+        module_state_init_count,
+        module_state_traverse_count,
+        module_state_clear_count,
+        module_state_deinit_count,
+    });
+}
+
+fn moduleStateFailNextInit() void {
+    module_state_fail_next = true;
+}
 
 // ============================================================================
 // Basic Function Binding

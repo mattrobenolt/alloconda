@@ -52,6 +52,7 @@ pub const Class = module_mod.Class;
 pub const BaseClass = module_mod.BaseClass;
 pub const module = module_mod.module;
 pub const submodule = module_mod.submodule;
+pub const moduleState = module_mod.moduleState;
 const types = @import("types.zig");
 pub const ObjectBase = types.ObjectBase;
 pub const BorrowedObject = types.BorrowedObject;
