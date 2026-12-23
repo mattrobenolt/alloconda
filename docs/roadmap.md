@@ -66,6 +66,10 @@ complete:
   `publish`/`generate-ci`/`new` CLI commands have landed.
 - `ziglang` PyPI resolution and a `uvx` fallback make it possible to build
   without a system Zig install.
+- The pgz consumer proof ([#49](https://github.com/mattrobenolt/alloconda/issues/49))
+  is complete: pgz's binding is now a standalone alloconda module on pgz main,
+  with 51/51 tests passing, zero raw `c.Py*` calls, and benchmark parity. The
+  port drove many of the alloconda capabilities listed above.
 - Windows support has been removed; the toolkit targets macOS and Linux only.
 
 Alloconda remains alpha software: the API may change, and the open issues below
@@ -114,16 +118,16 @@ Landed: buffer protocol slots
 ([#39](https://github.com/mattrobenolt/alloconda/issues/39)), typed
 call-boundary IO adapters
 ([#47](https://github.com/mattrobenolt/alloconda/issues/47)), nested
-submodules ([#27](https://github.com/mattrobenolt/alloconda/issues/27)), and
+submodules ([#27](https://github.com/mattrobenolt/alloconda/issues/27)),
 async protocol slots (`__await__`, `__aiter__`, `__anext__`;
-[#26](https://github.com/mattrobenolt/alloconda/issues/26)).
+[#26](https://github.com/mattrobenolt/alloconda/issues/26)), and the pgz
+consumer proof
+([#49](https://github.com/mattrobenolt/alloconda/issues/49)): pgz's binding
+is a standalone alloconda module on pgz main with 51/51 tests passing, zero
+raw `c.Py*` calls, and benchmark parity.
 
 Open:
 
-- [#49 Proof: port the pgz Python binding to alloconda](https://github.com/mattrobenolt/alloconda/issues/49):
-  incrementally port a real C-extension consumer to validate the toolkit and
-  feed missing capabilities back into issues. Closeout of the proof port
-  remains open.
 - Async support remains protocol slots only: there is no async runtime or event
   loop integration, and `am_send` / async generators are not implemented.
 

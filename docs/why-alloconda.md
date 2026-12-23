@@ -182,6 +182,12 @@ wire-format reader and writer with Zig-native and pure-Python `Reader`/`Writer`
 implementations, plus a dataclass encode/decode layer that requires the native
 extension.
 
+The pgz consumer proof
+([#49](https://github.com/mattrobenolt/alloconda/issues/49)) is complete:
+pgz's binding is a standalone alloconda module on pgz main, with 51/51 tests
+passing, zero raw `c.Py*` calls, and benchmark parity. The port drove many of
+the capabilities above into alloconda.
+
 ## Current gaps
 
 Alloconda is alpha software, and the binding API and CLI may still change. The
@@ -206,9 +212,6 @@ notable gaps, with the relevant issues where one exists:
   are implemented and asyncio integration works through normal Python calls, but
   there is no async runtime or event-loop integration, and `am_send` / async
   generators are not implemented.
-- Consumer proof ([#49](https://github.com/mattrobenolt/alloconda/issues/49)):
-  the pgz port is the first real C-extension consumer proof for the toolkit and
-  its closeout is still open.
 - Windows: not supported; the CLI and wheel targets cover macOS and Linux
   (manylinux and musllinux) only.
 - ABI3: stable-ABI wheels are opt-in with a Python 3.11 minimum, and the
