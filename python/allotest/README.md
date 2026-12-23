@@ -16,6 +16,7 @@ across Python versions and platforms.
 | `test_types.py` | List, Dict, Tuple, and Bytes operations |
 | `test_errors.py` | All exception types and error mapping |
 | `test_exceptions.py` | Custom exception registration, instances, and unregistered safety |
+| `test_submodules.py` | Nested submodules, imports, metadata, and GC lifecycle |
 | `test_gil.py` | GIL release guards and signal checks |
 | `test_objects.py` | Object methods, attributes, callables, type checks |
 | `test_classes.py` | Class definitions, self parameter, multiple classes |
@@ -67,6 +68,9 @@ across Python versions and platforms.
 - Error mapping via `raiseError`
 - Custom exception definitions with `py.exception`, `Module.withExceptions`,
   `raise`, `new`, `raiseObject`, `typeObject`, and qualified exception names
+- Nested modules with `py.submodule`, `Module.withSubmodules`, nested children,
+  child methods/attrs/types/exceptions, `__name__`/`__package__`, and import
+  forms (`import parent.child`, `from parent import child`)
 
 ### GIL and Signals
 - `Gil.release()` guard with safe `restore()` / `deinit()`

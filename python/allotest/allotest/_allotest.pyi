@@ -638,6 +638,52 @@ class NoDictPlain:
     def __init__(self, value: int) -> None: ...
     def get(self) -> int: ...
 
+# Submodules
+class SubBox:
+    def __init__(self, value: int) -> None: ...
+    def get(self) -> int: ...
+
+class SubAdder:
+    def __init__(self) -> None: ...
+    def add(self, a: int, b: int) -> int: ...
+
+class SubError(ValueError): ...
+
+class DeepBox:
+    def __init__(self, value: int) -> None: ...
+    def double(self) -> int: ...
+
+class DeepError(RuntimeError): ...
+
+class _SubLeafModule(types.ModuleType):
+    LEAF_TAG: int
+    def leaf_value(self) -> int: ...
+
+class _SubDeepModule(types.ModuleType):
+    DEEP_VERSION: str
+    leaf: _SubLeafModule
+    DeepBox: type[DeepBox]
+    DeepError: type[DeepError]
+    def deep_ping(self) -> str: ...
+
+class _SubModule(types.ModuleType):
+    SUB_VERSION: str
+    SUB_COUNT: int
+    deep: _SubDeepModule
+    SubBox: type[SubBox]
+    SubAdder: type[SubAdder]
+    SubError: type[SubError]
+    def sub_add(self, a: int, b: int) -> int: ...
+    def sub_raise_error(self, message: str) -> None: ...
+    def sub_error_type(self) -> type[SubError]: ...
+
+class _ExtraModule(types.ModuleType):
+    EXTRA_TAG: str
+    def extra_id(self) -> int: ...
+
+sub: _SubModule
+extra: _ExtraModule
+
 __all__ = [
     "DEFAULT_SIZE",
     "ENABLED",
@@ -750,6 +796,7 @@ __all__ = [
     "dict_set",
     "dict_to_point_sum",
     "divide",
+    "extra",
     "fast_sequence_len",
     "frozenset_contains",
     "frozenset_create",
@@ -911,6 +958,7 @@ __all__ = [
     "str_or_bytes_copy",
     "str_or_bytes_len",
     "str_or_bytes_sum",
+    "sub",
     "tuple_create",
     "tuple_create_manual",
     "tuple_get",

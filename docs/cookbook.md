@@ -19,6 +19,31 @@ fn hello(_: py.Object, name: []const u8) []const u8 {
 }
 ```
 
+## Nested module tree
+
+Group related functions, classes, attributes, and exceptions under child
+modules with `py.submodule` and `Module.withSubmodules`:
+
+```zig
+pub const MODULE = py.module("Example package module", .{
+    .top_level = py.function(topLevel, .{}),
+}).withSubmodules(.{
+    .math = py.submodule("Math helpers.", .{
+        .add = py.function(add, .{}),
+    }).withAttrs(.{
+        .VERSION = "1.0",
+    }),
+    .errors = py.submodule("Error types.", .{})
+        .withExceptions(.{ .MathError = math_error }),
+});
+```
+
+Python can then use `example.math.add(1, 2)` and
+`from example.math import add` without any extra packaging setup. Children are
+created eagerly during module initialization and registered in `sys.modules`;
+see [Writing modules](zig-api.md#nested-modules-submodules) for metadata and
+limitations (there is no lazy loading or import spec for child modules).
+
 ## Property descriptors
 
 Use `py.property` in the class methods struct for Python `@property`-style

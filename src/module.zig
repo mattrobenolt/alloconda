@@ -14,6 +14,7 @@ const PyObject = ffi.PyObject;
 const PyErr = ffi.PyErr;
 const PyMem = ffi.PyMem;
 const PyModule = ffi.PyModule;
+const PyImport = ffi.PyImport;
 const PyType = ffi.PyType;
 const PyDict = ffi.PyDict;
 const PyUnicode = ffi.PyUnicode;
@@ -102,6 +103,7 @@ pub const Module = struct {
     types: ?[]const PyClass = null,
     attrs: ?[]const Attribute = null,
     exceptions: ?[]const PyException = null,
+    submodules: ?[]const NestedModule = null,
 
     /// Create a module definition with name and docstring.
     pub fn init(comptime name: []const u8, comptime doc: []const u8) Module {
@@ -121,6 +123,7 @@ pub const Module = struct {
             },
             .types = null,
             .exceptions = null,
+            .submodules = null,
         };
     }
 
@@ -133,22 +136,7 @@ pub const Module = struct {
 
     /// Build and attach methods from a struct literal.
     pub fn with(self: Module, comptime methods: anytype) Module {
-        const defs = comptime blk: {
-            const info = @typeInfo(@TypeOf(methods));
-            if (info != .@"struct") {
-                @compileError("methods must be a struct literal");
-            }
-            for (info.@"struct".field_names) |field_name| {
-                if (method_mod.isPropertySpec(@field(methods, field_name))) {
-                    @compileError(fmt.comptimePrint(
-                        "py.property '{s}' cannot be used in module methods; " ++
-                            "define properties on a py.Class or py.BaseClass",
-                        .{field_name},
-                    ));
-                }
-            }
-            break :blk buildMethodDefs(methods, ffi.default_class_layout);
-        };
+        const defs = comptime moduleMethodDefs(methods);
         return self.withMethods(&defs);
     }
 
@@ -176,6 +164,14 @@ pub const Module = struct {
         return next;
     }
 
+    /// Attach nested modules created with `py.submodule`.
+    pub fn withSubmodules(comptime self: Module, comptime submodules: anytype) Module {
+        const defs = comptime buildSubmoduleDefs(self.name, submodules);
+        var next = self;
+        next.submodules = &defs;
+        return next;
+    }
+
     /// Create the Python module object.
     pub fn create(self: *const Module) PyError!*c.PyObject {
         const def_ptr = try PyMem.alloc(@sizeOf(c.PyModuleDef));
@@ -188,11 +184,21 @@ pub const Module = struct {
         errdefer PyObject.decRef(module_obj);
         const runtime_name = moduleRuntimeName(module_obj, self.name);
 
+        try self.populateModule(module_obj, runtime_name);
+        try self.registerSubmodules(module_obj, runtime_name);
+        return module_obj;
+    }
+
+    fn populateModule(
+        self: *const Module,
+        module_obj: *c.PyObject,
+        runtime_name: []const u8,
+    ) PyError!void {
         if (self.attrs) |attr_list| {
             for (attr_list) |attr| {
                 const value = try attr.make();
-                errdefer PyObject.decRef(value);
-                try PyModule.addObject(module_obj, attr.name, value);
+                defer PyObject.decRef(value);
+                try PyModule.addObjectRef(module_obj, attr.name, value);
             }
         }
 
@@ -207,7 +213,90 @@ pub const Module = struct {
                 try class_def.addToModule(module_obj, runtime_name);
             }
         }
-        return module_obj;
+
+        if (self.submodules) |submodule_list| {
+            for (submodule_list) |*nested| {
+                try createSubmodule(module_obj, runtime_name, nested);
+            }
+        }
+    }
+
+    fn registerSubmodules(
+        self: *const Module,
+        module_obj: *c.PyObject,
+        runtime_name: []const u8,
+    ) PyError!void {
+        const submodule_list = self.submodules orelse return;
+        const modules = try PyImport.getModuleDict();
+        for (submodule_list) |*nested| {
+            const child_name = try submoduleRuntimeName(runtime_name, nested.attr_name);
+            defer ffi.allocator.free(child_name);
+            const child_obj = try PyObject.getAttrString(module_obj, nested.attr_name);
+            defer PyObject.decRef(child_obj);
+            try PyDict.setItemString(modules, child_name, child_obj);
+            try nested.module.registerSubmodules(child_obj, child_name);
+        }
+    }
+};
+
+/// Builder for a nested module attached with `Module.withSubmodules`.
+pub const Submodule = struct {
+    doc: [:0]const u8,
+    methods: [*c]const c.PyMethodDef = null,
+    types: ?[]const PyClass = null,
+    attrs: ?[]const Attribute = null,
+    exceptions: ?[]const PyException = null,
+    submodules: ?[]const RawSubmodule = null,
+
+    /// Create a submodule definition with docstring and methods.
+    pub fn init(comptime doc: [:0]const u8, comptime methods: anytype) Submodule {
+        const base: Submodule = .{ .doc = doc };
+        return base.with(methods);
+    }
+
+    /// Attach a static method table.
+    pub fn withMethods(self: Submodule, comptime methods: [*c]const c.PyMethodDef) Submodule {
+        var next = self;
+        next.methods = methods;
+        return next;
+    }
+
+    /// Build and attach methods from a struct literal.
+    pub fn with(self: Submodule, comptime methods: anytype) Submodule {
+        const defs = comptime moduleMethodDefs(methods);
+        return self.withMethods(&defs);
+    }
+
+    /// Attach module-level attributes to be registered when the module is created.
+    pub fn withAttrs(self: Submodule, comptime attrs: anytype) Submodule {
+        const defs = comptime buildAttributeDefs(attrs);
+        var next = self;
+        next.attrs = &defs;
+        return next;
+    }
+
+    /// Attach classes to be registered when the module is created.
+    pub fn withTypes(self: Submodule, comptime types: anytype) Submodule {
+        const defs = comptime buildRawClassDefs(types);
+        var next = self;
+        next.types = &defs;
+        return next;
+    }
+
+    /// Attach custom exceptions to be registered when the module is created.
+    pub fn withExceptions(self: Submodule, comptime exceptions: anytype) Submodule {
+        const defs = comptime buildExceptionDefs(exceptions);
+        var next = self;
+        next.exceptions = &defs;
+        return next;
+    }
+
+    /// Attach nested modules created with `py.submodule`.
+    pub fn withSubmodules(comptime self: Submodule, comptime submodules: anytype) Submodule {
+        const defs = comptime buildRawSubmoduleDefs(submodules);
+        var next = self;
+        next.submodules = &defs;
+        return next;
     }
 };
 
@@ -228,6 +317,76 @@ fn moduleName() []const u8 {
         @compileError("Module name cannot be empty. Set .name in addPythonLibrary.");
     }
     return name;
+}
+
+/// Convenience submodule builder. The field name in `withSubmodules`
+/// determines the child module's Python attribute and dotted name.
+pub fn submodule(
+    comptime doc: [:0]const u8,
+    comptime methods: anytype,
+) Submodule {
+    return .init(doc, methods);
+}
+
+fn moduleMethodDefs(comptime methods: anytype) [method_mod.methodCount(methods) + 1]c.PyMethodDef {
+    const info = @typeInfo(@TypeOf(methods));
+    if (info != .@"struct") {
+        @compileError("methods must be a struct literal");
+    }
+    inline for (info.@"struct".field_names) |field_name| {
+        if (method_mod.isPropertySpec(@field(methods, field_name))) {
+            @compileError(fmt.comptimePrint(
+                "py.property '{s}' cannot be used in module methods; " ++
+                    "define properties on a py.Class or py.BaseClass",
+                .{field_name},
+            ));
+        }
+    }
+    return buildMethodDefs(methods, ffi.default_class_layout);
+}
+
+fn submoduleRuntimeName(
+    parent_name: []const u8,
+    attr_name: [:0]const u8,
+) PyError![:0]u8 {
+    return ffi.allocator.printSentinel(
+        "{s}.{s}",
+        .{ parent_name, attr_name[0..attr_name.len] },
+        0,
+    );
+}
+
+fn createSubmodule(
+    parent_obj: *c.PyObject,
+    parent_runtime_name: []const u8,
+    nested: *const NestedModule,
+) PyError!void {
+    const child_name = try submoduleRuntimeName(parent_runtime_name, nested.attr_name);
+    defer ffi.allocator.free(child_name);
+
+    const child_obj = try PyModule.new(child_name);
+    defer PyObject.decRef(child_obj);
+    try setSubmoduleMetadata(child_obj, parent_runtime_name, &nested.module);
+    try nested.module.populateModule(child_obj, child_name);
+    try PyModule.addObjectRef(parent_obj, nested.attr_name, child_obj);
+}
+
+fn setSubmoduleMetadata(
+    child_obj: *c.PyObject,
+    parent_runtime_name: []const u8,
+    module_def: *const Module,
+) PyError!void {
+    const doc_obj = try PyUnicode.fromSlice(module_def.doc);
+    defer PyObject.decRef(doc_obj);
+    try PyObject.setAttrString(child_obj, cstr("__doc__"), doc_obj);
+
+    const pkg_obj = try PyUnicode.fromSlice(parent_runtime_name);
+    defer PyObject.decRef(pkg_obj);
+    try PyObject.setAttrString(child_obj, cstr("__package__"), pkg_obj);
+
+    if (module_def.inner.m_methods != null) {
+        try PyModule.addFunctions(child_obj, module_def.inner.m_methods);
+    }
 }
 
 /// Convenience module builder.
@@ -2013,6 +2172,106 @@ fn DeallocRuntime(comptime Payload: type, comptime layout: ffi.ClassLayout, comp
 // Class building helpers
 // ============================================================================
 
+// ============================================================================
+// Submodule building helpers
+// ============================================================================
+
+const RawSubmodule = struct {
+    attr_name: [:0]const u8,
+    sub: Submodule,
+};
+
+const NestedModule = struct {
+    attr_name: [:0]const u8,
+    module: Module,
+};
+
+fn buildRawSubmoduleDefs(
+    comptime submodules: anytype,
+) [submoduleCount(submodules)]RawSubmodule {
+    const info = @typeInfo(@TypeOf(submodules));
+    if (info != .@"struct") {
+        @compileError("submodules must be a struct literal");
+    }
+
+    const field_names = info.@"struct".field_names;
+    var defs: [field_names.len]RawSubmodule = undefined;
+
+    inline for (field_names, 0..) |field_name, i| {
+        const value = @field(submodules, field_name);
+        if (@TypeOf(value) != Submodule) {
+            @compileError(fmt.comptimePrint(
+                "withSubmodules field '{s}' expects a definition from py.submodule",
+                .{field_name},
+            ));
+        }
+        defs[i] = .{
+            .attr_name = fmt.comptimePrint("{s}", .{field_name}),
+            .sub = value,
+        };
+    }
+
+    return defs;
+}
+
+fn buildSubmoduleDefs(
+    comptime module_name: []const u8,
+    comptime submodules: anytype,
+) [submoduleCount(submodules)]NestedModule {
+    const raw = comptime buildRawSubmoduleDefs(submodules);
+    var defs: [raw.len]NestedModule = undefined;
+    inline for (raw, 0..) |entry, i| {
+        const field_name = entry.attr_name[0..entry.attr_name.len];
+        const full_name = fmt.comptimePrint("{s}.{s}", .{ module_name, field_name });
+        defs[i] = .{
+            .attr_name = entry.attr_name,
+            .module = finalizeSubmodule(full_name, entry.sub),
+        };
+    }
+    return defs;
+}
+
+fn submoduleCount(comptime submodules: anytype) usize {
+    const info = @typeInfo(@TypeOf(submodules));
+    if (info != .@"struct") {
+        @compileError("submodules must be a struct literal");
+    }
+    return info.@"struct".field_names.len;
+}
+
+fn finalizeSubmodule(comptime full_name: []const u8, comptime sub: Submodule) Module {
+    var result: Module = .init(full_name, sub.doc);
+    if (sub.methods != null) result.inner.m_methods = @constCast(sub.methods);
+    if (sub.types) |types| result.types = qualifyClassDefs(full_name, types);
+    result.attrs = sub.attrs;
+    result.exceptions = sub.exceptions;
+    if (sub.submodules) |submodules| {
+        result.submodules = finalizeSubmodules(full_name, submodules);
+    }
+    return result;
+}
+
+fn finalizeSubmodules(
+    comptime parent_name: []const u8,
+    comptime raw: []const RawSubmodule,
+) []const NestedModule {
+    const Holder = struct {
+        const defs: [raw.len]NestedModule = blk: {
+            var out: [raw.len]NestedModule = undefined;
+            for (raw, 0..) |entry, i| {
+                const field_name = entry.attr_name[0..entry.attr_name.len];
+                const full_name = fmt.comptimePrint("{s}.{s}", .{ parent_name, field_name });
+                out[i] = .{
+                    .attr_name = entry.attr_name,
+                    .module = finalizeSubmodule(full_name, entry.sub),
+                };
+            }
+            break :blk out;
+        };
+    };
+    return &Holder.defs;
+}
+
 fn buildClassDefs(
     comptime module_name: []const u8,
     comptime types: anytype,
@@ -2031,6 +2290,36 @@ fn buildClassDefs(
     }
 
     return defs;
+}
+
+fn buildRawClassDefs(comptime types: anytype) [classCount(types)]PyClass {
+    const info = @typeInfo(@TypeOf(types));
+    if (info != .@"struct") {
+        @compileError("types must be a struct literal");
+    }
+
+    const field_names = info.@"struct".field_names;
+    var defs: [field_names.len]PyClass = undefined;
+
+    inline for (field_names, 0..) |field_name, i| {
+        defs[i] = resolveClass(@field(types, field_name));
+    }
+
+    return defs;
+}
+
+fn qualifyClassDefs(
+    comptime module_name: []const u8,
+    comptime defs: []const PyClass,
+) []const PyClass {
+    const Holder = struct {
+        const values: [defs.len]PyClass = blk: {
+            var out: [defs.len]PyClass = undefined;
+            for (defs, 0..) |def, i| out[i] = qualifyClass(module_name, def);
+            break :blk out;
+        };
+    };
+    return &Holder.values;
 }
 
 fn resolveClass(comptime value: anytype) PyClass {

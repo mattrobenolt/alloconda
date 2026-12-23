@@ -46,6 +46,94 @@ pub const MODULE = py.module("Example module", .{
 });
 ```
 
+## Nested modules (submodules)
+
+Define child modules with `py.submodule(doc, methods)` and attach them to a
+parent with `withSubmodules`. The field name in the `withSubmodules` struct
+becomes the child's Python attribute name and its final dotted name segment:
+
+```zig
+const SubError = py.exception("SubError", "Child error.", .ValueError);
+const ChildBox = py.Class("ChildBox", "Class in a child module.", .{
+    .get = py.method(childBoxGet, .{}),
+});
+
+pub const MODULE = py.module("Example module", .{
+    .hello = py.function(hello, .{}),
+}).withSubmodules(.{
+    .sub = py.submodule("Child module.", .{
+        .child_add = py.function(childAdd, .{
+            .doc = "Add two integers in a child module",
+            .args = &.{ "a", "b" },
+        }),
+    })
+        .withAttrs(.{ .SUB_VERSION = "1.2.3" })
+        .withTypes(.{ .ChildBox = ChildBox })
+        .withExceptions(.{ .SubError = SubError })
+        .withSubmodules(.{
+            .deep = py.submodule("Deep child module.", .{
+                .ping = py.function(ping, .{}),
+            }),
+        }),
+});
+```
+
+The `Submodule` builder mirrors the flat `Module` helpers: `.with(methods)`,
+`.withMethods(table)`, `.withAttrs(...)`, `.withTypes(...)`,
+`.withExceptions(...)`, and `.withSubmodules(...)` for children of children.
+`withSubmodules` accepts a struct literal whose field values are definitions
+created with `py.submodule`; any other value is a compile error. Builder calls
+can be chained in any order.
+
+Child modules are created eagerly while the parent module is created:
+
+- The child's `__name__` is `<parent runtime name>.<field>` (for example
+  `mypkg._example.sub` when the extension is imported as `mypkg._example`).
+- The child's `__package__` is the parent's runtime name, matching normal
+  non-package submodule metadata. `__doc__` is the string passed to
+  `py.submodule`.
+- Methods, attributes, classes, and exceptions work in child modules exactly
+  as they do in a flat module. Class `__module__` metadata uses the child's
+  full runtime name, and exceptions declared with an unqualified name are
+  registered as `<child runtime name>.<ExceptionName>`.
+- Nested `withSubmodules` calls recursively create and name grandchildren.
+- Each child is attached to its parent as an attribute and registered in
+  `sys.modules` under its full runtime name. This makes `parent.child`,
+  `import parent.child`, `import parent.child as alias`,
+  `from parent import child`, `from parent.child import name`, and
+  `importlib.import_module("parent.child")` work in the normal import flow.
+  Repeated imports return the same module objects, and the parent attribute
+  plus `sys.modules` entries keep children alive across garbage collection.
+
+### Submodule limitations
+
+- Submodules are plain Python module objects created during the parent's
+  single-phase initialization. There is no lazy loading, custom finder, or
+  separate module state; every child is created eagerly when the parent is
+  created, and `PyInit` is only run once per interpreter for a single-phase
+  extension module.
+- The parent module is not turned into a real filesystem package: alloconda
+  does not set `__path__` on the parent or children. Import forms work because
+  the children are pre-populated in `sys.modules`. If an entry is removed from
+  `sys.modules`, `import parent.child` fails with `ModuleNotFoundError` (the
+  parent is not a package); `from parent import child` still resolves through
+  the parent attribute while the parent object is alive, and re-importing the
+  parent extension does not recreate the removed `sys.modules` entry.
+- Child modules have no import spec or loader (`__spec__` is `None`), so
+  `importlib.util.find_spec`, `importlib.reload`, and spec-based tooling do not
+  discover or reload them. Attribute access, normal imports, and
+  `importlib.import_module` for already-registered names are supported.
+- A field name in `withSubmodules` cannot also be used as a method, type,
+  exception, or attribute name on the same parent module; later registration
+  overwrites earlier entries.
+- Pre-qualified exception names (containing a dot) are used verbatim, so for a
+  child module they must match the child's actual runtime name. Prefer
+  unqualified exception names so registration prefixes the child's runtime
+  name automatically. Class names follow the flat-module rule: use a short
+  name so `withSubmodules` can qualify it with the parent's compile-time path.
+- Submodules use the same single-phase module model as flat modules, so
+  existing restrictions on module state and subinterpreters apply.
+
 ## Method options
 
 `py.function`/`py.method`/`py.classmethod`/`py.staticmethod` always take an

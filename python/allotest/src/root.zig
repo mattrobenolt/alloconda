@@ -636,6 +636,47 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
 }).withExceptions(.{
     .MyError = my_error,
     .QualifiedError = qualified_error,
+}).withSubmodules(.{
+    .sub = py.submodule("Child test module.", .{
+        .sub_add = py.function(subAdd, .{
+            .doc = "Add two integers in a child module",
+            .args = &.{ "a", "b" },
+        }),
+        .sub_raise_error = py.function(subRaiseError, .{
+            .doc = "Raise the child module's custom exception",
+            .args = &.{"message"},
+        }),
+        .sub_error_type = py.function(subErrorType, .{ .doc = "Return the child exception type" }),
+    }).withAttrs(.{
+        .SUB_VERSION = sub_module_version,
+        .SUB_COUNT = sub_module_count,
+    }).withTypes(.{
+        .SubBox = SubBox,
+        .SubAdder = SubAdder,
+    }).withExceptions(.{
+        .SubError = sub_error,
+    }).withSubmodules(.{
+        .deep = py.submodule("Deep child module.", .{
+            .deep_ping = py.function(deepPing, .{ .doc = "Return a ping from the deep module" }),
+        }).withAttrs(.{
+            .DEEP_VERSION = deep_module_version,
+        }).withTypes(.{
+            .DeepBox = DeepBox,
+        }).withExceptions(.{
+            .DeepError = deep_error,
+        }).withSubmodules(.{
+            .leaf = py.submodule("Leaf child module.", .{
+                .leaf_value = py.function(leafValue, .{ .doc = "Return the leaf module value" }),
+            }).withAttrs(.{
+                .LEAF_TAG = leaf_tag,
+            }),
+        }),
+    }),
+    .extra = py.submodule("Sibling child module.", .{
+        .extra_id = py.function(extraId, .{ .doc = "Return the sibling module id" }),
+    }).withAttrs(.{
+        .EXTRA_TAG = extra_tag,
+    }),
 });
 
 const module_version: []const u8 = "0.1.0";
@@ -3970,4 +4011,87 @@ fn tupleLiteral() !py.Tuple {
 
 fn frozensetMixed() !py.FrozenSet {
     return py.FrozenSet.from(.{ 4, "five", true });
+}
+
+// ============================================================================
+// Submodule / nested module structure
+// ============================================================================
+
+const sub_module_version: []const u8 = "1.2.3";
+const sub_module_count: i64 = 7;
+const deep_module_version: []const u8 = "2.5.0";
+const leaf_tag: i64 = 99;
+const extra_tag: []const u8 = "extra";
+
+const sub_error = py.exception("SubError", "Exception defined in a child module.", .ValueError);
+const deep_error = py.exception("DeepError", "Exception defined in a nested child module.", .RuntimeError);
+
+const SubBoxState = struct {
+    value: i64 = 0,
+};
+
+// py.Class returns a type; ziglint cannot see through the .withPayload call.
+// ziglint-ignore: Z006
+const SubBox: type = py.Class("SubBox", "Class defined in a child module.", .{
+    .__init__ = py.method(subBoxInit, .{ .doc = "Initialize the child class", .args = &.{"value"} }),
+    .get = py.method(subBoxGet, .{ .doc = "Return the stored value" }),
+}).withPayload(SubBoxState);
+
+const SubAdder = py.Class("SubAdder", "Simple class defined in a child module.", .{
+    .add = py.method(subAdderAdd, .{ .doc = "Add two integers", .args = &.{ "a", "b" } }),
+});
+
+const DeepBoxState = struct {
+    value: i64 = 0,
+};
+
+// py.Class returns a type; ziglint cannot see through the .withPayload call.
+// ziglint-ignore: Z006
+const DeepBox: type = py.Class("DeepBox", "Class defined in a nested child module.", .{
+    .__init__ = py.method(deepBoxInit, .{ .doc = "Initialize the nested class", .args = &.{"value"} }),
+    .double = py.method(deepBoxDouble, .{ .doc = "Return the doubled value" }),
+}).withPayload(DeepBoxState);
+
+fn subBoxInit(state: *SubBoxState, value: i64) void {
+    state.value = value;
+}
+
+fn subBoxGet(state: *SubBoxState) i64 {
+    return state.value;
+}
+
+fn subAdderAdd(_: py.Object, a: i64, b: i64) i64 {
+    return a + b;
+}
+
+fn deepBoxInit(state: *DeepBoxState, value: i64) void {
+    state.value = value;
+}
+
+fn deepBoxDouble(state: *DeepBoxState) i64 {
+    return state.value * 2;
+}
+
+fn subAdd(a: i64, b: i64) i64 {
+    return a + b;
+}
+
+fn subRaiseError(message: [:0]const u8) py.PyError {
+    return sub_error.raise(message);
+}
+
+fn subErrorType() !py.Object {
+    return sub_error.typeObject();
+}
+
+fn deepPing() []const u8 {
+    return "deep-pong";
+}
+
+fn leafValue() i64 {
+    return leaf_tag;
+}
+
+fn extraId() i64 {
+    return 1234;
 }

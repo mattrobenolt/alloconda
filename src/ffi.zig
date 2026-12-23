@@ -388,6 +388,16 @@ pub const PyModule = struct {
         return objectOrError(c.PyModule_Create(def));
     }
 
+    /// New reference: create a module object without a static definition.
+    pub inline fn new(name: [:0]const u8) !*c.PyObject {
+        return objectOrError(c.PyModule_New(@ptrCast(name.ptr)));
+    }
+
+    /// Add functions from a static method table to an existing module.
+    pub inline fn addFunctions(obj: *c.PyObject, methods: [*c]const c.PyMethodDef) !void {
+        return voidOrError(c.PyModule_AddFunctions(obj, @constCast(methods)));
+    }
+
     /// Borrowed module name from the `__name__` attribute.
     pub inline fn getName(obj: *c.PyObject) ![]const u8 {
         const name = c.PyModule_GetName(obj);
@@ -609,6 +619,13 @@ pub const PyImport = struct {
     pub inline fn importModule(name: [:0]const u8) !*c.PyObject {
         return objectOrError(c.PyImport_ImportModule(@ptrCast(name.ptr)));
     }
+
+    /// Borrowed reference to `sys.modules`.
+    pub inline fn getModuleDict() !*c.PyObject {
+        const modules = c.PyImport_GetModuleDict();
+        if (modules == null) return error.PythonError;
+        return modules;
+    }
 };
 
 /// C API analog: PyList_* helpers.
@@ -802,6 +819,11 @@ pub const PyDict = struct {
     /// Does not steal references.
     pub inline fn setItem(obj: *c.PyObject, key: *c.PyObject, value: *c.PyObject) !void {
         return voidOrError(c.PyDict_SetItem(obj, key, value));
+    }
+
+    /// Does not steal references.
+    pub inline fn setItemString(obj: *c.PyObject, key: [:0]const u8, value: *c.PyObject) !void {
+        return voidOrError(c.PyDict_SetItemString(obj, @ptrCast(key.ptr), value));
     }
 
     /// Borrowed key/value pairs.
