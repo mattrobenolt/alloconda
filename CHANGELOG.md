@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- New-user experience walkthrough skill at
+  `.pi/skills/new-user-experience/SKILL.md` with a `REPORT_TEMPLATE.md` report
+  template for a structured NUX walkthrough, triage, and rerun process.
 - Struct-based options parameters for method bindings
   ([#58](https://github.com/mattrobenolt/alloconda/issues/58) options half):
   `MethodOptions.options_param = true` treats the fields of the trailing named
@@ -258,6 +261,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Documented the editable rebuild loop, local test/type-check workflow, cold
+  Zig cache warmup and progress output, the PyPI `0.0.1a8` versus current
+  `main` invocation and `--version` caveat, scaffold `README.md` and
+  `requires-python` behavior, and `inspect` `extension_suffix` semantics across
+  the README, CLI, packaging, publishing, build-backend, FAQ, and
+  getting-started docs.
 - Updated Zig API, types, cookbook, CLI, build backend, publish, package, and
   README documentation for struct-based options parameters, typed IO adapters,
   stubgen submodule/annotation coverage, and the `publish`/`generate-ci`/`new`
@@ -352,6 +361,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Scaffold now writes a minimal `README.md` when one is missing and sets
+  `[project] readme` so `twine check --strict` and `alloconda publish`
+  preflight pass, and new `pyproject.toml` files default to
+  `requires-python = ">=3.11"` while preserving existing metadata.
+- Source-only sdists now exclude built extension binaries (`.so`, `.dylib`,
+  `.pyd`), alloconda-generated stubs and their accompanying `py.typed`
+  markers, and `uv.lock`.
+- `alloconda inspect` now derives `extension_suffix` from the wheel archive
+  instead of the host interpreter, falling back to the host suffix when the
+  wheel has no extension file.
+- `alloconda generate-ci --no-publish` now omits publish next steps and only
+  suggests pushing a tag to build and check distributions.
+- Failed dependency fetches during `alloconda new` now roll back created files
+  and directories (and any newly created `.zig-cache`/`zig-out` directories).
+- Non-TTY spinner output now emits periodic elapsed-time heartbeat lines so
+  long-running non-interactive runs do not appear stuck.
+- Widened the `uv_build` requirement to `>=0.9.18,<0.15.0` to remove warnings
+  under current uv.
 - Fixed temporary `memoryview` reference leaks in `py.IoReader`/`py.IoWriter`
   read/write paths and stopped zero-progress Python writes from spinning by
   reporting `write failed`/`flush failed` instead.
