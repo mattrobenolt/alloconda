@@ -45,7 +45,7 @@ pub const MODULE = py.module("ZON codec implemented in Zig.", .{
     }),
 }).withTypes(.{ .ZonDocument = ZonDocument });
 
-fn loads(input: py.Object) !py.Object {
+fn loads(input: py.Object) !py.OwnedObject {
     var arena = py.arenaAllocator();
     defer arena.deinit();
     const allocator = arena.allocator();
@@ -54,17 +54,17 @@ fn loads(input: py.Object) !py.Object {
     return parseZon(allocator, source);
 }
 
-fn toPython(input: py.Object) !py.Object {
+fn toPython(input: py.Object) !py.OwnedObject {
     return loads(input);
 }
 
-fn load(fp: py.Object) !py.Object {
+fn load(fp: py.Object) !py.OwnedObject {
     const data = try fp.callMethod("read", .{});
     defer data.deinit();
-    return loads(data);
+    return loads(data.borrow());
 }
 
-fn dumps(value: py.Object) !py.Object {
+fn dumps(value: py.Object) !py.OwnedObject {
     var arena = py.arenaAllocator();
     defer arena.deinit();
     const allocator = arena.allocator();
@@ -72,7 +72,7 @@ fn dumps(value: py.Object) !py.Object {
     return .from(text);
 }
 
-fn fromPython(value: py.Object) !py.Object {
+fn fromPython(value: py.Object) !py.OwnedObject {
     return dumps(value);
 }
 
@@ -92,27 +92,27 @@ fn docSetText(self: py.Object, text: py.Object) !void {
     try self.setAttr("text", text);
 }
 
-fn docGetText(self: py.Object) !py.Object {
+fn docGetText(self: py.Object) !py.OwnedObject {
     return self.getAttr("text");
 }
 
-fn docLoads(self: py.Object) !py.Object {
+fn docLoads(self: py.Object) !py.OwnedObject {
     const text = try self.getAttr("text");
     defer text.deinit();
-    return loads(text);
+    return loads(text.borrow());
 }
 
 fn docSetValue(self: py.Object, value: py.Object) !void {
     try self.setAttr("value", value);
 }
 
-fn docDumps(self: py.Object) !py.Object {
+fn docDumps(self: py.Object) !py.OwnedObject {
     const value = try self.getAttr("value");
     defer value.deinit();
-    return dumps(value);
+    return dumps(value.borrow());
 }
 
-fn parseZon(gpa: Allocator, source: [:0]const u8) !py.Object {
+fn parseZon(gpa: Allocator, source: [:0]const u8) !py.OwnedObject {
     const ast: Ast = try .parse(gpa, source, .{ .mode = .zon });
     const zoir = try ZonGen.generate(gpa, ast, .{ .parse_str_lits = true });
 
@@ -199,11 +199,11 @@ fn renderZon(gpa: Allocator, obj: *PyObject) ![]const u8 {
     return output.toOwnedSlice();
 }
 
-fn zoirToPy(gpa: Allocator, zoir: *const Zoir, node: Zoir.Node.Index) anyerror!py.Object {
+fn zoirToPy(gpa: Allocator, zoir: *const Zoir, node: Zoir.Node.Index) anyerror!py.OwnedObject {
     return switch (node.get(zoir)) {
         .true => try .from(true),
         .false => try .from(false),
-        .null => py.none(),
+        .null => py.none().incref(),
         .pos_inf => try .from(math.inf(f64)),
         .neg_inf => try .from(-math.inf(f64)),
         .nan => try .from(math.nan(f64)),
@@ -213,15 +213,15 @@ fn zoirToPy(gpa: Allocator, zoir: *const Zoir, node: Zoir.Node.Index) anyerror!p
         .enum_literal => |value| try .from(value.get(zoir)),
         .string_literal => |value| try .from(value),
         .empty_literal => {
-            const dict: py.Dict = try .init();
-            return dict.obj;
+            const dict: py.OwnedDict = try .init();
+            return dict.intoObject();
         },
         .array_literal => |range| arrayToPy(gpa, zoir, range),
         .struct_literal => |fields| structToPy(gpa, zoir, fields),
     };
 }
 
-fn intLiteralToPy(gpa: Allocator, lit: anytype) anyerror!py.Object {
+fn intLiteralToPy(gpa: Allocator, lit: anytype) anyerror!py.OwnedObject {
     switch (lit) {
         .small => |value| return .from(@as(i64, @intCast(value))),
         .big => |value| {
@@ -232,7 +232,7 @@ fn intLiteralToPy(gpa: Allocator, lit: anytype) anyerror!py.Object {
     }
 }
 
-fn charLiteralToPy(value: u21) anyerror!py.Object {
+fn charLiteralToPy(value: u21) anyerror!py.OwnedObject {
     var buf: [4]u8 = undefined;
     const len = std.unicode.utf8Encode(value, &buf) catch {
         return py.raise(.ValueError, "invalid char literal");
@@ -240,8 +240,8 @@ fn charLiteralToPy(value: u21) anyerror!py.Object {
     return .from(@as([]const u8, buf[0..len]));
 }
 
-fn arrayToPy(gpa: Allocator, zoir: *const Zoir, range: Zoir.Node.Index.Range) anyerror!py.Object {
-    var list: py.List = try .init(@intCast(range.len));
+fn arrayToPy(gpa: Allocator, zoir: *const Zoir, range: Zoir.Node.Index.Range) anyerror!py.OwnedObject {
+    var list: py.OwnedList = try .init(@intCast(range.len));
     errdefer list.deinit();
     var i: u32 = 0;
     while (i < range.len) : (i += 1) {
@@ -249,11 +249,11 @@ fn arrayToPy(gpa: Allocator, zoir: *const Zoir, range: Zoir.Node.Index.Range) an
         defer item.deinit();
         try list.set(@intCast(i), item);
     }
-    return list.obj;
+    return list.intoObject();
 }
 
-fn structToPy(gpa: Allocator, zoir: *const Zoir, fields: anytype) anyerror!py.Object {
-    var dict: py.Dict = try .init();
+fn structToPy(gpa: Allocator, zoir: *const Zoir, fields: anytype) anyerror!py.OwnedObject {
+    var dict: py.OwnedDict = try .init();
     errdefer dict.deinit();
     var i: usize = 0;
     while (i < fields.names.len) : (i += 1) {
@@ -262,7 +262,7 @@ fn structToPy(gpa: Allocator, zoir: *const Zoir, fields: anytype) anyerror!py.Ob
         defer value.deinit();
         try dict.setItem(name, value);
     }
-    return dict.obj;
+    return dict.intoObject();
 }
 
 fn writeZonValue(writer: *Writer, obj: *PyObject) anyerror!void {

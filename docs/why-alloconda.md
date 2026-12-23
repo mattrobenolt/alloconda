@@ -81,11 +81,12 @@ Zig has no runtime or garbage collector. Alloconda follows that model:
   `.withNoDict()` (and its `.withSlots()` alias) creates dict-free classes
   without an instance `__dict__`.
 - Wrapper types carry ownership rules: container helpers take their own
-  references without consuming caller wrappers, `deinit()` on a borrowed
-  wrapper is a safe no-op, and `py.Buffer` releases its view explicitly.
-  Splitting owned and borrowed references into distinct compile-time types is
-  still open ([#55](https://github.com/mattrobenolt/alloconda/issues/55)), and
-  consuming `List.setOwned`/`Tuple.setOwned` setters are post-0.1.0
+  references without consuming caller wrappers, and `py.Buffer` releases its
+  view explicitly. Owned and borrowed references are split into distinct
+  compile-time types (`py.OwnedObject` and `py.Object`, plus `py.Owned*`
+  container aliases), so `deinit()` on a borrowed wrapper is a compile error
+  and missing `incref()` calls are caught at compile time. Consuming
+  `List.setOwned`/`Tuple.setOwned` setters remain post-0.1.0
   ([#69](https://github.com/mattrobenolt/alloconda/issues/69)).
 - Extensions link against the Python C API directly; there is no async runtime
   or background thread pool built in. Async protocol slots expose the CPython
@@ -226,10 +227,6 @@ backlog.
   preserve the current `str` default, and recursive allocation for nested slices
   inside arrays, tuples, and structs (currently converted field by field with
   `py.fromPyAlloc`).
-- Owned and borrowed types ([#55](https://github.com/mattrobenolt/alloconda/issues/55)):
-  `py.Object` and container wrappers still mix borrowed and owned references in
-  one type. `deinit()` on a borrowed wrapper is a safe no-op, but missing
-  `incref()` calls or wrong-owner `deinit()` calls are not compile-time errors.
 - Module initialization ([#12](https://github.com/mattrobenolt/alloconda/issues/12)):
   modules use single-phase initialization; multi-phase init (PEP 489) and
   subinterpreter support are not implemented. This blocker explicitly includes

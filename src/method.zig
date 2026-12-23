@@ -3929,17 +3929,25 @@ fn isPythonKeyword(comptime name: []const u8) bool {
 
 fn isSupportedFromPyWrapper(comptime T: type) bool {
     return T == Object or
+        T == types.OwnedObject or
         T == types.Bytes or
+        T == types.OwnedBytes or
         T == types.BytesView or
         T == types.StrOrBytes or
         T == types.Long or
         T == types.Buffer or
         T == types.List or
+        T == types.OwnedList or
         T == types.Tuple or
+        T == types.OwnedTuple or
         T == types.Dict or
+        T == types.OwnedDict or
         T == types.Set or
+        T == types.OwnedSet or
         T == types.FrozenSet or
-        T == types.ByteArray;
+        T == types.OwnedFrozenSet or
+        T == types.ByteArray or
+        T == types.OwnedByteArray;
 }
 
 fn isUnsupportedWrapperType(comptime T: type) bool {
@@ -4138,7 +4146,7 @@ fn validateDefaultForType(
 ) void {
     const optional = comptime isOptionalType(T);
     const param_type = comptime if (optional) @typeInfo(T).optional.child else T;
-    if (param_type == Object) return;
+    if (param_type == Object or param_type == types.OwnedObject) return;
     switch (value) {
         .none => {
             if (optional) return;

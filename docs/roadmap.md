@@ -99,10 +99,6 @@ and remaining work is consolidated under `0.1.0`.
 
 ### Release blockers
 
-- [#55 Split owned and borrowed object types](https://github.com/mattrobenolt/alloconda/issues/55):
-  `py.Object` and container wrappers still mix borrowed and owned references in
-  one type. `deinit()` on a borrowed wrapper is only a runtime no-op; missing
-  `incref()` calls and wrong-owner `deinit()` calls are not compile-time errors.
 - [#12 Multi-phase module init (PEP 489)](https://github.com/mattrobenolt/alloconda/issues/12):
   modules still use single-phase initialization; multi-phase initialization and
   subinterpreter support are not implemented. This blocker explicitly includes

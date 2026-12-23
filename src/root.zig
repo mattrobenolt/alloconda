@@ -53,8 +53,13 @@ pub const BaseClass = module_mod.BaseClass;
 pub const module = module_mod.module;
 pub const submodule = module_mod.submodule;
 const types = @import("types.zig");
+pub const ObjectBase = types.ObjectBase;
+pub const BorrowedObject = types.BorrowedObject;
+pub const OwnedObject = types.OwnedObject;
 pub const Object = types.Object;
+pub const BytesBase = types.BytesBase;
 pub const Bytes = types.Bytes;
+pub const OwnedBytes = types.OwnedBytes;
 pub const BytesView = types.BytesView;
 pub const StrOrBytes = types.StrOrBytes;
 pub const IoReader = types.IoReader;
@@ -67,16 +72,28 @@ pub const Buffer = types.Buffer;
 pub const BufferFlags = types.BufferFlags;
 pub const BufferView = types.BufferView;
 pub const BufferRef = types.BufferRef;
+pub const ListBase = types.ListBase;
 pub const List = types.List;
+pub const OwnedList = types.OwnedList;
+pub const DictBase = types.DictBase;
 pub const Dict = types.Dict;
+pub const OwnedDict = types.OwnedDict;
+pub const TupleBase = types.TupleBase;
 pub const Tuple = types.Tuple;
+pub const OwnedTuple = types.OwnedTuple;
+pub const SetBase = types.SetBase;
 pub const Set = types.Set;
+pub const OwnedSet = types.OwnedSet;
+pub const FrozenSetBase = types.FrozenSetBase;
 pub const FrozenSet = types.FrozenSet;
+pub const OwnedFrozenSet = types.OwnedFrozenSet;
+pub const ByteArrayBase = types.ByteArrayBase;
 pub const ByteArray = types.ByteArray;
+pub const OwnedByteArray = types.OwnedByteArray;
 pub const Sequence = types.Sequence;
 pub const Iterator = types.Iterator;
-pub const DictEntry = types.DictEntry;
 pub const DictIter = types.DictIter;
+pub const isWrapperType = types.isWrapperType;
 pub const Gil = types.Gil;
 pub const ExceptionDef = types.ExceptionDef;
 pub const exception = types.exception;
@@ -103,7 +120,7 @@ pub const clearOptional = types.clearOptional;
 ///
 /// Example: `py.newException(.ValueError, .{ "bad input", 42 })` or
 /// `py.newException(.StopAsyncIteration, .{})`.
-pub fn newException(comptime kind: Exception, args: anytype) PyError!Object {
+pub fn newException(comptime kind: Exception, args: anytype) PyError!OwnedObject {
     return Object.borrowed(errors.exceptionPtr(kind)).call(args);
 }
 

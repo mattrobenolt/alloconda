@@ -47,6 +47,7 @@ const stubgen = @import("stubgen.zig");
 const py_types = @import("types.zig");
 const ExceptionDef = py_types.ExceptionDef;
 const Object = py_types.Object;
+const OwnedObject = py_types.OwnedObject;
 const toPy = py_types.toPy;
 
 // ============================================================================
@@ -718,7 +719,7 @@ fn ClassImpl(
 
         /// Create a new instance of this class via PyType_GenericNew.
         /// Payload `init` hooks run for payloads that define one.
-        pub fn new() PyError!Object {
+        pub fn new() PyError!OwnedObject {
             const type_ptr = type_ref.?;
             if (comptime Payload != void and payloadHooks(Payload).init) {
                 const obj = PayloadRuntime(Payload, layout).new(type_ptr, null, null) orelse
@@ -731,16 +732,16 @@ fn ClassImpl(
 
         /// Create a new instance directly from an initialized payload.
         /// Payload `init` hooks are not called because the value is already initialized.
-        pub fn newWithPayload(payload: Payload) PyError!Object {
+        pub fn newWithPayload(payload: Payload) PyError!OwnedObject {
             if (Payload == void) @compileError("class has no payload");
             var obj = try rawNew();
             errdefer obj.deinit();
-            const state = try payloadFrom(obj);
+            const state = try payloadFrom(obj.borrow());
             state.* = payload;
             return obj;
         }
 
-        fn rawNew() PyError!Object {
+        fn rawNew() PyError!OwnedObject {
             const type_ptr = type_ref.?;
             const obj = typeNewImpl(layout, type_ptr, null, null) orelse return error.PythonError;
             return .owned(obj);

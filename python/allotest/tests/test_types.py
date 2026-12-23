@@ -250,6 +250,16 @@ class TestList:
         assert allotest.list_get(lst, 1) == 42
         assert allotest.list_get(lst, 2) is None
 
+    def test_list_get_borrowed_item_refcount(self) -> None:
+        sentinel = object()
+        lst = [sentinel]
+        before = sys.getrefcount(sentinel)
+        result = allotest.list_get(lst, 0)
+        assert result is sentinel
+        assert sys.getrefcount(sentinel) == before + 1
+        del result
+        assert sys.getrefcount(sentinel) == before
+
     def test_list_sum(self) -> None:
         assert allotest.list_sum([1, 2, 3]) == 6
         assert allotest.list_sum([]) == 0
@@ -385,6 +395,16 @@ class TestTuple:
         assert allotest.tuple_get(t, 1) == 42
         assert allotest.tuple_get(t, 2) is None
 
+    def test_tuple_get_borrowed_item_refcount(self) -> None:
+        sentinel = object()
+        t = (sentinel,)
+        before = sys.getrefcount(sentinel)
+        result = allotest.tuple_get(t, 0)
+        assert result is sentinel
+        assert sys.getrefcount(sentinel) == before + 1
+        del result
+        assert sys.getrefcount(sentinel) == before
+
     def test_tuple_create(self) -> None:
         result = allotest.tuple_create(1, 2)
         assert result == (1, 2)
@@ -401,21 +421,21 @@ class TestTuple:
 
 
 class TestOwnershipSafety:
-    """Test borrowed deinit no-ops and consuming intoObject transfers."""
+    """Test borrowed incref helpers and consuming intoObject transfers."""
 
-    def test_borrowed_deinit_noop_preserves_item_and_refcount(self) -> None:
+    def test_borrowed_item_incref_preserves_item_and_refcount(self) -> None:
         sentinel = object()
         lst = [sentinel]
         before = sys.getrefcount(sentinel)
-        result = allotest.borrowed_deinit_noop(lst, 0)
+        result = allotest.borrowed_item_incref(lst, 0)
         assert result is sentinel
         assert sys.getrefcount(sentinel) == before + 1
         del result
         assert sys.getrefcount(sentinel) == before
         assert lst == [sentinel]
 
-    def test_none_deinit_noop_returns_none(self) -> None:
-        assert allotest.none_deinit_noop() is None
+    def test_none_incref_returns_none(self) -> None:
+        assert allotest.none_incref() is None
 
     def test_tuple_into_object_owned_transfers_without_leak(self) -> None:
         class Target:
@@ -500,6 +520,15 @@ class TestSequenceIteratorMapping:
         assert allotest.sequence_get([item], 0) is item
         assert allotest.sequence_get((10, 20, 30), 1) == 20
         assert allotest.sequence_get((x for x in (5, 6)), 1) == 6
+
+    def test_sequence_get_owned_refcount(self) -> None:
+        sentinel = object()
+        before = sys.getrefcount(sentinel)
+        result = allotest.sequence_get([sentinel], 0)
+        assert result is sentinel
+        assert sys.getrefcount(sentinel) == before + 1
+        del result
+        assert sys.getrefcount(sentinel) == before
 
     def test_sequence_get_out_of_range(self) -> None:
         with pytest.raises(IndexError):

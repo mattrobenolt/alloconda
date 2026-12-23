@@ -548,8 +548,8 @@ fn returnAnnotation(
     if (mem.eql(u8, name, "__new__")) return "Self";
     if (mem.eql(u8, name, "__init__") or mem.eql(u8, name, "__del__")) return "None";
     if (isCompareName(name) and (payload == bool or isOptionalBool(payload))) return "bool";
-    if (payload == types.Object and returnsStringDunder(name)) return "str";
-    if (payload == types.Object and returnsSelfDunder(name)) return "Self";
+    if ((payload == types.Object or payload == types.OwnedObject) and returnsStringDunder(name)) return "str";
+    if ((payload == types.Object or payload == types.OwnedObject) and returnsSelfDunder(name)) return "Self";
     return stub_types.annotation(payload);
 }
 

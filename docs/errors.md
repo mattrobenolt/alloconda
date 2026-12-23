@@ -9,10 +9,10 @@ In most cases, just use `try` and errors propagate automatically. The framework
 handles converting Zig errors to Python exceptions:
 
 ```zig
-fn process(self: *Self, obj: py.Object) !py.Object {
+fn process(self: *Self, obj: py.Object) !py.OwnedObject {
     const attr = try obj.getAttr("data");  // AttributeError propagates automatically
-    const items = try py.List.fromObject(attr);  // TypeError propagates automatically
-    return try items.getItem(0);  // IndexError propagates automatically
+    const items = try py.List.fromObject(attr.borrow());  // TypeError propagates automatically
+    return (try items.get(0)).incref();  // Owned reference for Python
 }
 ```
 
@@ -73,7 +73,7 @@ Optional returns (`?T`) are for representing `None`, not errors:
 
 ```zig
 // CORRECT: optional for "not found" semantics
-fn findItem(self: py.Object, key: []const u8) ?py.Object {
+fn findItem(self: py.Object, key: [:0]const u8) ?py.OwnedObject {
     return self.getAttrOrNull(key) catch null;
 }
 
@@ -134,7 +134,7 @@ result:
 
 ```zig
 fn finishAwait(value: i64) !void {
-    const value_obj: py.Object = try .from(value);
+    const value_obj: py.OwnedObject = try .from(value);
     defer value_obj.deinit();
     return py.raiseObject(.StopIteration, value_obj.ptr);
 }

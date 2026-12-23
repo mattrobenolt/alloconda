@@ -20,6 +20,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Hand-written `.pyi` stubs remain the escape hatch for precise object graphs,
   imported types, aliases, and generics.
 
+### Changed
+
+- Split owned and borrowed Python wrapper types at compile time
+  ([#55](https://github.com/mattrobenolt/alloconda/issues/55)): `py.Object`
+  (`py.BorrowedObject`) is the borrowed view/parameter type and
+  `py.OwnedObject` owns a reference; container wrappers gain `py.OwnedList`,
+  `py.OwnedDict`, `py.OwnedTuple`, `py.OwnedSet`, `py.OwnedFrozenSet`,
+  `py.OwnedBytes`, and `py.OwnedByteArray`. `fromPy` and container `get`
+  helpers return borrowed wrappers, constructors and result methods return
+  owned wrappers, `deinit()` on a borrowed wrapper is a compile error, and
+  there is no runtime `owns_ref` flag. `toPy` transfers owned wrappers and
+  increfs borrowed ones; `toPyNewRef` always creates a new reference and
+  `deinitConverted` releases only owned wrappers.
+
 ## [0.0.1a9] - 2026-12-23
 
 ### Added

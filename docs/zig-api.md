@@ -188,13 +188,14 @@ Zig types map to built-in Python annotations where possible (`int`, `float`,
 `bool`, `str`, `bytes`, `bytearray`, `bytes | bytearray | memoryview`,
 `str | bytes | bytearray | memoryview`, `list[T]`, `dict[K, V]`,
 `tuple[...]`, `set[...]`, `frozenset[...]`, named structs to `dict[str, Any]`,
-tuple structs to `tuple[...]`, `?T` to `T | None`, and `py.Object` to `Any`).
+tuple structs to `tuple[...]`, `?T` to `T | None`, and `py.Object`/`py.OwnedObject`
+to `Any`).
 Sequence-shaped parameters (fixed arrays and non-byte slices) render as
 `Iterable[T]` because argument conversion accepts any Python iterable, while
 return values render as `list[T]`. Standard self-returning dunder slots
 (`__enter__`, `__aenter__`, `__iter__`, `__aiter__`, and in-place operators)
-render their `py.Object` return as `Self`; `__repr__` and `__str__` handlers
-returning `py.Object` render as `str`.
+render their `py.Object` or `py.OwnedObject` return as `Self`; `__repr__` and
+`__str__` handlers returning `py.Object` or `py.OwnedObject` render as `str`.
 
 Set `MethodOptions.returns` on a function, method, classmethod, staticmethod,
 dunder slot, or property getter to emit an explicit return annotation
@@ -207,12 +208,12 @@ Limitations:
 - `py.function`/`py.method` without `.args` cannot recover Zig parameter names;
   the stub uses `arg0`, `arg1`, ... and marks them positional-only. Provide
   `.args` for meaningful names.
-- `py.Object` maps to `Any` unless `.returns` is set. Methods and properties
-  returning `self` or custom class instances typed as `py.Object` are not
-  inferred as the class type, except `__new__`, the standard self-returning
-  dunders listed above, and `__repr__`/`__str__` which render `str`. Use
-  `.returns = "Token"` on the binding (or on a property getter's `py.method`
-  options) to annotate object returns explicitly.
+- `py.Object` and `py.OwnedObject` map to `Any` unless `.returns` is set.
+  Methods and properties returning `self` or custom class instances typed as
+  either are not inferred as the class type, except `__new__`, the standard
+  self-returning dunders listed above, and `__repr__`/`__str__` which render
+  `str`. Use `.returns = "Token"` on the binding (or on a property getter's
+  `py.method` options) to annotate object returns explicitly.
 - `py.buffer` specs are skipped, and raw `.withMethods([*c]const PyMethodDef)`
   tables cannot be described. Classes that define a `py.buffer` still render
   their regular methods, properties, and docstrings, but the buffer protocol
@@ -253,8 +254,8 @@ has direct consequences for libraries with typed APIs:
 | Generics, `TypeVar`, `Protocol`, `TypedDict` | Never synthesized; no generic type variables or type relationships are inferred. `py.List` -> `list[Any]`, `py.Dict` -> `dict[Any, Any]`, `py.Tuple` -> `tuple[Any, ...]`, `py.Set` -> `set[Any]`, `py.FrozenSet` -> `frozenset[Any]` |
 | Tuple structs, arrays, slices | Tuple structs preserve per-field annotations (`tuple[int, str]`); fixed arrays/slices preserve element type: parameters render `Iterable[T]`, returns render `list[T]` |
 | Named structs | Render `dict[str, Any]`; field types are not reflected in the annotation |
-| `py.Object` | Renders `Any` in parameters, attributes, returns, and properties by default. `.returns` on functions/methods and property getters emits the given annotation verbatim, and `__repr__`/`__str__` returns render `str`. A handler returning `self` or a custom class instance through `py.Object` is not inferred as that class unless annotated. |
-| `AsyncIterator` / `Awaitable` / async slots | `Awaitable`/`AsyncIterator` aliases are never synthesized or imported. With a `py.Object` return and no `.returns` override, `__await__` renders `Any`, `__anext__` renders `Any`, and `__aiter__` renders `Self` (self-returning dunder special case). `__enter__`, `__aenter__`, `__iter__`, and in-place operators returning `py.Object` also render `Self`; `__new__` renders `Self`; comparisons render `bool`; `__repr__`/`__str__` render `str`; `__init__`/`__del__` render `None`. `.returns` overrides these defaults verbatim. |
+| `py.Object` / `py.OwnedObject` | Both render `Any` in parameters, attributes, returns, and properties by default. `.returns` on functions/methods and property getters emits the given annotation verbatim, and `__repr__`/`__str__` returns render `str`. A handler returning `self` or a custom class instance through either is not inferred as that class unless annotated. |
+| `AsyncIterator` / `Awaitable` / async slots | `Awaitable`/`AsyncIterator` aliases are never synthesized or imported. With a `py.Object`/`py.OwnedObject` return and no `.returns` override, `__await__` renders `Any`, `__anext__` renders `Any`, and `__aiter__` renders `Self` (self-returning dunder special case). `__enter__`, `__aenter__`, `__iter__`, and in-place operators returning `py.Object` or `py.OwnedObject` also render `Self`; `__new__` renders `Self`; comparisons render `bool`; `__repr__`/`__str__` render `str`; `__init__`/`__del__` render `None`. `.returns` overrides these defaults verbatim. |
 
 `py.Object` is intentionally the escape hatch for arbitrary Python objects at
 runtime, so `Any` is the safe generated annotation, but it loses useful type
@@ -342,20 +343,20 @@ fn streamInit(self: py.Object, chunks: py.Object) !void {
     state.* = .{};
 }
 
-fn streamAiter(self: py.Object) !py.Object {
+fn streamAiter(self: py.Object) !py.OwnedObject {
     return self.incref();
 }
 
-fn streamAnext(self: py.Object) !py.Object {
+fn streamAnext(self: py.Object) !py.OwnedObject {
     return streamAwaitable(self);
 }
 
-fn streamRead(self: py.Object, limit: i64) !py.Object {
+fn streamRead(self: py.Object, limit: i64) !py.OwnedObject {
     _ = limit;
     return streamAwaitable(self);
 }
 
-fn streamAwaitable(self: py.Object) !py.Object {
+fn streamAwaitable(self: py.Object) !py.OwnedObject {
     // Replace with a Future or custom awaitable from your async runtime.
     return self.incref();
 }
@@ -499,7 +500,7 @@ stub generation. It has no runtime effect and is emitted verbatim in the
 generated `.pyi` file:
 
 ```zig
-fn getToken(self: py.Object) !py.Object {
+fn getToken(self: py.Object) !py.OwnedObject {
     return self.getAttr("token");
 }
 
@@ -886,7 +887,7 @@ and declaring the second parameter as `py.Object` (or `?py.Object`); it is
 injected from the Python call and Python-visible arguments start after it:
 
 ```zig
-fn box_add(state: *BoxState, py_self: py.Object, delta: i64) !py.Object {
+fn box_add(state: *BoxState, py_self: py.Object, delta: i64) !py.OwnedObject {
     state.value += delta;
     try py_self.setAttr("last_delta", delta);
     return py_self.incref();
@@ -928,10 +929,11 @@ Generated class wrappers also provide instance and payload checks:
 
 - `Class.isInstance(obj: py.Object) bool` returns true when `obj` is an
   instance of the class or a subclass, using `PyType_IsSubtype`.
-- `Object.isInstance(py_type: py.Object) PyError!bool` checks an object against
-  any runtime Python type object (or tuple of types), including stdlib types
-  and Zig classes, using `PyObject_IsInstance`. Non-type arguments raise
-  `TypeError`, and errors from a custom `__instancecheck__` propagate.
+- `Object.isInstance(py_type) PyError!bool` accepts a borrowed or owned
+  wrapper (or raw `*c.PyObject`) holding any runtime Python type object (or
+  tuple of types), including stdlib types and Zig classes, using
+  `PyObject_IsInstance`. Non-type arguments raise `TypeError`, and errors from a
+  custom `__instancecheck__` propagate.
 - `Class.payloadFromOrNull(obj: py.Object) ?*Payload` returns the payload
   pointer for instances (including subclasses) and `null` for other objects
   without raising an exception. It is available only for classes declared with
@@ -1101,7 +1103,7 @@ fields:
 
 ```zig
 const TokenState = struct {
-    source: ?py.Object = null,
+    source: ?py.OwnedObject = null,
     start: u64 = 0,
     end: u64 = 0,
     line: u32 = 0,
@@ -1145,7 +1147,7 @@ fn tokenKind(state: *TokenState) u32 {
     return state.kind;
 }
 
-fn tokenSourceGet(state: *TokenState) ?py.Object {
+fn tokenSourceGet(state: *TokenState) ?py.OwnedObject {
     if (state.source) |obj| return obj.incref();
     return null;
 }
@@ -1190,7 +1192,7 @@ these signatures:
 
 ```zig
 const State = struct {
-    child: ?py.Object = null,
+    child: ?py.OwnedObject = null,
 
     pub fn init(self: *State) void {
         self.* = .{};
@@ -1240,10 +1242,12 @@ const State = struct {
 - When releasing owned Python references, clear or replace the payload field
   before releasing the old reference (`Py_CLEAR`/`Py_SETREF` order). A
   reentrant `__del__` can otherwise observe a dangling reference.
-  `py.clearOptional(&slot)` implements this order for optional slots (`?py.Object` and
-  generic optionals whose child declares `deinit`, such as `?py.List` or
-  `?py.Bytes`): it copies the value out, sets the slot to null, then deinits
-  the old value.
+  `py.clearOptional(&slot)` implements this order for optional owning slots
+  (`?py.OwnedObject`, `?py.OwnedList`, `?py.OwnedBytes`, and other optionals
+  whose child is an owning wrapper or declares `deinit`): it copies the value
+  out, sets the slot to null, then deinits the old value. Optionals of borrowed
+  wrappers such as `?py.Object` are rejected at compile time because borrowed
+  wrappers have no callable `deinit()`.
 - Payloads without any hooks keep the existing allocation and deallocation
   paths with no added GC tracking or callbacks.
 
@@ -1348,11 +1352,11 @@ fn awaitableInit(self: py.Object, value: i64) !void {
     state.* = .{ .value = value };
 }
 
-fn awaitableAwait(self: py.Object) !py.Object {
+fn awaitableAwait(self: py.Object) !py.OwnedObject {
     return self.incref();
 }
 
-fn awaitableIter(self: py.Object) !py.Object {
+fn awaitableIter(self: py.Object) !py.OwnedObject {
     return self.incref();
 }
 
@@ -1360,7 +1364,7 @@ fn awaitableNext(self: py.Object) !i64 {
     const state = try AwaitableValue.payloadFrom(self);
     if (state.done) return py.raise(.StopIteration, "");
     state.done = true;
-    const value_obj: py.Object = try .from(state.value);
+    const value_obj: py.OwnedObject = try .from(state.value);
     defer value_obj.deinit();
     return py.raiseObject(.StopIteration, value_obj.ptr);
 }
@@ -1390,11 +1394,11 @@ fn counterInit(self: py.Object, limit: i64) !void {
     state.* = .{ .limit = limit };
 }
 
-fn counterAiter(self: py.Object) !py.Object {
+fn counterAiter(self: py.Object) !py.OwnedObject {
     return self.incref();
 }
 
-fn counterAnext(self: py.Object) !py.Object {
+fn counterAnext(self: py.Object) !py.OwnedObject {
     const state = try AsyncCounter.payloadFrom(self);
     if (state.current >= state.limit) {
         return py.raise(.StopAsyncIteration, "exhausted");
@@ -1539,8 +1543,9 @@ aliases `c.visitproc` and `py.VisitArg` aliases `?*anyopaque`.
 `Object.callKw(args, kwargs)` and `Object.callMethodKw(name, args, kwargs)` call
 with positional arguments from a tuple literal and keyword arguments from a
 named struct literal (field names become keyword names; optional null fields
-are omitted) or a `py.Dict`/`py.Object` holding a dict. Arguments are not
-consumed, results are owned, and exceptions propagate:
+are omitted) or a `py.Dict`/`py.OwnedDict` or `py.Object`/`py.OwnedObject`
+holding a dict. Arguments are not consumed, results are owned, and exceptions
+propagate:
 
 ```zig
 const parsed = try text.callMethodKw("split", .{}, .{ .sep = "," });
@@ -1618,18 +1623,19 @@ allocator. See [Working with Python types](types.md#tuple-array-slice-and-struct
 for defaults, error behavior, and limitations.
 
 `py.Set`, `py.FrozenSet`, and `py.ByteArray` follow the same wrapper patterns as
-`List`/`Dict`/`Tuple`: borrowed on method arguments, owned when constructed:
+`List`/`Dict`/`Tuple`: borrowed aliases on method arguments, owned aliases when
+constructed:
 
 ```zig
-var values: py.Set = try .init();
+var values: py.OwnedSet = try .init();
 defer values.deinit();
 try values.add(1);
 if (try values.contains(1)) {
-    const as_list: py.List = try .fromSlice(i64, &.{1});
+    const as_list: py.OwnedList = try .fromSlice(i64, &.{1});
     defer as_list.deinit();
 }
 
-var buffer: py.ByteArray = try .fromSlice("abc");
+var buffer: py.OwnedByteArray = try .fromSlice("abc");
 defer buffer.deinit();
 try buffer.appendSlice("def");
 const bytes = try buffer.slice();  // valid until resize/deinit

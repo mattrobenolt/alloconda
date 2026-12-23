@@ -23,7 +23,7 @@ pub const Reader = py.Class("Reader", "Reads fields from a protobuf-encoded mess
 const State = struct {
     io: ?py.IoReader = null,
     reader: fastproto.Reader = undefined,
-    owner: ?py.Object = null,
+    owner: ?py.OwnedObject = null,
     buffer: [default_buffer_size]u8 = undefined,
 
     fn deinit(self: *State) void {
@@ -33,7 +33,7 @@ const State = struct {
     }
 };
 
-pub fn newFromReader(reader: fastproto.Reader, owner: py.Object) !py.Object {
+pub fn newFromReader(reader: fastproto.Reader, owner: py.Object) !py.OwnedObject {
     return Reader.newWithPayload(.{
         .reader = reader,
         .owner = owner.incref(),
@@ -49,16 +49,16 @@ fn readerInit(self: py.Object, stream: py.Object) !void {
     state.owner = null;
 }
 
-fn readerIter(self: py.Object) !py.Object {
+fn readerIter(self: py.Object) !py.OwnedObject {
     return self.incref();
 }
 
-fn readerNext(self: py.Object) !py.Object {
+fn readerNext(self: py.Object) !py.OwnedObject {
     if (try readerNextField(self)) |field| return field;
     return py.raise(.StopIteration, "");
 }
 
-fn readerNextField(self: py.Object) !?py.Object {
+fn readerNextField(self: py.Object) !?py.OwnedObject {
     const state = try Reader.payloadFrom(self);
     const field = try wrap(state.reader.next());
     if (field) |value| {

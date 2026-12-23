@@ -34,422 +34,507 @@ const VisitArg = ffi.VisitArg;
 const VisitProc = ffi.VisitProc;
 const math = @import("math.zig");
 
-/// Wrapper for a Python object with ownership tracking.
-pub const Object = struct {
-    ptr: *c.PyObject,
-    owns_ref: bool,
+/// Object wrapper parameterized on compile-time ownership.
+///
+/// `ObjectBase(true)` (`OwnedObject`) owns a Python reference and must be
+/// released with `deinit()`. `ObjectBase(false)` (`BorrowedObject`, re-exported
+/// as `Object`) borrows a reference owned elsewhere; it has no runtime
+/// ownership flag and calling `deinit()` on it is a compile error.
+pub fn ObjectBase(comptime owns: bool) type {
+    return struct {
+        ptr: *c.PyObject,
 
-    /// Borrow a PyObject without changing refcount.
-    pub fn borrowed(ptr: *c.PyObject) Object {
-        return .{ .ptr = ptr, .owns_ref = false };
-    }
+        const Self = @This();
 
-    /// Own a PyObject reference.
-    pub fn owned(ptr: *c.PyObject) Object {
-        return .{ .ptr = ptr, .owns_ref = true };
-    }
+        /// Compile-time ownership flag: true for owned wrappers.
+        pub const is_owned = owns;
 
-    /// Release the reference if owned.
-    ///
-    /// `deinit()` on a borrowed wrapper is a no-op, so `defer value.deinit()`
-    /// works uniformly for owned and borrowed values.
-    pub fn deinit(self: Object) void {
-        if (self.owns_ref) PyObject.decRef(self.ptr);
-    }
-
-    /// Increment the reference count and return an owned Object.
-    pub fn incref(self: Object) Object {
-        PyObject.incRef(self.ptr);
-        return .{ .ptr = self.ptr, .owns_ref = true };
-    }
-
-    /// Consume this wrapper and return an owned Object.
-    ///
-    /// An owned reference is transferred without an extra incref; a borrowed
-    /// wrapper is incref'd. The source wrapper must not be used or `deinit`ed
-    /// afterwards.
-    pub fn intoObject(self: Object) Object {
-        if (self.owns_ref) return self;
-        return self.incref();
-    }
-
-    /// Convert to a Zig value.
-    pub fn as(self: Object, comptime T: type) PyError!T {
-        return fromPy(T, self.ptr);
-    }
-
-    /// Extract a signed 64-bit integer and report overflow without raising.
-    ///
-    /// Returns `error.PythonError` with `TypeError` set for non-int values.
-    /// For ints outside the `i64` range, `overflow` is positive or negative,
-    /// `value` is -1, and no Python exception is set.
-    pub fn asI64Overflow(self: Object) PyError!LongOverflow {
-        return Long.asI64Overflow(self);
-    }
-
-    /// Convert a Zig value into a new Python object.
-    ///
-    /// Always returns a new reference; an owned wrapper argument is not
-    /// consumed.
-    pub fn from(value: anytype) PyError!Object {
-        const obj = try toPyNewRef(@TypeOf(value), value);
-        return .owned(obj);
-    }
-
-    /// Return a raw pointer for returning this object to Python.
-    ///
-    /// Owned wrappers transfer their reference; borrowed wrappers are incref'd.
-    /// For a new owned wrapper that leaves this one untouched, use `incref()`.
-    pub fn toPyObject(self: Object) PyError!*c.PyObject {
-        if (!self.owns_ref) PyObject.incRef(self.ptr);
-        return self.ptr;
-    }
-
-    /// Return an iterator over this object (`PyObject_GetIter`).
-    ///
-    /// The returned `Iterator` owns the iterator reference.
-    pub fn iter(self: Object) PyError!Iterator {
-        return Iterator.fromObject(self);
-    }
-
-    /// Materialize this object as a sequence (`PySequence_Fast`).
-    ///
-    /// The returned `Sequence` owns the list or tuple reference.
-    pub fn fastSequence(self: Object, message: [:0]const u8) PyError!Sequence {
-        return Sequence.fast(self, message);
-    }
-
-    /// Return a list of `(key, value)` pairs from `PyMapping_Items`.
-    ///
-    /// The returned `List` owns the new list reference.
-    pub fn mappingItems(self: Object) PyError!List {
-        return .{ .obj = .owned(try PyMapping.items(self.ptr)) };
-    }
-
-    /// Check if the object is callable.
-    pub fn isCallable(self: Object) bool {
-        return c.PyCallable_Check(self.ptr) != 0;
-    }
-
-    /// Check if the object is None.
-    pub fn isNone(self: Object) bool {
-        return checkNone(self.ptr);
-    }
-
-    /// Check if the object is a Unicode string.
-    pub fn isUnicode(self: Object) bool {
-        return checkUnicode(self.ptr);
-    }
-
-    /// Check if the object is a bytes object.
-    pub fn isBytes(self: Object) bool {
-        return checkBytes(self.ptr);
-    }
-
-    /// Check if the object is a bool.
-    pub fn isBool(self: Object) bool {
-        return checkBool(self.ptr);
-    }
-
-    /// Check if the object is an int.
-    pub fn isLong(self: Object) bool {
-        return checkLong(self.ptr);
-    }
-
-    /// Check if the object is a float.
-    pub fn isFloat(self: Object) bool {
-        return checkFloat(self.ptr);
-    }
-
-    /// Check if the object is a list.
-    pub fn isList(self: Object) bool {
-        return checkList(self.ptr);
-    }
-
-    /// Check if the object is a tuple.
-    pub fn isTuple(self: Object) bool {
-        return checkTuple(self.ptr);
-    }
-
-    /// Check if the object is a dict.
-    pub fn isDict(self: Object) bool {
-        return checkDict(self.ptr);
-    }
-
-    /// Check if the object is a set (including subclasses, excluding frozenset).
-    pub fn isSet(self: Object) bool {
-        return checkSet(self.ptr);
-    }
-
-    /// Check if the object is a frozenset (including subclasses).
-    pub fn isFrozenSet(self: Object) bool {
-        return checkFrozenSet(self.ptr);
-    }
-
-    /// Check if the object is a bytearray (including subclasses).
-    pub fn isByteArray(self: Object) bool {
-        return checkByteArray(self.ptr);
-    }
-
-    pub fn isBuffer(self: Object) bool {
-        return checkBuffer(self.ptr);
-    }
-
-    /// Return true if this object is an instance of `py_type` or a subclass.
-    ///
-    /// `py_type` may be any runtime Python type object (or a tuple of types,
-    /// as accepted by `isinstance`). Non-type arguments raise `TypeError`;
-    /// errors from a custom `__instancecheck__` propagate.
-    pub fn isInstance(self: Object, py_type: Object) PyError!bool {
-        return PyObject.isInstance(self.ptr, py_type.ptr);
-    }
-
-    /// Check if this object is a dataclass (type or instance).
-    pub fn isDataclass(self: Object) PyError!bool {
-        const dataclasses_mod = dataclasses();
-        const is_dataclass_func = try dataclasses_mod.getAttr("is_dataclass");
-        defer is_dataclass_func.deinit();
-        const result = try is_dataclass_func.call(.{self});
-        defer result.deinit();
-        return result.isTrue();
-    }
-
-    /// Borrow the UTF-8 slice for a Unicode object.
-    pub fn unicodeSlice(self: Object) PyError![]const u8 {
-        return PyUnicode.slice(self.ptr);
-    }
-
-    /// Borrow the byte slice for a bytes object.
-    pub fn bytesSlice(self: Object) PyError![]const u8 {
-        return PyBytes.slice(self.ptr);
-    }
-
-    /// Convert the object to truthiness.
-    pub fn isTrue(self: Object) PyError!bool {
-        return PyObject.isTrue(self.ptr);
-    }
-
-    /// Return the string representation of an object.
-    pub fn str(self: Object) PyError!Object {
-        return .owned(try PyObject.str(self.ptr));
-    }
-
-    /// Return the official representation of an object (`PyObject_Repr`).
-    ///
-    /// The returned `Object` is owned.
-    pub fn repr(self: Object) PyError!Object {
-        return .owned(try PyObject.repr(self.ptr));
-    }
-
-    /// Rich-compare this object with another using `==`
-    /// (`PyObject_RichCompareBool` with `Py_EQ`).
-    pub fn equals(self: Object, other: Object) PyError!bool {
-        return PyObject.richCompareBool(self.ptr, other.ptr, c.Py_EQ);
-    }
-
-    /// Call with arguments from a Zig tuple (use .{} for no arguments).
-    pub fn call(self: Object, args: anytype) PyError!Object {
-        const Args = @TypeOf(args);
-        const info = @typeInfo(Args);
-        if (info != .@"struct" or !info.@"struct".is_tuple) {
-            @compileError("call() expects a tuple of arguments");
+        /// Borrow a PyObject without changing its refcount.
+        pub fn borrowed(ptr: *c.PyObject) ObjectBase(false) {
+            return .{ .ptr = ptr };
         }
-        const field_names = info.@"struct".field_names;
-        const field_types = info.@"struct".field_types;
-        if (field_names.len == 0) {
-            return .owned(try PyObject.callNoArgs(self.ptr));
+
+        /// Take ownership of an existing PyObject reference (no incref).
+        pub fn owned(ptr: *c.PyObject) ObjectBase(true) {
+            return .{ .ptr = ptr };
         }
-        const tuple = try PyTuple.new(field_names.len);
-        defer PyObject.decRef(tuple);
-        inline for (field_names, field_types, 0..) |field_name, field_type, i| {
-            const obj = try toPyNewRef(field_type, @field(args, field_name));
-            // PyTuple_SetItem steals the reference, including on error.
-            try PyTuple.setItem(tuple, i, obj);
+
+        /// Return a borrowed view of the same object without changing the
+        /// refcount. The view is valid while the source reference is held.
+        pub fn borrow(self: Self) ObjectBase(false) {
+            return .{ .ptr = self.ptr };
         }
-        return .owned(try PyObject.callObject(self.ptr, tuple));
-    }
 
-    /// Call with positional arguments from a Zig tuple and keyword arguments
-    /// from a named struct literal or `py.Dict`.
-    ///
-    /// `args` must be a tuple literal (use `.{}` for no positional arguments).
-    /// `kwargs` may be:
-    /// - a named struct literal: field names become Python keyword names,
-    ///   values convert through `toPyNewRef`, and optional (`?T`) fields whose
-    ///   value is `null` are omitted from the keyword dict.
-    /// - a `py.Dict` or `py.Object` holding a dict.
-    /// - `.{}` (empty tuple) for no keyword arguments.
-    ///
-    /// Arguments are converted with new references and are never consumed.
-    /// The returned `Object` is owned; Python exceptions propagate as
-    /// `error.PythonError`.
-    pub fn callKw(self: Object, args: anytype, kwargs: anytype) PyError!Object {
-        const tuple = try buildCallArgsTuple(args);
-        defer PyObject.decRef(tuple);
-        const kwargs_obj = try buildCallKwargs(kwargs);
-        defer kwargs_obj.deinit();
-        return .owned(try PyObject.call(self.ptr, tuple, kwargs_obj.ptr));
-    }
-
-    /// Create a new instance of a type object via PyType_GenericNew.
-    pub fn newInstance(self: Object, args: ?Object, kwargs: ?Object) PyError!Object {
-        const type_obj: *c.PyTypeObject = @ptrCast(@alignCast(self.ptr));
-        const args_ptr: ?*c.PyObject = if (args) |obj| obj.ptr else null;
-        const kwargs_ptr: ?*c.PyObject = if (kwargs) |obj| obj.ptr else null;
-        return .owned(try PyType.genericNew(type_obj, args_ptr, kwargs_ptr));
-    }
-
-    /// Get an attribute by name.
-    pub fn getAttr(self: Object, name: [:0]const u8) PyError!Object {
-        return .owned(try PyObject.getAttrString(self.ptr, name));
-    }
-
-    /// Get an attribute by name, clearing the PyErr on AttributeError.
-    pub fn getAttrOrNull(self: Object, name: [:0]const u8) PyError!?Object {
-        return self.getAttr(name) catch |err| {
-            if (PyErr.exceptionMatches(.AttributeError)) {
-                PyErr.clear();
-                return null;
+        /// Release the owned reference. Calling this on a borrowed wrapper is
+        /// a compile error.
+        pub fn deinit(self: Self) void {
+            if (comptime !owns) {
+                @compileError(
+                    "cannot deinit a borrowed object; use toPyObject() or incref() to take a reference",
+                );
             }
-            return err;
-        };
+            PyObject.decRef(self.ptr);
+        }
+
+        /// Increment the reference count and return an owned Object.
+        pub fn incref(self: Self) ObjectBase(true) {
+            PyObject.incRef(self.ptr);
+            return .{ .ptr = self.ptr };
+        }
+
+        /// Consume this wrapper and return an owned Object.
+        ///
+        /// An owned reference is transferred without an extra incref; a
+        /// borrowed wrapper is incref'd. The source wrapper must not be used
+        /// or `deinit`ed afterwards.
+        pub fn intoObject(self: Self) ObjectBase(true) {
+            if (comptime owns) return self;
+            return self.incref();
+        }
+
+        /// Convert to a Zig value.
+        pub fn as(self: Self, comptime T: type) PyError!T {
+            return fromPy(T, self.ptr);
+        }
+
+        /// Extract a signed 64-bit integer and report overflow without raising.
+        ///
+        /// Returns `error.PythonError` with `TypeError` set for non-int values.
+        /// For ints outside the `i64` range, `overflow` is positive or negative,
+        /// `value` is -1, and no Python exception is set.
+        pub fn asI64Overflow(self: Self) PyError!LongOverflow {
+            return Long.asI64Overflow(self);
+        }
+
+        /// Convert a Zig value into a new owned Python object.
+        ///
+        /// Always returns a new reference; an owned wrapper argument is not
+        /// consumed.
+        pub fn from(value: anytype) PyError!ObjectBase(true) {
+            const obj = try toPyNewRef(@TypeOf(value), value);
+            return .{ .ptr = obj };
+        }
+
+        /// Return a raw pointer for returning this object to Python.
+        ///
+        /// Owned wrappers transfer their reference without an incref; borrowed
+        /// wrappers are incref'd so the result is an owned reference.
+        pub fn toPyObject(self: Self) PyError!*c.PyObject {
+            if (comptime !owns) PyObject.incRef(self.ptr);
+            return self.ptr;
+        }
+
+        /// Return an iterator over this object (`PyObject_GetIter`).
+        ///
+        /// The returned `Iterator` owns the iterator reference.
+        pub fn iter(self: Self) PyError!Iterator {
+            return Iterator.fromObject(self.borrow());
+        }
+
+        /// Materialize this object as a sequence (`PySequence_Fast`).
+        ///
+        /// The returned `Sequence` owns the list or tuple reference.
+        pub fn fastSequence(self: Self, message: [:0]const u8) PyError!Sequence {
+            return Sequence.fast(self.borrow(), message);
+        }
+
+        /// Return a list of `(key, value)` pairs from `PyMapping_Items`.
+        ///
+        /// The returned `OwnedList` owns the new list reference.
+        pub fn mappingItems(self: Self) PyError!OwnedList {
+            return .{ .obj = .{ .ptr = try PyMapping.items(self.ptr) } };
+        }
+
+        /// Check if the object is callable.
+        pub fn isCallable(self: Self) bool {
+            return c.PyCallable_Check(self.ptr) != 0;
+        }
+
+        /// Check if the object is None.
+        pub fn isNone(self: Self) bool {
+            return checkNone(self.ptr);
+        }
+
+        /// Check if the object is a Unicode string.
+        pub fn isUnicode(self: Self) bool {
+            return checkUnicode(self.ptr);
+        }
+
+        /// Check if the object is a bytes object.
+        pub fn isBytes(self: Self) bool {
+            return checkBytes(self.ptr);
+        }
+
+        /// Check if the object is a bool.
+        pub fn isBool(self: Self) bool {
+            return checkBool(self.ptr);
+        }
+
+        /// Check if the object is an int.
+        pub fn isLong(self: Self) bool {
+            return checkLong(self.ptr);
+        }
+
+        /// Check if the object is a float.
+        pub fn isFloat(self: Self) bool {
+            return checkFloat(self.ptr);
+        }
+
+        /// Check if the object is a list.
+        pub fn isList(self: Self) bool {
+            return checkList(self.ptr);
+        }
+
+        /// Check if the object is a tuple.
+        pub fn isTuple(self: Self) bool {
+            return checkTuple(self.ptr);
+        }
+
+        /// Check if the object is a dict.
+        pub fn isDict(self: Self) bool {
+            return checkDict(self.ptr);
+        }
+
+        /// Check if the object is a set (including subclasses, excluding frozenset).
+        pub fn isSet(self: Self) bool {
+            return checkSet(self.ptr);
+        }
+
+        /// Check if the object is a frozenset (including subclasses).
+        pub fn isFrozenSet(self: Self) bool {
+            return checkFrozenSet(self.ptr);
+        }
+
+        /// Check if the object is a bytearray (including subclasses).
+        pub fn isByteArray(self: Self) bool {
+            return checkByteArray(self.ptr);
+        }
+
+        pub fn isBuffer(self: Self) bool {
+            return checkBuffer(self.ptr);
+        }
+
+        /// Return true if this object is an instance of `py_type` or a subclass.
+        ///
+        /// `py_type` may be any runtime Python type object (or a tuple of types,
+        /// as accepted by `isinstance`). Non-type arguments raise `TypeError`;
+        /// errors from a custom `__instancecheck__` propagate.
+        pub fn isInstance(self: Self, py_type: anytype) PyError!bool {
+            return PyObject.isInstance(self.ptr, asObject(py_type).ptr);
+        }
+
+        /// Check if this object is a dataclass (type or instance).
+        pub fn isDataclass(self: Self) PyError!bool {
+            const dataclasses_mod = dataclasses();
+            const is_dataclass_func = try dataclasses_mod.getAttr("is_dataclass");
+            defer is_dataclass_func.deinit();
+            const result = try is_dataclass_func.call(.{self});
+            defer result.deinit();
+            return result.isTrue();
+        }
+
+        /// Borrow the UTF-8 slice for a Unicode object.
+        pub fn unicodeSlice(self: Self) PyError![]const u8 {
+            return PyUnicode.slice(self.ptr);
+        }
+
+        /// Borrow the byte slice for a bytes object.
+        pub fn bytesSlice(self: Self) PyError![]const u8 {
+            return PyBytes.slice(self.ptr);
+        }
+
+        /// Convert the object to truthiness.
+        pub fn isTrue(self: Self) PyError!bool {
+            return PyObject.isTrue(self.ptr);
+        }
+
+        /// Return the string representation of an object (owned reference).
+        pub fn str(self: Self) PyError!ObjectBase(true) {
+            return .{ .ptr = try PyObject.str(self.ptr) };
+        }
+
+        /// Return the official representation of an object (`PyObject_Repr`).
+        ///
+        /// The returned `OwnedObject` is owned.
+        pub fn repr(self: Self) PyError!ObjectBase(true) {
+            return .{ .ptr = try PyObject.repr(self.ptr) };
+        }
+
+        /// Rich-compare this object with another using `==`
+        /// (`PyObject_RichCompareBool` with `Py_EQ`).
+        pub fn equals(self: Self, other: anytype) PyError!bool {
+            return PyObject.richCompareBool(self.ptr, asObject(other).ptr, c.Py_EQ);
+        }
+
+        /// Call with arguments from a Zig tuple (use .{} for no arguments).
+        pub fn call(self: Self, args: anytype) PyError!ObjectBase(true) {
+            const Args = @TypeOf(args);
+            const info = @typeInfo(Args);
+            if (info != .@"struct" or !info.@"struct".is_tuple) {
+                @compileError("call() expects a tuple of arguments");
+            }
+            const field_names = info.@"struct".field_names;
+            const field_types = info.@"struct".field_types;
+            if (field_names.len == 0) {
+                return .{ .ptr = try PyObject.callNoArgs(self.ptr) };
+            }
+            const tuple = try PyTuple.new(field_names.len);
+            defer PyObject.decRef(tuple);
+            inline for (field_names, field_types, 0..) |field_name, field_type, i| {
+                const obj = try toPyNewRef(field_type, @field(args, field_name));
+                // PyTuple_SetItem steals the reference, including on error.
+                try PyTuple.setItem(tuple, i, obj);
+            }
+            return .{ .ptr = try PyObject.callObject(self.ptr, tuple) };
+        }
+
+        /// Call with positional arguments from a Zig tuple and keyword arguments
+        /// from a named struct literal or `py.Dict`.
+        ///
+        /// `args` must be a tuple literal (use `.{}` for no positional arguments).
+        /// `kwargs` may be:
+        /// - a named struct literal: field names become Python keyword names,
+        ///   values convert through `toPyNewRef`, and optional (`?T`) fields whose
+        ///   value is `null` are omitted from the keyword dict.
+        /// - a `py.Dict`, `py.OwnedDict`, `py.Object`, or `py.OwnedObject` holding
+        ///   a dict.
+        /// - `.{}` (empty tuple) for no keyword arguments.
+        ///
+        /// Arguments are converted with new references and are never consumed.
+        /// The returned `OwnedObject` is owned; Python exceptions propagate as
+        /// `error.PythonError`.
+        pub fn callKw(self: Self, args: anytype, kwargs: anytype) PyError!ObjectBase(true) {
+            const tuple = try buildCallArgsTuple(args);
+            defer PyObject.decRef(tuple);
+            const kwargs_obj = try buildCallKwargs(kwargs);
+            defer kwargs_obj.deinit();
+            return .{ .ptr = try PyObject.call(self.ptr, tuple, kwargs_obj.ptr) };
+        }
+
+        /// Create a new instance of a type object via PyType_GenericNew.
+        pub fn newInstance(self: Self, args: anytype, kwargs: anytype) PyError!ObjectBase(true) {
+            const type_obj: *c.PyTypeObject = @ptrCast(@alignCast(self.ptr));
+            return .{ .ptr = try PyType.genericNew(type_obj, optionalObjectPtr(args), optionalObjectPtr(kwargs)) };
+        }
+
+        /// Get an attribute by name (owned reference).
+        pub fn getAttr(self: Self, name: [:0]const u8) PyError!ObjectBase(true) {
+            return .{ .ptr = try PyObject.getAttrString(self.ptr, name) };
+        }
+
+        /// Get an attribute by name, clearing the PyErr on AttributeError.
+        pub fn getAttrOrNull(self: Self, name: [:0]const u8) PyError!?ObjectBase(true) {
+            return self.getAttr(name) catch |err| {
+                if (PyErr.exceptionMatches(.AttributeError)) {
+                    PyErr.clear();
+                    return null;
+                }
+                return err;
+            };
+        }
+
+        /// Set an attribute by name without consuming `value`.
+        pub fn setAttr(self: Self, name: [:0]const u8, value: anytype) PyError!void {
+            const value_obj = try toPyNewRef(@TypeOf(value), value);
+            defer PyObject.decRef(value_obj);
+            try PyObject.setAttrString(self.ptr, name, value_obj);
+        }
+
+        /// Use Python's generic attribute lookup on a raw attribute name object.
+        pub fn genericGetAttr(self: Self, name: anytype) PyError!ObjectBase(true) {
+            return .{ .ptr = try PyObject.genericGetAttr(self.ptr, asObject(name).ptr) };
+        }
+
+        /// Use Python's generic setattr on a raw attribute name object.
+        pub fn genericSetAttr(self: Self, name: anytype, value: anytype) PyError!void {
+            try PyObject.genericSetAttr(self.ptr, asObject(name).ptr, optionalObjectPtr(value));
+        }
+
+        /// Use Python's generic delattr on a raw attribute name object.
+        pub fn genericDelAttr(self: Self, name: anytype) PyError!void {
+            try self.genericSetAttr(name, null);
+        }
+
+        /// Call a method with arguments from a Zig tuple (use .{} for no arguments).
+        pub fn callMethod(self: Self, name: [:0]const u8, args: anytype) PyError!ObjectBase(true) {
+            const meth = try self.getAttr(name);
+            defer meth.deinit();
+            return meth.call(args);
+        }
+
+        /// Call a method with positional arguments from a Zig tuple and keyword
+        /// arguments from a named struct literal or `py.Dict`.
+        ///
+        /// Behaves like `callMethod` with the keyword handling of `callKw`.
+        pub fn callMethodKw(
+            self: Self,
+            name: [:0]const u8,
+            args: anytype,
+            kwargs: anytype,
+        ) PyError!ObjectBase(true) {
+            const meth = try self.getAttr(name);
+            defer meth.deinit();
+            return meth.callKw(args, kwargs);
+        }
+    };
+}
+
+/// Owned object reference; call `deinit()` when done or return it to Python.
+pub const OwnedObject = ObjectBase(true);
+
+/// Borrowed object view; does not own a reference.
+pub const BorrowedObject = ObjectBase(false);
+
+/// Borrowed object wrapper used for Python parameters and borrowed views.
+pub const Object = BorrowedObject;
+
+/// Normalize an owned or borrowed object wrapper (or raw pointer) to a
+/// borrowed `Object` view without changing refcounts.
+pub fn asObject(value: anytype) Object {
+    const T = @TypeOf(value);
+    if (comptime T == *c.PyObject) return .{ .ptr = value };
+    if (comptime isObjectBaseType(T)) return value.borrow();
+    @compileError(fmt.comptimePrint(
+        "expected Object, OwnedObject, or *c.PyObject, got {s}",
+        .{@typeName(T)},
+    ));
+}
+
+fn wrapperPtrOrRaw(value: anytype) *c.PyObject {
+    if (comptime @TypeOf(value) == *c.PyObject) return value;
+    return wrapperPtr(value);
+}
+
+fn optionalObjectPtr(value: anytype) ?*c.PyObject {
+    const T = @TypeOf(value);
+    if (comptime T == @TypeOf(null)) return null;
+    if (comptime isOptionalType(T)) {
+        if (value) |inner| return wrapperPtrOrRaw(inner);
+        return null;
     }
+    return wrapperPtrOrRaw(value);
+}
 
-    /// Set an attribute by name without consuming `value`.
-    pub fn setAttr(self: Object, name: [:0]const u8, value: anytype) PyError!void {
-        const value_obj = try toPyNewRef(@TypeOf(value), value);
-        defer PyObject.decRef(value_obj);
-        try PyObject.setAttrString(self.ptr, name, value_obj);
-    }
+/// Bytes wrapper parameterized on compile-time ownership.
+pub fn BytesBase(comptime owns: bool) type {
+    return struct {
+        obj: ObjectBase(owns),
 
-    /// Use Python's generic attribute lookup on a raw attribute name object.
-    pub fn genericGetAttr(self: Object, name: Object) PyError!Object {
-        return .owned(try PyObject.genericGetAttr(self.ptr, name.ptr));
-    }
+        const Self = @This();
 
-    /// Use Python's generic setattr on a raw attribute name object.
-    pub fn genericSetAttr(self: Object, name: Object, value: ?Object) PyError!void {
-        const value_ptr: ?*c.PyObject = if (value) |obj| obj.ptr else null;
-        try PyObject.genericSetAttr(self.ptr, name.ptr, value_ptr);
-    }
+        /// Compile-time ownership flag: true for owned wrappers.
+        pub const is_owned = owns;
 
-    /// Use Python's generic delattr on a raw attribute name object.
-    pub fn genericDelAttr(self: Object, name: Object) PyError!void {
-        try self.genericSetAttr(name, null);
-    }
+        /// Create a new bytes object by copying slice data (owned wrapper).
+        pub fn fromSlice(data: []const u8) PyError!BytesBase(true) {
+            return .{ .obj = .{ .ptr = try PyBytes.fromSlice(data) } };
+        }
 
-    /// Call a method with arguments from a Zig tuple (use .{} for no arguments).
-    pub fn callMethod(self: Object, name: [:0]const u8, args: anytype) PyError!Object {
-        const meth = try self.getAttr(name);
-        defer meth.deinit();
-        return meth.call(args);
-    }
+        /// Borrow a bytes object without changing refcount.
+        pub fn fromObject(obj: anytype) PyError!BytesBase(false) {
+            if (comptime owns) @compileError("fromObject returns a borrowed wrapper; use fromObjectOwned");
+            const view = asObject(obj);
+            if (!view.isBytes()) return raise(.TypeError, "expected bytes");
+            return .{ .obj = .{ .ptr = view.ptr } };
+        }
 
-    /// Call a method with positional arguments from a Zig tuple and keyword
-    /// arguments from a named struct literal or `py.Dict`.
-    ///
-    /// Behaves like `callMethod` with the keyword handling of `callKw`.
-    pub fn callMethodKw(
-        self: Object,
-        name: [:0]const u8,
-        args: anytype,
-        kwargs: anytype,
-    ) PyError!Object {
-        const meth = try self.getAttr(name);
-        defer meth.deinit();
-        return meth.callKw(args, kwargs);
-    }
-};
+        /// Ensure an owned bytes object, copying from a buffer-capable object if needed.
+        pub fn fromObjectOwned(obj: anytype) PyError!BytesBase(true) {
+            const view = asObject(obj);
+            if (view.isBytes()) return .{ .obj = view.incref() };
+            var buffer: Buffer = try .fromObject(view);
+            defer buffer.release();
+            return .{ .obj = .{ .ptr = try PyBytes.fromSlice(buffer.slice()) } };
+        }
 
-/// Wrapper for Python bytes objects.
-pub const Bytes = struct {
-    obj: Object,
+        /// Return a raw pointer for returning this wrapper to Python.
+        ///
+        /// Owned wrappers transfer their reference; borrowed wrappers are incref'd.
+        pub fn toPyObject(self: Self) PyError!*c.PyObject {
+            return self.obj.toPyObject();
+        }
 
-    /// Create a new bytes object by copying slice data.
-    pub fn fromSlice(data: []const u8) PyError!Bytes {
-        return .owned(try PyBytes.fromSlice(data));
-    }
+        /// Return a new owned Object referencing the same bytes object.
+        ///
+        /// Increments the refcount; this wrapper remains valid and an owned
+        /// wrapper must still be released with `deinit()`.
+        pub fn toObject(self: Self) PyError!OwnedObject {
+            return self.obj.incref();
+        }
 
-    /// Borrow a bytes object without changing refcount.
-    pub fn fromObject(obj: Object) PyError!Bytes {
-        if (!obj.isBytes()) return raise(.TypeError, "expected bytes");
-        return .{ .obj = .borrowed(obj.ptr) };
-    }
+        /// Increment the refcount and return an owned Object.
+        pub fn incref(self: Self) OwnedObject {
+            return self.obj.incref();
+        }
 
-    /// Ensure an owned bytes object, copying from a buffer-capable object if needed.
-    pub fn fromObjectOwned(obj: Object) PyError!Bytes {
-        if (obj.isBytes()) return .{ .obj = obj.incref() };
+        /// Consume this wrapper and return an owned Object.
+        ///
+        /// Transfers an owned reference without incref, or increfs a borrowed
+        /// wrapper. The source wrapper must not be used or `deinit`ed afterwards.
+        pub fn intoObject(self: Self) OwnedObject {
+            return self.obj.intoObject();
+        }
 
-        var buffer: Buffer = try .fromObject(obj);
-        defer buffer.release();
-        return .owned(try PyBytes.fromSlice(buffer.slice()));
-    }
+        /// Return a borrowed view of the same wrapper without changing refcounts.
+        pub fn borrow(self: Self) BytesBase(false) {
+            return .{ .obj = self.obj.borrow() };
+        }
 
-    pub fn toPyObject(self: Bytes) PyError!*c.PyObject {
-        return self.obj.toPyObject();
-    }
+        /// Borrow a bytes object without changing refcount.
+        pub fn borrowed(ptr: *c.PyObject) BytesBase(false) {
+            if (comptime owns) @compileError("borrowed() is only available on borrowed wrappers");
+            return .{ .obj = .{ .ptr = ptr } };
+        }
 
-    /// Return a new owned Object referencing the same bytes object.
-    ///
-    /// Increments the refcount; this wrapper remains valid and an owned
-    /// wrapper must still be released with `deinit()`.
-    pub fn toObject(self: Bytes) PyError!Object {
-        return self.obj.incref();
-    }
+        /// Take ownership of a bytes object reference (no incref).
+        pub fn owned(ptr: *c.PyObject) BytesBase(true) {
+            if (comptime !owns) @compileError("owned() is only available on owned wrappers");
+            return .{ .obj = .{ .ptr = ptr } };
+        }
 
-    /// Consume this wrapper and return an owned Object.
-    ///
-    /// Transfers an owned reference without incref, or increfs a borrowed
-    /// wrapper. The source wrapper must not be used or `deinit`ed afterwards.
-    pub fn intoObject(self: Bytes) Object {
-        return self.obj.intoObject();
-    }
+        /// Release the owned reference. Calling this on a borrowed wrapper is
+        /// a compile error.
+        pub fn deinit(self: Self) void {
+            if (comptime !owns) @compileError("cannot deinit a borrowed bytes wrapper");
+            self.obj.deinit();
+        }
 
-    /// Borrow a bytes object without changing refcount.
-    pub fn borrowed(ptr: *c.PyObject) Bytes {
-        return .{ .obj = .borrowed(ptr) };
-    }
+        /// Return the byte length.
+        pub fn len(self: Self) PyError!usize {
+            return PyBytes.size(self.obj.ptr);
+        }
 
-    /// Own a bytes object reference.
-    pub fn owned(ptr: *c.PyObject) Bytes {
-        return .{ .obj = .owned(ptr) };
-    }
+        /// Borrow the underlying bytes as a slice (valid while the bytes object lives).
+        pub fn slice(self: Self) PyError![]const u8 {
+            return PyBytes.slice(self.obj.ptr);
+        }
+    };
+}
 
-    /// Release the reference if owned; no-op for borrowed wrappers.
-    pub fn deinit(self: Bytes) void {
-        self.obj.deinit();
-    }
-
-    /// Return the byte length.
-    pub fn len(self: Bytes) PyError!usize {
-        return PyBytes.size(self.obj.ptr);
-    }
-
-    /// Borrow the underlying bytes as a slice (valid while the bytes object lives).
-    pub fn slice(self: Bytes) PyError![]const u8 {
-        return PyBytes.slice(self.obj.ptr);
-    }
-};
-
+/// Borrowed bytes wrapper (`fromPy` parameter type).
+pub const Bytes = BytesBase(false);
+/// Owned bytes wrapper.
+pub const OwnedBytes = BytesBase(true);
 /// Wrapper for bytes-like objects (bytes or buffer) without copying.
 pub const BytesView = struct {
     len_value: usize,
     storage: Storage,
 
     const Storage = union(enum) {
-        bytes: Object,
+        bytes: OwnedObject,
         buffer: Buffer,
     };
 
     /// Create a bytes view from bytes or a buffer-capable object.
-    pub fn fromObject(obj: Object) PyError!BytesView {
-        if (obj.isBytes()) {
-            const owned = obj.incref();
+    pub fn fromObject(obj: anytype) PyError!BytesView {
+        const view = asObject(obj);
+        if (view.isBytes()) {
+            const owned = view.incref();
             const len_value = try PyBytes.size(owned.ptr);
             return .{ .len_value = len_value, .storage = .{ .bytes = owned } };
         }
 
-        var buffer: Buffer = try .fromObject(obj);
+        var buffer: Buffer = try .fromObject(view);
         const len_value = buffer.len();
         return .{ .len_value = len_value, .storage = .{ .buffer = buffer } };
     }
@@ -519,15 +604,16 @@ pub const StrOrBytes = struct {
     };
 
     /// Wrap a unicode string or bytes-like object.
-    pub fn fromObject(obj: Object) PyError!StrOrBytes {
-        if (obj.isUnicode()) {
-            const bytes = try PyUnicode.slice(obj.ptr);
+    pub fn fromObject(obj: anytype) PyError!StrOrBytes {
+        const object_view = asObject(obj);
+        if (object_view.isUnicode()) {
+            const bytes = try PyUnicode.slice(object_view.ptr);
             return .{ .len_value = bytes.len, .storage = .{ .unicode = bytes } };
         }
-        if (!obj.isBytes() and !obj.isBuffer()) {
+        if (!object_view.isBytes() and !object_view.isBuffer()) {
             return raise(.TypeError, "expected str, bytes, bytearray, or memoryview");
         }
-        var view: BytesView = try .fromObject(obj);
+        var view: BytesView = try .fromObject(object_view);
         errdefer view.deinit();
         return .{ .len_value = view.len(), .storage = .{ .view = view } };
     }
@@ -559,7 +645,7 @@ pub const StrOrBytes = struct {
 
 /// Wrapper for Python binary reader objects via std.Io.Reader.
 pub const IoReader = struct {
-    obj: Object,
+    obj: OwnedObject,
     interface: Io.Reader,
 
     /// Owned buffer with the number of bytes read.
@@ -580,15 +666,16 @@ pub const IoReader = struct {
     };
 
     /// Create a new IO reader from a Python object with readinto().
-    pub fn init(obj: Object, buffer: []u8) PyError!IoReader {
+    pub fn init(obj: anytype, buffer: []u8) PyError!IoReader {
+        const view = asObject(obj);
         return .{
-            .obj = obj.incref(),
+            .obj = view.incref(),
             .interface = initInterface(buffer),
         };
     }
 
     /// Create an unbuffered IO reader (no internal buffer).
-    pub fn initUnbuffered(obj: Object) PyError!IoReader {
+    pub fn initUnbuffered(obj: anytype) PyError!IoReader {
         return init(obj, &.{});
     }
 
@@ -665,19 +752,20 @@ pub const IoReader = struct {
 
 /// Wrapper for Python binary writer objects via std.Io.Writer.
 pub const IoWriter = struct {
-    obj: Object,
+    obj: OwnedObject,
     interface: Io.Writer,
 
     /// Create a new IO writer from a Python object with write().
-    pub fn init(obj: Object, buffer: []u8) PyError!IoWriter {
+    pub fn init(obj: anytype, buffer: []u8) PyError!IoWriter {
+        const view = asObject(obj);
         return .{
-            .obj = obj.incref(),
+            .obj = view.incref(),
             .interface = initInterface(buffer),
         };
     }
 
     /// Create an unbuffered IO writer (no internal buffer).
-    pub fn initUnbuffered(obj: Object) PyError!IoWriter {
+    pub fn initUnbuffered(obj: anytype) PyError!IoWriter {
         return init(obj, &.{});
     }
 
@@ -811,7 +899,7 @@ fn releaseIoReaderState(state: *IoReaderState) void {
     if (state.released) return;
     state.released = true;
     const obj = state.inner.obj;
-    state.inner.obj = .borrowed(ffi.pyNone());
+    state.inner.obj = .{ .ptr = ffi.pyNone() };
     state.inner.interface = Io.Reader.failing;
     obj.deinit();
     if (state.owns_buffer and state.buffer.len != 0) {
@@ -844,7 +932,7 @@ fn releaseIoWriterState(state: *IoWriterState) void {
     if (state.released) return;
     state.released = true;
     const obj = state.inner.obj;
-    state.inner.obj = .borrowed(ffi.pyNone());
+    state.inner.obj = .{ .ptr = ffi.pyNone() };
     state.inner.interface = Io.Writer.failing;
     obj.deinit();
     if (state.owns_buffer and state.buffer.len != 0) {
@@ -869,18 +957,18 @@ pub const IoBufferedReader = struct {
 
     /// Wrap a Python binary reader with a default-sized internal buffer.
     /// Takes its own reference to `obj`.
-    pub fn init(obj: Object) PyError!IoBufferedReader {
-        return .{ .state = try createOwnedIoReaderState(obj, default_buffer_size) };
+    pub fn init(obj: anytype) PyError!IoBufferedReader {
+        return .{ .state = try createOwnedIoReaderState(asObject(obj), default_buffer_size) };
     }
 
     /// Wrap a Python binary reader using a borrowed caller-provided buffer.
     /// The buffer must outlive the adapter. Takes its own reference to `obj`.
-    pub fn initWithBuffer(obj: Object, buffer: []u8) PyError!IoBufferedReader {
-        return .{ .state = try createIoReaderState(obj, buffer, false) };
+    pub fn initWithBuffer(obj: anytype, buffer: []u8) PyError!IoBufferedReader {
+        return .{ .state = try createIoReaderState(asObject(obj), buffer, false) };
     }
 
     /// Create an owning adapter from a Python object (`py.fromPy` entry point).
-    pub fn fromObject(obj: Object) PyError!IoBufferedReader {
+    pub fn fromObject(obj: anytype) PyError!IoBufferedReader {
         return init(obj);
     }
 
@@ -945,12 +1033,12 @@ pub const IoUnbufferedReader = struct {
 
     /// Wrap a Python binary reader without an internal buffer.
     /// Takes its own reference to `obj`.
-    pub fn init(obj: Object) PyError!IoUnbufferedReader {
-        return .{ .state = try createIoReaderState(obj, &.{}, false) };
+    pub fn init(obj: anytype) PyError!IoUnbufferedReader {
+        return .{ .state = try createIoReaderState(asObject(obj), &.{}, false) };
     }
 
     /// Create an owning adapter from a Python object (`py.fromPy` entry point).
-    pub fn fromObject(obj: Object) PyError!IoUnbufferedReader {
+    pub fn fromObject(obj: anytype) PyError!IoUnbufferedReader {
         return init(obj);
     }
 
@@ -1020,18 +1108,18 @@ pub const IoBufferedWriter = struct {
 
     /// Wrap a Python binary writer with a default-sized internal buffer.
     /// Takes its own reference to `obj`.
-    pub fn init(obj: Object) PyError!IoBufferedWriter {
-        return .{ .state = try createOwnedIoWriterState(obj, default_buffer_size) };
+    pub fn init(obj: anytype) PyError!IoBufferedWriter {
+        return .{ .state = try createOwnedIoWriterState(asObject(obj), default_buffer_size) };
     }
 
     /// Wrap a Python binary writer using a borrowed caller-provided buffer.
     /// The buffer must outlive the adapter. Takes its own reference to `obj`.
-    pub fn initWithBuffer(obj: Object, buffer: []u8) PyError!IoBufferedWriter {
-        return .{ .state = try createIoWriterState(obj, buffer, false) };
+    pub fn initWithBuffer(obj: anytype, buffer: []u8) PyError!IoBufferedWriter {
+        return .{ .state = try createIoWriterState(asObject(obj), buffer, false) };
     }
 
     /// Create an owning adapter from a Python object (`py.fromPy` entry point).
-    pub fn fromObject(obj: Object) PyError!IoBufferedWriter {
+    pub fn fromObject(obj: anytype) PyError!IoBufferedWriter {
         return init(obj);
     }
 
@@ -1088,12 +1176,12 @@ pub const IoUnbufferedWriter = struct {
 
     /// Wrap a Python binary writer without an internal buffer.
     /// Takes its own reference to `obj`.
-    pub fn init(obj: Object) PyError!IoUnbufferedWriter {
-        return .{ .state = try createIoWriterState(obj, &.{}, false) };
+    pub fn init(obj: anytype) PyError!IoUnbufferedWriter {
+        return .{ .state = try createIoWriterState(asObject(obj), &.{}, false) };
     }
 
     /// Create an owning adapter from a Python object (`py.fromPy` entry point).
-    pub fn fromObject(obj: Object) PyError!IoUnbufferedWriter {
+    pub fn fromObject(obj: anytype) PyError!IoUnbufferedWriter {
         return init(obj);
     }
 
@@ -1140,15 +1228,16 @@ pub const Buffer = struct {
     view: c.Py_buffer,
 
     /// Request a buffer view (read-only); release when done.
-    pub fn init(obj: Object) PyError!Buffer {
-        const view = try PyBuffer.get(obj.ptr, c.PyBUF_SIMPLE);
+    pub fn init(obj: anytype) PyError!Buffer {
+        const view = try PyBuffer.get(asObject(obj).ptr, c.PyBUF_SIMPLE);
         return .{ .view = view };
     }
 
     /// Request a buffer view from a buffer-capable object; release when done.
-    pub fn fromObject(obj: Object) PyError!Buffer {
-        if (!obj.isBuffer()) return raise(.TypeError, "expected buffer");
-        return init(obj);
+    pub fn fromObject(obj: anytype) PyError!Buffer {
+        const object_view = asObject(obj);
+        if (!object_view.isBuffer()) return raise(.TypeError, "expected buffer");
+        return init(object_view);
     }
 
     /// Release the buffer view.
@@ -1592,22 +1681,24 @@ pub const Long = union(enum) {
     signed: i64,
     unsigned: u64,
 
-    pub fn fromObject(obj: Object) PyError!Long {
-        if (!obj.isLong()) return raise(.TypeError, "expected int");
-        const parsed = try PyLong.asLongLongAndOverflow(obj.ptr);
+    pub fn fromObject(obj: anytype) PyError!Long {
+        const object_view = asObject(obj);
+        if (!object_view.isLong()) return raise(.TypeError, "expected int");
+        const parsed = try PyLong.asLongLongAndOverflow(object_view.ptr);
         if (parsed.overflow == 0) {
             return .{ .signed = @intCast(parsed.value) };
         }
         if (parsed.overflow > 0) {
-            const unsigned_value = try PyLong.asUnsignedLongLong(obj.ptr);
+            const unsigned_value = try PyLong.asUnsignedLongLong(object_view.ptr);
             return .{ .unsigned = unsigned_value };
         }
         return raise(.OverflowError, "integer out of range");
     }
 
-    pub fn unsignedMask(obj: Object) PyError!u64 {
-        if (!obj.isLong()) return raise(.TypeError, "expected int");
-        return PyLong.asUnsignedLongLongMask(obj.ptr);
+    pub fn unsignedMask(obj: anytype) PyError!u64 {
+        const object_view = asObject(obj);
+        if (!object_view.isLong()) return raise(.TypeError, "expected int");
+        return PyLong.asUnsignedLongLongMask(object_view.ptr);
     }
 
     /// Parse a Python int as a signed 64-bit value, reporting overflow instead
@@ -1616,9 +1707,10 @@ pub const Long = union(enum) {
     /// Non-int inputs raise `TypeError`. Ints outside the `i64` range return a
     /// `LongOverflow` with a nonzero `overflow`, `value` set to -1, and no
     /// Python exception set.
-    pub fn asI64Overflow(obj: Object) PyError!LongOverflow {
-        if (!obj.isLong()) return raise(.TypeError, "expected int");
-        return PyLong.asLongLongAndOverflow(obj.ptr);
+    pub fn asI64Overflow(obj: anytype) PyError!LongOverflow {
+        const object_view = asObject(obj);
+        if (!object_view.isLong()) return raise(.TypeError, "expected int");
+        return PyLong.asLongLongAndOverflow(object_view.ptr);
     }
 
     pub fn toPyObject(value: Long) PyError!*c.PyObject {
@@ -1628,259 +1720,317 @@ pub const Long = union(enum) {
         };
     }
 
-    /// Return an owned Object (increments if needed).
-    pub fn toObject(value: Long) PyError!Object {
+    /// Return an owned Object holding a new reference.
+    pub fn toObject(value: Long) PyError!OwnedObject {
         const obj = try value.toPyObject();
-        return .owned(obj);
+        return .{ .ptr = obj };
     }
 
-    pub fn fromString(text: [:0]const u8) PyError!Object {
-        return .owned(try PyLong.fromString(text));
-    }
-};
-
-/// Wrapper for Python list objects.
-pub const List = struct {
-    obj: Object,
-
-    /// Borrow a list without changing refcount.
-    pub fn borrowed(ptr: *c.PyObject) List {
-        return .{ .obj = .borrowed(ptr) };
-    }
-
-    /// Borrow a list without changing refcount.
-    pub fn fromObject(obj: Object) PyError!List {
-        if (!obj.isList()) return raise(.TypeError, "expected list");
-        return .{ .obj = .borrowed(obj.ptr) };
-    }
-
-    pub fn toPyObject(self: List) PyError!*c.PyObject {
-        return self.obj.toPyObject();
-    }
-
-    /// Return a new owned Object referencing the same list.
-    ///
-    /// Increments the refcount; this wrapper remains valid and an owned
-    /// wrapper must still be released with `deinit()`.
-    pub fn toObject(self: List) PyError!Object {
-        return self.obj.incref();
-    }
-
-    /// Consume this wrapper and return an owned Object.
-    ///
-    /// Transfers an owned reference without incref, or increfs a borrowed
-    /// wrapper. The source wrapper must not be used or `deinit`ed afterwards.
-    pub fn intoObject(self: List) Object {
-        return self.obj.intoObject();
-    }
-
-    /// Own a list reference.
-    pub fn owned(ptr: *c.PyObject) List {
-        return .{ .obj = .owned(ptr) };
-    }
-
-    /// Create a new list with `size` preallocated NULL slots.
-    ///
-    /// This is fixed-size construction: fill every slot with `set` before the
-    /// list is visible to Python. To build a list by appending, use `init(0)`
-    /// with `append`, or use `fromSlice`/`from`.
-    pub fn init(size: usize) PyError!List {
-        const list_obj = try PyList.new(size);
-        return .owned(list_obj);
-    }
-
-    /// Create a new list by converting each element; the list takes its own
-    /// references and caller wrappers are not consumed.
-    pub fn fromSlice(comptime T: type, values: []const T) PyError!List {
-        var list: List = try .init(values.len);
-        errdefer list.deinit();
-        for (values, 0..) |v, i| try list.set(i, v);
-        return list;
-    }
-
-    /// Create a new list from a Zig tuple literal.
-    pub fn from(values: anytype) PyError!List {
-        const T = @TypeOf(values);
-        const info = @typeInfo(T);
-        if (info != .@"struct" or !info.@"struct".is_tuple) {
-            @compileError("List.from() expects a tuple literal");
-        }
-        const field_names = info.@"struct".field_names;
-        var list: List = try .init(field_names.len);
-        errdefer list.deinit();
-        inline for (field_names, 0..) |field_name, i| {
-            try list.set(i, @field(values, field_name));
-        }
-        return list;
-    }
-
-    /// Release the reference if owned; no-op for borrowed wrappers.
-    pub fn deinit(self: List) void {
-        self.obj.deinit();
-    }
-
-    /// Get the list length.
-    pub fn len(self: List) PyError!usize {
-        return PyList.size(self.obj.ptr);
-    }
-
-    /// Borrow the item at the given index.
-    pub fn get(self: List, index: usize) PyError!Object {
-        const item = try PyList.getItem(self.obj.ptr, index);
-        return .borrowed(item);
-    }
-
-    /// Set the item at the given index without consuming `value`.
-    /// The list takes its own reference, even when `set` fails.
-    pub fn set(self: List, index: usize, value: anytype) PyError!void {
-        const value_obj = try toPyNewRef(@TypeOf(value), value);
-        // PyList_SetItem steals value_obj even when it fails (e.g. out of range).
-        try PyList.setItem(self.obj.ptr, index, value_obj);
-    }
-
-    /// Append an item without consuming `value`.
-    pub fn append(self: List, value: anytype) PyError!void {
-        const value_obj = try toPyNewRef(@TypeOf(value), value);
-        defer PyObject.decRef(value_obj);
-        try PyList.append(self.obj.ptr, value_obj);
-    }
-
-    /// Convert this list into an owned Zig slice; caller must free the buffer.
-    pub fn toSlice(self: List, comptime T: type, allocator: Allocator) PyError![]T {
-        const size = try self.len();
-        const buffer = try allocator.alloc(T, size);
-        errdefer allocator.free(buffer);
-        for (0..size) |i| {
-            const item = try self.get(i);
-            const value = try fromPy(T, item.ptr);
-            buffer[i] = value;
-        }
-        return buffer;
+    pub fn fromString(text: [:0]const u8) PyError!OwnedObject {
+        return .{ .ptr = try PyLong.fromString(text) };
     }
 };
 
-/// Wrapper for Python dict objects.
-pub const Dict = struct {
-    obj: Object,
+/// List wrapper parameterized on compile-time ownership.
+pub fn ListBase(comptime owns: bool) type {
+    return struct {
+        obj: ObjectBase(owns),
 
-    /// Borrow a dict without changing refcount.
-    pub fn borrowed(ptr: *c.PyObject) Dict {
-        return .{ .obj = .borrowed(ptr) };
-    }
+        const Self = @This();
 
-    /// Borrow a dict without changing refcount.
-    pub fn fromObject(obj: Object) PyError!Dict {
-        if (!obj.isDict()) return raise(.TypeError, "expected dict");
-        return .{ .obj = .borrowed(obj.ptr) };
-    }
+        /// Compile-time ownership flag: true for owned wrappers.
+        pub const is_owned = owns;
 
-    pub fn toPyObject(self: Dict) PyError!*c.PyObject {
-        return self.obj.toPyObject();
-    }
-
-    /// Return a new owned Object referencing the same dict.
-    ///
-    /// Increments the refcount; this wrapper remains valid and an owned
-    /// wrapper must still be released with `deinit()`.
-    pub fn toObject(self: Dict) PyError!Object {
-        return self.obj.incref();
-    }
-
-    /// Consume this wrapper and return an owned Object.
-    ///
-    /// Transfers an owned reference without incref, or increfs a borrowed
-    /// wrapper. The source wrapper must not be used or `deinit`ed afterwards.
-    pub fn intoObject(self: Dict) Object {
-        return self.obj.intoObject();
-    }
-
-    /// Own a dict reference.
-    pub fn owned(ptr: *c.PyObject) Dict {
-        return .{ .obj = .owned(ptr) };
-    }
-
-    /// Create a new dict.
-    pub fn init() PyError!Dict {
-        const dict_obj = try PyDict.new();
-        return .owned(dict_obj);
-    }
-
-    /// Create a dict from key/value entries.
-    pub fn fromEntries(
-        comptime K: type,
-        comptime V: type,
-        entries: []const struct { key: K, value: V },
-    ) PyError!Dict {
-        var dict: Dict = try .init();
-        errdefer dict.deinit();
-        for (entries) |entry| {
-            try dict.setItem(entry.key, entry.value);
+        /// Borrow a list without changing refcount.
+        pub fn borrowed(ptr: *c.PyObject) ListBase(false) {
+            if (comptime owns) @compileError("borrowed() is only available on borrowed wrappers");
+            return .{ .obj = .{ .ptr = ptr } };
         }
-        return dict;
-    }
 
-    /// Release the reference if owned; no-op for borrowed wrappers.
-    pub fn deinit(self: Dict) void {
-        self.obj.deinit();
-    }
-
-    /// Get the dict length.
-    pub fn len(self: Dict) PyError!usize {
-        return PyDict.size(self.obj.ptr);
-    }
-
-    /// Borrow a value by key without consuming `key`.
-    pub fn getItem(self: Dict, key: anytype) PyError!?Object {
-        const key_obj = try toPyNewRef(@TypeOf(key), key);
-        defer PyObject.decRef(key_obj);
-        const item = try PyDict.getItemWithError(self.obj.ptr, key_obj);
-        if (item == null) return null;
-        return .borrowed(item.?);
-    }
-
-    /// Set a key to a value without consuming `key` or `value`.
-    pub fn setItem(self: Dict, key: anytype, value: anytype) PyError!void {
-        const key_obj = try toPyNewRef(@TypeOf(key), key);
-        defer PyObject.decRef(key_obj);
-        const value_obj = try toPyNewRef(@TypeOf(value), value);
-        defer PyObject.decRef(value_obj);
-        try PyDict.setItem(self.obj.ptr, key_obj, value_obj);
-    }
-
-    /// Create an iterator over dict entries (borrowed references).
-    pub fn iter(self: Dict) DictIter {
-        return .{ .dict = self.obj.ptr };
-    }
-
-    fn Entry(comptime K: type, comptime V: type) type {
-        return struct { key: K, value: V };
-    }
-
-    /// Convert this dict into an owned slice of key/value pairs; caller must free the buffer.
-    pub fn toEntries(
-        self: Dict,
-        comptime K: type,
-        comptime V: type,
-        gpa: Allocator,
-    ) PyError![]Entry(K, V) {
-        const size = try self.len();
-        const buffer = gpa.alloc(Entry(K, V), size) catch {
-            return raise(.MemoryError, "out of memory");
-        };
-        errdefer gpa.free(buffer);
-
-        var it = self.iter();
-        var i: usize = 0;
-        while (it.next()) |entry| {
-            if (i >= size) break;
-            const key = try fromPy(K, entry.key.ptr);
-            const value = try fromPy(V, entry.value.ptr);
-            buffer[i] = .{ .key = key, .value = value };
-            i += 1;
+        /// Take ownership of a list reference (no incref).
+        pub fn owned(ptr: *c.PyObject) ListBase(true) {
+            if (comptime !owns) @compileError("owned() is only available on owned wrappers");
+            return .{ .obj = .{ .ptr = ptr } };
         }
-        return buffer[0..i];
-    }
-};
+
+        /// Borrow a list without changing refcount.
+        pub fn fromObject(obj: anytype) PyError!ListBase(false) {
+            if (comptime owns) @compileError("fromObject returns a borrowed wrapper; use fromObjectOwned");
+            const view = asObject(obj);
+            if (!view.isList()) return raise(.TypeError, "expected list");
+            return .{ .obj = .{ .ptr = view.ptr } };
+        }
+
+        /// Ensure an owned list wrapper, incref'ing an existing list.
+        pub fn fromObjectOwned(obj: anytype) PyError!ListBase(true) {
+            const view = asObject(obj);
+            if (!view.isList()) return raise(.TypeError, "expected list");
+            return .{ .obj = view.incref() };
+        }
+
+        /// Return a raw pointer for returning this wrapper to Python.
+        pub fn toPyObject(self: Self) PyError!*c.PyObject {
+            return self.obj.toPyObject();
+        }
+
+        /// Return a new owned Object referencing the same list.
+        pub fn toObject(self: Self) PyError!OwnedObject {
+            return self.obj.incref();
+        }
+
+        /// Increment the refcount and return an owned Object.
+        pub fn incref(self: Self) OwnedObject {
+            return self.obj.incref();
+        }
+
+        /// Consume this wrapper and return an owned Object.
+        pub fn intoObject(self: Self) OwnedObject {
+            return self.obj.intoObject();
+        }
+
+        /// Return a borrowed view of the same wrapper without changing refcounts.
+        pub fn borrow(self: Self) ListBase(false) {
+            return .{ .obj = self.obj.borrow() };
+        }
+
+        /// Release the owned reference. Calling this on a borrowed wrapper is
+        /// a compile error.
+        pub fn deinit(self: Self) void {
+            if (comptime !owns) @compileError("cannot deinit a borrowed list wrapper");
+            self.obj.deinit();
+        }
+
+        /// Create a new list with `size` preallocated NULL slots.
+        ///
+        /// This is fixed-size construction: fill every slot with `set` before the
+        /// list is visible to Python. To build a list by appending, use `init(0)`
+        /// with `append`, or use `fromSlice`/`from`.
+        pub fn init(size: usize) PyError!ListBase(true) {
+            return .{ .obj = .{ .ptr = try PyList.new(size) } };
+        }
+
+        /// Create a new list by converting each element; the list takes its own
+        /// references and caller wrappers are not consumed.
+        pub fn fromSlice(comptime T: type, values: []const T) PyError!ListBase(true) {
+            var list: ListBase(true) = try .init(values.len);
+            errdefer list.deinit();
+            for (values, 0..) |v, i| try list.set(i, v);
+            return list;
+        }
+
+        /// Create a new list from a Zig tuple literal.
+        pub fn from(values: anytype) PyError!ListBase(true) {
+            const T = @TypeOf(values);
+            const info = @typeInfo(T);
+            if (info != .@"struct" or !info.@"struct".is_tuple) {
+                @compileError("List.from() expects a tuple literal");
+            }
+            const field_names = info.@"struct".field_names;
+            var list: ListBase(true) = try .init(field_names.len);
+            errdefer list.deinit();
+            inline for (field_names, 0..) |field_name, i| {
+                try list.set(i, @field(values, field_name));
+            }
+            return list;
+        }
+
+        /// Get the list length.
+        pub fn len(self: Self) PyError!usize {
+            return PyList.size(self.obj.ptr);
+        }
+
+        /// Borrow the item at the given index.
+        pub fn get(self: Self, index: usize) PyError!Object {
+            const item = try PyList.getItem(self.obj.ptr, index);
+            return .borrowed(item);
+        }
+
+        /// Set the item at the given index without consuming `value`.
+        /// The list takes its own reference, even when `set` fails.
+        pub fn set(self: Self, index: usize, value: anytype) PyError!void {
+            const value_obj = try toPyNewRef(@TypeOf(value), value);
+            // PyList_SetItem steals value_obj even when it fails (e.g. out of range).
+            try PyList.setItem(self.obj.ptr, index, value_obj);
+        }
+
+        /// Append an item without consuming `value`.
+        pub fn append(self: Self, value: anytype) PyError!void {
+            const value_obj = try toPyNewRef(@TypeOf(value), value);
+            defer PyObject.decRef(value_obj);
+            try PyList.append(self.obj.ptr, value_obj);
+        }
+
+        /// Convert this list into an owned Zig slice; caller must free the buffer.
+        pub fn toSlice(self: Self, comptime T: type, allocator: Allocator) PyError![]T {
+            const size = try self.len();
+            const buffer = try allocator.alloc(T, size);
+            errdefer allocator.free(buffer);
+            for (0..size) |i| {
+                const item = try self.get(i);
+                const value = try fromPy(T, item.ptr);
+                buffer[i] = value;
+            }
+            return buffer;
+        }
+    };
+}
+
+/// Borrowed list wrapper (`fromPy` parameter type).
+pub const List = ListBase(false);
+/// Owned list wrapper.
+pub const OwnedList = ListBase(true);
+
+/// Dict wrapper parameterized on compile-time ownership.
+pub fn DictBase(comptime owns: bool) type {
+    return struct {
+        obj: ObjectBase(owns),
+
+        const Self = @This();
+
+        /// Compile-time ownership flag: true for owned wrappers.
+        pub const is_owned = owns;
+
+        /// Borrow a dict without changing refcount.
+        pub fn borrowed(ptr: *c.PyObject) DictBase(false) {
+            if (comptime owns) @compileError("borrowed() is only available on borrowed wrappers");
+            return .{ .obj = .{ .ptr = ptr } };
+        }
+
+        /// Take ownership of a dict reference (no incref).
+        pub fn owned(ptr: *c.PyObject) DictBase(true) {
+            if (comptime !owns) @compileError("owned() is only available on owned wrappers");
+            return .{ .obj = .{ .ptr = ptr } };
+        }
+
+        /// Borrow a dict without changing refcount.
+        pub fn fromObject(obj: anytype) PyError!DictBase(false) {
+            if (comptime owns) @compileError("fromObject returns a borrowed wrapper; use fromObjectOwned");
+            const view = asObject(obj);
+            if (!view.isDict()) return raise(.TypeError, "expected dict");
+            return .{ .obj = .{ .ptr = view.ptr } };
+        }
+
+        /// Ensure an owned dict wrapper, incref'ing an existing dict.
+        pub fn fromObjectOwned(obj: anytype) PyError!DictBase(true) {
+            const view = asObject(obj);
+            if (!view.isDict()) return raise(.TypeError, "expected dict");
+            return .{ .obj = view.incref() };
+        }
+
+        /// Return a raw pointer for returning this wrapper to Python.
+        pub fn toPyObject(self: Self) PyError!*c.PyObject {
+            return self.obj.toPyObject();
+        }
+
+        /// Return a new owned Object referencing the same dict.
+        pub fn toObject(self: Self) PyError!OwnedObject {
+            return self.obj.incref();
+        }
+
+        /// Increment the refcount and return an owned Object.
+        pub fn incref(self: Self) OwnedObject {
+            return self.obj.incref();
+        }
+
+        /// Consume this wrapper and return an owned Object.
+        pub fn intoObject(self: Self) OwnedObject {
+            return self.obj.intoObject();
+        }
+
+        /// Return a borrowed view of the same wrapper without changing refcounts.
+        pub fn borrow(self: Self) DictBase(false) {
+            return .{ .obj = self.obj.borrow() };
+        }
+
+        /// Release the owned reference. Calling this on a borrowed wrapper is
+        /// a compile error.
+        pub fn deinit(self: Self) void {
+            if (comptime !owns) @compileError("cannot deinit a borrowed dict wrapper");
+            self.obj.deinit();
+        }
+
+        /// Create a new dict.
+        pub fn init() PyError!DictBase(true) {
+            return .{ .obj = .{ .ptr = try PyDict.new() } };
+        }
+
+        /// Create a dict from key/value entries.
+        pub fn fromEntries(
+            comptime K: type,
+            comptime V: type,
+            entries: []const struct { key: K, value: V },
+        ) PyError!DictBase(true) {
+            var dict: DictBase(true) = try .init();
+            errdefer dict.deinit();
+            for (entries) |entry| {
+                try dict.setItem(entry.key, entry.value);
+            }
+            return dict;
+        }
+
+        /// Get the dict length.
+        pub fn len(self: Self) PyError!usize {
+            return PyDict.size(self.obj.ptr);
+        }
+
+        /// Borrow a value by key without consuming `key`.
+        pub fn getItem(self: Self, key: anytype) PyError!?Object {
+            const key_obj = try toPyNewRef(@TypeOf(key), key);
+            defer PyObject.decRef(key_obj);
+            const item = try PyDict.getItemWithError(self.obj.ptr, key_obj);
+            if (item == null) return null;
+            return .borrowed(item.?);
+        }
+
+        /// Set a key to a value without consuming `key` or `value`.
+        pub fn setItem(self: Self, key: anytype, value: anytype) PyError!void {
+            const key_obj = try toPyNewRef(@TypeOf(key), key);
+            defer PyObject.decRef(key_obj);
+            const value_obj = try toPyNewRef(@TypeOf(value), value);
+            defer PyObject.decRef(value_obj);
+            try PyDict.setItem(self.obj.ptr, key_obj, value_obj);
+        }
+
+        /// Create an iterator over dict entries (borrowed references).
+        pub fn iter(self: Self) DictIter {
+            return .{ .dict = self.obj.ptr };
+        }
+
+        fn Entry(comptime K: type, comptime V: type) type {
+            return struct { key: K, value: V };
+        }
+
+        /// Convert this dict into an owned slice of key/value pairs; caller must free the buffer.
+        pub fn toEntries(
+            self: Self,
+            comptime K: type,
+            comptime V: type,
+            gpa: Allocator,
+        ) PyError![]Entry(K, V) {
+            const size = try self.len();
+            const buffer = gpa.alloc(Entry(K, V), size) catch {
+                return raise(.MemoryError, "out of memory");
+            };
+            errdefer gpa.free(buffer);
+
+            var it = self.iter();
+            var i: usize = 0;
+            while (it.next()) |entry| {
+                if (i >= size) break;
+                const key = try fromPy(K, entry.key.ptr);
+                const value = try fromPy(V, entry.value.ptr);
+                buffer[i] = .{ .key = key, .value = value };
+                i += 1;
+            }
+            return buffer[0..i];
+        }
+    };
+}
+
+/// Borrowed dict wrapper (`fromPy` parameter type).
+pub const Dict = DictBase(false);
+/// Owned dict wrapper.
+pub const OwnedDict = DictBase(true);
 
 /// Iterator over dict entries using PyDict_Next.
 pub const DictIter = struct {
@@ -1894,464 +2044,596 @@ pub const DictIter = struct {
     };
 
     /// Borrow a dict without changing refcount.
-    pub fn fromObject(obj: Object) PyError!DictIter {
-        if (!obj.isDict()) return raise(.TypeError, "expected dict");
-        return .{ .dict = obj.ptr };
+    pub fn fromObject(obj: anytype) PyError!DictIter {
+        const view = asObject(obj);
+        if (!view.isDict()) return raise(.TypeError, "expected dict");
+        return .{ .dict = view.ptr };
     }
 
     pub fn fromPtr(ptr: *c.PyObject) PyError!DictIter {
-        return .fromObject(.borrowed(ptr));
+        return .fromObject(ptr);
     }
 
     /// Return the next borrowed entry, or null when complete.
     pub fn next(self: *DictIter) ?Entry {
         const entry = PyDict.next(self.dict, &self.pos) orelse return null;
         return .{
-            .key = .borrowed(entry.key),
-            .value = .borrowed(entry.value),
+            .key = Object.borrowed(entry.key),
+            .value = Object.borrowed(entry.value),
         };
     }
 };
 
-/// Wrapper for Python tuple objects.
-pub const Tuple = struct {
-    obj: Object,
+/// Tuple wrapper parameterized on compile-time ownership.
+pub fn TupleBase(comptime owns: bool) type {
+    return struct {
+        obj: ObjectBase(owns),
 
-    /// Borrow a tuple without changing refcount.
-    pub fn borrowed(ptr: *c.PyObject) Tuple {
-        return .{ .obj = .borrowed(ptr) };
-    }
+        const Self = @This();
 
-    /// Borrow a tuple without changing refcount.
-    pub fn fromObject(obj: Object) PyError!Tuple {
-        if (!obj.isTuple()) return raise(.TypeError, "expected tuple");
-        return .{ .obj = .borrowed(obj.ptr) };
-    }
+        /// Compile-time ownership flag: true for owned wrappers.
+        pub const is_owned = owns;
 
-    pub fn toPyObject(self: Tuple) PyError!*c.PyObject {
-        return self.obj.toPyObject();
-    }
-
-    /// Return a new owned Object referencing the same tuple.
-    ///
-    /// Increments the refcount; this wrapper remains valid and an owned
-    /// wrapper must still be released with `deinit()`.
-    pub fn toObject(self: Tuple) PyError!Object {
-        return self.obj.incref();
-    }
-
-    /// Consume this wrapper and return an owned Object.
-    ///
-    /// Transfers an owned reference without incref, or increfs a borrowed
-    /// wrapper. The source wrapper must not be used or `deinit`ed afterwards.
-    pub fn intoObject(self: Tuple) Object {
-        return self.obj.intoObject();
-    }
-
-    /// Own a tuple reference.
-    pub fn owned(ptr: *c.PyObject) Tuple {
-        return .{ .obj = .owned(ptr) };
-    }
-
-    /// Create a new tuple with `size` preallocated NULL slots for `set`.
-    pub fn init(size: usize) PyError!Tuple {
-        const tuple_obj = try PyTuple.new(size);
-        return .owned(tuple_obj);
-    }
-
-    /// Create a new tuple by converting each element; the tuple takes its own
-    /// references and caller wrappers are not consumed.
-    pub fn fromSlice(comptime T: type, values: []const T) PyError!Tuple {
-        const tuple_obj = try PyTuple.new(values.len);
-        errdefer PyObject.decRef(tuple_obj);
-        for (values, 0..) |v, i| {
-            const item_obj = try toPyNewRef(T, v);
-            // PyTuple_SetItem steals the reference, including on error.
-            try PyTuple.setItem(tuple_obj, i, item_obj);
+        /// Borrow a tuple without changing refcount.
+        pub fn borrowed(ptr: *c.PyObject) TupleBase(false) {
+            if (comptime owns) @compileError("borrowed() is only available on borrowed wrappers");
+            return .{ .obj = .{ .ptr = ptr } };
         }
-        return .owned(tuple_obj);
-    }
 
-    /// Create a new tuple from a Zig tuple literal.
-    pub fn from(values: anytype) PyError!Tuple {
-        const T = @TypeOf(values);
-        const info = @typeInfo(T);
-        if (info != .@"struct" or !info.@"struct".is_tuple) {
-            @compileError("Tuple.from() expects a tuple literal");
+        /// Take ownership of a tuple reference (no incref).
+        pub fn owned(ptr: *c.PyObject) TupleBase(true) {
+            if (comptime !owns) @compileError("owned() is only available on owned wrappers");
+            return .{ .obj = .{ .ptr = ptr } };
         }
-        const field_names = info.@"struct".field_names;
-        const field_types = info.@"struct".field_types;
-        const tuple_obj = try PyTuple.new(field_names.len);
-        errdefer PyObject.decRef(tuple_obj);
-        inline for (field_names, field_types, 0..) |field_name, field_type, i| {
-            const item_obj = try toPyNewRef(field_type, @field(values, field_name));
-            // PyTuple_SetItem steals the reference, including on error.
-            try PyTuple.setItem(tuple_obj, i, item_obj);
+
+        /// Borrow a tuple without changing refcount.
+        pub fn fromObject(obj: anytype) PyError!TupleBase(false) {
+            if (comptime owns) @compileError("fromObject returns a borrowed wrapper; use fromObjectOwned");
+            const view = asObject(obj);
+            if (!view.isTuple()) return raise(.TypeError, "expected tuple");
+            return .{ .obj = .{ .ptr = view.ptr } };
         }
-        return .owned(tuple_obj);
-    }
 
-    /// Release the reference if owned; no-op for borrowed wrappers.
-    pub fn deinit(self: Tuple) void {
-        self.obj.deinit();
-    }
-
-    /// Get the tuple length.
-    pub fn len(self: Tuple) PyError!usize {
-        return PyTuple.size(self.obj.ptr);
-    }
-
-    /// Borrow the item at the given index.
-    pub fn get(self: Tuple, index: usize) PyError!Object {
-        const item = try PyTuple.getItem(self.obj.ptr, index);
-        return .borrowed(item);
-    }
-
-    /// Set the item at the given index without consuming `value`.
-    /// Intended for tuples created with `Tuple.init`; the tuple takes its own
-    /// reference, even when `set` fails.
-    pub fn set(self: Tuple, index: usize, value: anytype) PyError!void {
-        const value_obj = try toPyNewRef(@TypeOf(value), value);
-        // PyTuple_SetItem steals value_obj even when it fails (e.g. out of range).
-        try PyTuple.setItem(self.obj.ptr, index, value_obj);
-    }
-
-    /// Convert this tuple into an owned Zig slice; caller must free the buffer.
-    pub fn toSlice(self: Tuple, comptime T: type, allocator: Allocator) PyError![]T {
-        const size = try self.len();
-        const buffer = allocator.alloc(T, size) catch return raise(.MemoryError, "out of memory");
-        errdefer allocator.free(buffer);
-        for (0..size) |i| {
-            const item = try self.get(i);
-            const value = try fromPy(T, item.ptr);
-            buffer[i] = value;
+        /// Ensure an owned tuple wrapper, incref'ing an existing tuple.
+        pub fn fromObjectOwned(obj: anytype) PyError!TupleBase(true) {
+            const view = asObject(obj);
+            if (!view.isTuple()) return raise(.TypeError, "expected tuple");
+            return .{ .obj = view.incref() };
         }
-        return buffer;
-    }
-};
 
-/// Wrapper for Python set objects.
-pub const Set = struct {
-    obj: Object,
-
-    /// Borrow a set without changing refcount.
-    pub fn borrowed(ptr: *c.PyObject) Set {
-        return .{ .obj = .borrowed(ptr) };
-    }
-
-    /// Borrow a set without changing refcount.
-    pub fn fromObject(obj: Object) PyError!Set {
-        if (!obj.isSet()) return raise(.TypeError, "expected set");
-        return .{ .obj = .borrowed(obj.ptr) };
-    }
-
-    pub fn toPyObject(self: Set) PyError!*c.PyObject {
-        return self.obj.toPyObject();
-    }
-
-    /// Return a new owned Object referencing the same set.
-    pub fn toObject(self: Set) PyError!Object {
-        return self.obj.incref();
-    }
-
-    /// Consume this wrapper and return an owned Object.
-    pub fn intoObject(self: Set) Object {
-        return self.obj.intoObject();
-    }
-
-    /// Own a set reference.
-    pub fn owned(ptr: *c.PyObject) Set {
-        return .{ .obj = .owned(ptr) };
-    }
-
-    /// Create a new empty set.
-    pub fn init() PyError!Set {
-        return .owned(try PySet.new(null));
-    }
-
-    /// Create a set from a slice of Zig values.
-    pub fn fromSlice(comptime T: type, values: []const T) PyError!Set {
-        var set: Set = try .init();
-        errdefer set.deinit();
-        for (values) |value| try set.add(value);
-        return set;
-    }
-
-    /// Create a set from a Zig tuple literal.
-    pub fn from(values: anytype) PyError!Set {
-        const T = @TypeOf(values);
-        const info = @typeInfo(T);
-        if (info != .@"struct" or !info.@"struct".is_tuple) {
-            @compileError("Set.from() expects a tuple literal");
+        /// Return a raw pointer for returning this wrapper to Python.
+        pub fn toPyObject(self: Self) PyError!*c.PyObject {
+            return self.obj.toPyObject();
         }
-        const field_names = info.@"struct".field_names;
-        var set: Set = try .init();
-        errdefer set.deinit();
-        inline for (field_names) |field_name| {
-            try set.add(@field(values, field_name));
+
+        /// Return a new owned Object referencing the same tuple.
+        pub fn toObject(self: Self) PyError!OwnedObject {
+            return self.obj.incref();
         }
-        return set;
-    }
 
-    /// Release the reference if owned; no-op for borrowed wrappers.
-    pub fn deinit(self: Set) void {
-        self.obj.deinit();
-    }
-
-    /// Get the set length.
-    pub fn len(self: Set) PyError!usize {
-        return PySet.size(self.obj.ptr);
-    }
-
-    /// Return true if `key` is a member of the set.
-    pub fn contains(self: Set, key: anytype) PyError!bool {
-        const key_obj = try toPyNewRef(@TypeOf(key), key);
-        defer PyObject.decRef(key_obj);
-        return PySet.contains(self.obj.ptr, key_obj);
-    }
-
-    /// Add a key without consuming `key`.
-    pub fn add(self: Set, key: anytype) PyError!void {
-        const key_obj = try toPyNewRef(@TypeOf(key), key);
-        defer PyObject.decRef(key_obj);
-        try PySet.add(self.obj.ptr, key_obj);
-    }
-
-    /// Remove `key` if present; missing keys are ignored.
-    pub fn discard(self: Set, key: anytype) PyError!void {
-        const key_obj = try toPyNewRef(@TypeOf(key), key);
-        defer PyObject.decRef(key_obj);
-        try PySet.discard(self.obj.ptr, key_obj);
-    }
-
-    /// Remove all items from the set.
-    pub fn clear(self: Set) PyError!void {
-        try PySet.clear(self.obj.ptr);
-    }
-
-    /// Return a new iterator over the set items.
-    pub fn iter(self: Set) PyError!Iterator {
-        return self.obj.iter();
-    }
-
-    /// Copy the set items into an owned Zig slice; caller must free the buffer.
-    pub fn toSlice(self: Set, comptime T: type, allocator: Allocator) PyError![]T {
-        return iterateToSlice(T, self.obj.ptr, allocator);
-    }
-};
-
-/// Wrapper for Python frozenset objects.
-pub const FrozenSet = struct {
-    obj: Object,
-
-    /// Borrow a frozenset without changing refcount.
-    pub fn borrowed(ptr: *c.PyObject) FrozenSet {
-        return .{ .obj = .borrowed(ptr) };
-    }
-
-    /// Borrow a frozenset without changing refcount.
-    pub fn fromObject(obj: Object) PyError!FrozenSet {
-        if (!obj.isFrozenSet()) return raise(.TypeError, "expected frozenset");
-        return .{ .obj = .borrowed(obj.ptr) };
-    }
-
-    pub fn toPyObject(self: FrozenSet) PyError!*c.PyObject {
-        return self.obj.toPyObject();
-    }
-
-    /// Return a new owned Object referencing the same frozenset.
-    pub fn toObject(self: FrozenSet) PyError!Object {
-        return self.obj.incref();
-    }
-
-    /// Consume this wrapper and return an owned Object.
-    pub fn intoObject(self: FrozenSet) Object {
-        return self.obj.intoObject();
-    }
-
-    /// Own a frozenset reference.
-    pub fn owned(ptr: *c.PyObject) FrozenSet {
-        return .{ .obj = .owned(ptr) };
-    }
-
-    /// Create a new empty frozenset.
-    pub fn init() PyError!FrozenSet {
-        return .owned(try PySet.frozenNew(null));
-    }
-
-    /// Create a frozenset from a slice of Zig values.
-    pub fn fromSlice(comptime T: type, values: []const T) PyError!FrozenSet {
-        var set: Set = try .fromSlice(T, values);
-        defer set.deinit();
-        return .owned(try PySet.frozenNew(set.obj.ptr));
-    }
-
-    /// Create a frozenset from a Zig tuple literal.
-    pub fn from(values: anytype) PyError!FrozenSet {
-        var set: Set = try .from(values);
-        defer set.deinit();
-        return .owned(try PySet.frozenNew(set.obj.ptr));
-    }
-
-    /// Release the reference if owned; no-op for borrowed wrappers.
-    pub fn deinit(self: FrozenSet) void {
-        self.obj.deinit();
-    }
-
-    /// Get the frozenset length.
-    pub fn len(self: FrozenSet) PyError!usize {
-        return PySet.size(self.obj.ptr);
-    }
-
-    /// Return true if `key` is a member of the frozenset.
-    pub fn contains(self: FrozenSet, key: anytype) PyError!bool {
-        const key_obj = try toPyNewRef(@TypeOf(key), key);
-        defer PyObject.decRef(key_obj);
-        return PySet.contains(self.obj.ptr, key_obj);
-    }
-
-    /// Return a new iterator over the frozenset items.
-    pub fn iter(self: FrozenSet) PyError!Iterator {
-        return self.obj.iter();
-    }
-
-    /// Copy the frozenset items into an owned Zig slice; caller must free the buffer.
-    pub fn toSlice(self: FrozenSet, comptime T: type, allocator: Allocator) PyError![]T {
-        return iterateToSlice(T, self.obj.ptr, allocator);
-    }
-};
-
-/// Wrapper for mutable Python bytearray objects.
-pub const ByteArray = struct {
-    obj: Object,
-
-    /// Borrow a bytearray without changing refcount.
-    pub fn borrowed(ptr: *c.PyObject) ByteArray {
-        return .{ .obj = .borrowed(ptr) };
-    }
-
-    /// Borrow a bytearray without changing refcount.
-    pub fn fromObject(obj: Object) PyError!ByteArray {
-        if (!obj.isByteArray()) return raise(.TypeError, "expected bytearray");
-        return .{ .obj = .borrowed(obj.ptr) };
-    }
-
-    /// Ensure an owned bytearray, copying bytes-like objects when needed.
-    pub fn fromObjectOwned(obj: Object) PyError!ByteArray {
-        if (obj.isByteArray()) return .{ .obj = obj.incref() };
-        return .owned(try PyByteArray.fromObject(obj.ptr));
-    }
-
-    /// Create a new bytearray by copying slice data.
-    pub fn fromSlice(data: []const u8) PyError!ByteArray {
-        return .owned(try PyByteArray.fromSlice(data));
-    }
-
-    pub fn toPyObject(self: ByteArray) PyError!*c.PyObject {
-        return self.obj.toPyObject();
-    }
-
-    /// Return a new owned Object referencing the same bytearray.
-    pub fn toObject(self: ByteArray) PyError!Object {
-        return self.obj.incref();
-    }
-
-    /// Consume this wrapper and return an owned Object.
-    pub fn intoObject(self: ByteArray) Object {
-        return self.obj.intoObject();
-    }
-
-    /// Own a bytearray reference.
-    pub fn owned(ptr: *c.PyObject) ByteArray {
-        return .{ .obj = .owned(ptr) };
-    }
-
-    /// Release the reference if owned; no-op for borrowed wrappers.
-    pub fn deinit(self: ByteArray) void {
-        self.obj.deinit();
-    }
-
-    /// Get the bytearray length.
-    pub fn len(self: ByteArray) PyError!usize {
-        return PyByteArray.size(self.obj.ptr);
-    }
-
-    /// Borrow the mutable byte buffer.
-    ///
-    /// The slice is valid until the bytearray is resized or deinit'ed.
-    pub fn slice(self: ByteArray) PyError![]u8 {
-        const byte_len = try self.len();
-        if (byte_len == 0) {
-            const empty: []const u8 = "";
-            return @constCast(empty)[0..0];
+        /// Increment the refcount and return an owned Object.
+        pub fn incref(self: Self) OwnedObject {
+            return self.obj.incref();
         }
-        const raw = try PyByteArray.asString(self.obj.ptr);
-        return raw[0..byte_len];
-    }
 
-    /// Resize the bytearray to `new_len` bytes.
-    pub fn resize(self: ByteArray, new_len: usize) PyError!void {
-        try PyByteArray.resize(self.obj.ptr, new_len);
-    }
+        /// Consume this wrapper and return an owned Object.
+        pub fn intoObject(self: Self) OwnedObject {
+            return self.obj.intoObject();
+        }
 
-    /// Remove all bytes from the bytearray.
-    pub fn clear(self: ByteArray) PyError!void {
-        try self.resize(0);
-    }
+        /// Return a borrowed view of the same wrapper without changing refcounts.
+        pub fn borrow(self: Self) TupleBase(false) {
+            return .{ .obj = self.obj.borrow() };
+        }
 
-    /// Append bytes to the bytearray.
-    ///
-    /// `data` may borrow from this bytearray; the source offset is preserved
-    /// across the resize.
-    pub fn appendSlice(self: ByteArray, data: []const u8) PyError!void {
-        if (data.len == 0) return;
-        const old_len = try self.len();
-        const new_len = std.math.add(usize, old_len, data.len) catch {
-            return raise(.OverflowError, "bytearray size out of range");
-        };
+        /// Release the owned reference. Calling this on a borrowed wrapper is
+        /// a compile error.
+        pub fn deinit(self: Self) void {
+            if (comptime !owns) @compileError("cannot deinit a borrowed tuple wrapper");
+            self.obj.deinit();
+        }
 
-        var source_offset: ?usize = null;
-        if (old_len != 0) {
-            const current = try self.slice();
-            const base_addr = @intFromPtr(current.ptr);
-            const data_addr = @intFromPtr(data.ptr);
-            if (data_addr >= base_addr) {
-                const offset = data_addr - base_addr;
-                if (offset <= current.len and data.len <= current.len - offset) {
-                    source_offset = offset;
+        /// Create a new tuple with `size` preallocated NULL slots for `set`.
+        pub fn init(size: usize) PyError!TupleBase(true) {
+            return .{ .obj = .{ .ptr = try PyTuple.new(size) } };
+        }
+
+        /// Create a new tuple by converting each element; the tuple takes its own
+        /// references and caller wrappers are not consumed.
+        pub fn fromSlice(comptime T: type, values: []const T) PyError!TupleBase(true) {
+            const tuple_obj = try PyTuple.new(values.len);
+            errdefer PyObject.decRef(tuple_obj);
+            for (values, 0..) |v, i| {
+                const item_obj = try toPyNewRef(T, v);
+                // PyTuple_SetItem steals the reference, including on error.
+                try PyTuple.setItem(tuple_obj, i, item_obj);
+            }
+            return .{ .obj = .{ .ptr = tuple_obj } };
+        }
+
+        /// Create a new tuple from a Zig tuple literal.
+        pub fn from(values: anytype) PyError!TupleBase(true) {
+            const T = @TypeOf(values);
+            const info = @typeInfo(T);
+            if (info != .@"struct" or !info.@"struct".is_tuple) {
+                @compileError("Tuple.from() expects a tuple literal");
+            }
+            const field_names = info.@"struct".field_names;
+            const field_types = info.@"struct".field_types;
+            const tuple_obj = try PyTuple.new(field_names.len);
+            errdefer PyObject.decRef(tuple_obj);
+            inline for (field_names, field_types, 0..) |field_name, field_type, i| {
+                const item_obj = try toPyNewRef(field_type, @field(values, field_name));
+                // PyTuple_SetItem steals the reference, including on error.
+                try PyTuple.setItem(tuple_obj, i, item_obj);
+            }
+            return .{ .obj = .{ .ptr = tuple_obj } };
+        }
+
+        /// Get the tuple length.
+        pub fn len(self: Self) PyError!usize {
+            return PyTuple.size(self.obj.ptr);
+        }
+
+        /// Borrow the item at the given index.
+        pub fn get(self: Self, index: usize) PyError!Object {
+            const item = try PyTuple.getItem(self.obj.ptr, index);
+            return .borrowed(item);
+        }
+
+        /// Set the item at the given index without consuming `value`.
+        /// Intended for tuples created with `Tuple.init`; the tuple takes its own
+        /// reference, even when `set` fails.
+        pub fn set(self: Self, index: usize, value: anytype) PyError!void {
+            const value_obj = try toPyNewRef(@TypeOf(value), value);
+            // PyTuple_SetItem steals value_obj even when it fails (e.g. out of range).
+            try PyTuple.setItem(self.obj.ptr, index, value_obj);
+        }
+
+        /// Convert this tuple into an owned Zig slice; caller must free the buffer.
+        pub fn toSlice(self: Self, comptime T: type, allocator: Allocator) PyError![]T {
+            const size = try self.len();
+            const buffer = allocator.alloc(T, size) catch return raise(.MemoryError, "out of memory");
+            errdefer allocator.free(buffer);
+            for (0..size) |i| {
+                const item = try self.get(i);
+                const value = try fromPy(T, item.ptr);
+                buffer[i] = value;
+            }
+            return buffer;
+        }
+    };
+}
+
+/// Borrowed tuple wrapper (`fromPy` parameter type).
+pub const Tuple = TupleBase(false);
+/// Owned tuple wrapper.
+pub const OwnedTuple = TupleBase(true);
+
+/// Set wrapper parameterized on compile-time ownership.
+pub fn SetBase(comptime owns: bool) type {
+    return struct {
+        obj: ObjectBase(owns),
+
+        const Self = @This();
+
+        /// Compile-time ownership flag: true for owned wrappers.
+        pub const is_owned = owns;
+
+        /// Borrow a set without changing refcount.
+        pub fn borrowed(ptr: *c.PyObject) SetBase(false) {
+            if (comptime owns) @compileError("borrowed() is only available on borrowed wrappers");
+            return .{ .obj = .{ .ptr = ptr } };
+        }
+
+        /// Take ownership of a set reference (no incref).
+        pub fn owned(ptr: *c.PyObject) SetBase(true) {
+            if (comptime !owns) @compileError("owned() is only available on owned wrappers");
+            return .{ .obj = .{ .ptr = ptr } };
+        }
+
+        /// Borrow a set without changing refcount.
+        pub fn fromObject(obj: anytype) PyError!SetBase(false) {
+            if (comptime owns) @compileError("fromObject returns a borrowed wrapper; use fromObjectOwned");
+            const view = asObject(obj);
+            if (!view.isSet()) return raise(.TypeError, "expected set");
+            return .{ .obj = .{ .ptr = view.ptr } };
+        }
+
+        /// Ensure an owned set wrapper, incref'ing an existing set.
+        pub fn fromObjectOwned(obj: anytype) PyError!SetBase(true) {
+            const view = asObject(obj);
+            if (!view.isSet()) return raise(.TypeError, "expected set");
+            return .{ .obj = view.incref() };
+        }
+
+        /// Return a raw pointer for returning this wrapper to Python.
+        pub fn toPyObject(self: Self) PyError!*c.PyObject {
+            return self.obj.toPyObject();
+        }
+
+        /// Return a new owned Object referencing the same set.
+        pub fn toObject(self: Self) PyError!OwnedObject {
+            return self.obj.incref();
+        }
+
+        /// Increment the refcount and return an owned Object.
+        pub fn incref(self: Self) OwnedObject {
+            return self.obj.incref();
+        }
+
+        /// Consume this wrapper and return an owned Object.
+        pub fn intoObject(self: Self) OwnedObject {
+            return self.obj.intoObject();
+        }
+
+        /// Return a borrowed view of the same wrapper without changing refcounts.
+        pub fn borrow(self: Self) SetBase(false) {
+            return .{ .obj = self.obj.borrow() };
+        }
+
+        /// Release the owned reference. Calling this on a borrowed wrapper is
+        /// a compile error.
+        pub fn deinit(self: Self) void {
+            if (comptime !owns) @compileError("cannot deinit a borrowed set wrapper");
+            self.obj.deinit();
+        }
+
+        /// Create a new empty set.
+        pub fn init() PyError!SetBase(true) {
+            return .{ .obj = .{ .ptr = try PySet.new(null) } };
+        }
+
+        /// Create a set from a slice of Zig values.
+        pub fn fromSlice(comptime T: type, values: []const T) PyError!SetBase(true) {
+            var set: SetBase(true) = try .init();
+            errdefer set.deinit();
+            for (values) |value| try set.add(value);
+            return set;
+        }
+
+        /// Create a set from a Zig tuple literal.
+        pub fn from(values: anytype) PyError!SetBase(true) {
+            const T = @TypeOf(values);
+            const info = @typeInfo(T);
+            if (info != .@"struct" or !info.@"struct".is_tuple) {
+                @compileError("Set.from() expects a tuple literal");
+            }
+            const field_names = info.@"struct".field_names;
+            var set: SetBase(true) = try .init();
+            errdefer set.deinit();
+            inline for (field_names) |field_name| {
+                try set.add(@field(values, field_name));
+            }
+            return set;
+        }
+
+        /// Get the set length.
+        pub fn len(self: Self) PyError!usize {
+            return PySet.size(self.obj.ptr);
+        }
+
+        /// Return true if `key` is a member of the set.
+        pub fn contains(self: Self, key: anytype) PyError!bool {
+            const key_obj = try toPyNewRef(@TypeOf(key), key);
+            defer PyObject.decRef(key_obj);
+            return PySet.contains(self.obj.ptr, key_obj);
+        }
+
+        /// Add a key without consuming `key`.
+        pub fn add(self: Self, key: anytype) PyError!void {
+            const key_obj = try toPyNewRef(@TypeOf(key), key);
+            defer PyObject.decRef(key_obj);
+            try PySet.add(self.obj.ptr, key_obj);
+        }
+
+        /// Remove `key` if present; missing keys are ignored.
+        pub fn discard(self: Self, key: anytype) PyError!void {
+            const key_obj = try toPyNewRef(@TypeOf(key), key);
+            defer PyObject.decRef(key_obj);
+            try PySet.discard(self.obj.ptr, key_obj);
+        }
+
+        /// Remove all items from the set.
+        pub fn clear(self: Self) PyError!void {
+            try PySet.clear(self.obj.ptr);
+        }
+
+        /// Return a new iterator over the set items.
+        pub fn iter(self: Self) PyError!Iterator {
+            return self.obj.iter();
+        }
+
+        /// Copy the set items into an owned Zig slice; caller must free the buffer.
+        pub fn toSlice(self: Self, comptime T: type, allocator: Allocator) PyError![]T {
+            return iterateToSlice(T, self.obj.ptr, allocator);
+        }
+    };
+}
+
+/// Borrowed set wrapper (`fromPy` parameter type).
+pub const Set = SetBase(false);
+/// Owned set wrapper.
+pub const OwnedSet = SetBase(true);
+
+/// FrozenSet wrapper parameterized on compile-time ownership.
+pub fn FrozenSetBase(comptime owns: bool) type {
+    return struct {
+        obj: ObjectBase(owns),
+
+        const Self = @This();
+
+        /// Compile-time ownership flag: true for owned wrappers.
+        pub const is_owned = owns;
+
+        /// Borrow a frozenset without changing refcount.
+        pub fn borrowed(ptr: *c.PyObject) FrozenSetBase(false) {
+            if (comptime owns) @compileError("borrowed() is only available on borrowed wrappers");
+            return .{ .obj = .{ .ptr = ptr } };
+        }
+
+        /// Take ownership of a frozenset reference (no incref).
+        pub fn owned(ptr: *c.PyObject) FrozenSetBase(true) {
+            if (comptime !owns) @compileError("owned() is only available on owned wrappers");
+            return .{ .obj = .{ .ptr = ptr } };
+        }
+
+        /// Borrow a frozenset without changing refcount.
+        pub fn fromObject(obj: anytype) PyError!FrozenSetBase(false) {
+            if (comptime owns) @compileError("fromObject returns a borrowed wrapper; use fromObjectOwned");
+            const view = asObject(obj);
+            if (!view.isFrozenSet()) return raise(.TypeError, "expected frozenset");
+            return .{ .obj = .{ .ptr = view.ptr } };
+        }
+
+        /// Ensure an owned frozenset wrapper, incref'ing an existing frozenset.
+        pub fn fromObjectOwned(obj: anytype) PyError!FrozenSetBase(true) {
+            const view = asObject(obj);
+            if (!view.isFrozenSet()) return raise(.TypeError, "expected frozenset");
+            return .{ .obj = view.incref() };
+        }
+
+        /// Return a raw pointer for returning this wrapper to Python.
+        pub fn toPyObject(self: Self) PyError!*c.PyObject {
+            return self.obj.toPyObject();
+        }
+
+        /// Return a new owned Object referencing the same frozenset.
+        pub fn toObject(self: Self) PyError!OwnedObject {
+            return self.obj.incref();
+        }
+
+        /// Increment the refcount and return an owned Object.
+        pub fn incref(self: Self) OwnedObject {
+            return self.obj.incref();
+        }
+
+        /// Consume this wrapper and return an owned Object.
+        pub fn intoObject(self: Self) OwnedObject {
+            return self.obj.intoObject();
+        }
+
+        /// Return a borrowed view of the same wrapper without changing refcounts.
+        pub fn borrow(self: Self) FrozenSetBase(false) {
+            return .{ .obj = self.obj.borrow() };
+        }
+
+        /// Release the owned reference. Calling this on a borrowed wrapper is
+        /// a compile error.
+        pub fn deinit(self: Self) void {
+            if (comptime !owns) @compileError("cannot deinit a borrowed frozenset wrapper");
+            self.obj.deinit();
+        }
+
+        /// Create a new empty frozenset.
+        pub fn init() PyError!FrozenSetBase(true) {
+            return .{ .obj = .{ .ptr = try PySet.frozenNew(null) } };
+        }
+
+        /// Create a frozenset from a slice of Zig values.
+        pub fn fromSlice(comptime T: type, values: []const T) PyError!FrozenSetBase(true) {
+            var set: SetBase(true) = try Set.fromSlice(T, values);
+            defer set.deinit();
+            return .{ .obj = .{ .ptr = try PySet.frozenNew(set.obj.ptr) } };
+        }
+
+        /// Create a frozenset from a Zig tuple literal.
+        pub fn from(values: anytype) PyError!FrozenSetBase(true) {
+            var set: SetBase(true) = try Set.from(values);
+            defer set.deinit();
+            return .{ .obj = .{ .ptr = try PySet.frozenNew(set.obj.ptr) } };
+        }
+
+        /// Get the frozenset length.
+        pub fn len(self: Self) PyError!usize {
+            return PySet.size(self.obj.ptr);
+        }
+
+        /// Return true if `key` is a member of the frozenset.
+        pub fn contains(self: Self, key: anytype) PyError!bool {
+            const key_obj = try toPyNewRef(@TypeOf(key), key);
+            defer PyObject.decRef(key_obj);
+            return PySet.contains(self.obj.ptr, key_obj);
+        }
+
+        /// Return a new iterator over the frozenset items.
+        pub fn iter(self: Self) PyError!Iterator {
+            return self.obj.iter();
+        }
+
+        /// Copy the frozenset items into an owned Zig slice; caller must free the buffer.
+        pub fn toSlice(self: Self, comptime T: type, allocator: Allocator) PyError![]T {
+            return iterateToSlice(T, self.obj.ptr, allocator);
+        }
+    };
+}
+
+/// Borrowed frozenset wrapper (`fromPy` parameter type).
+pub const FrozenSet = FrozenSetBase(false);
+/// Owned frozenset wrapper.
+pub const OwnedFrozenSet = FrozenSetBase(true);
+
+/// ByteArray wrapper parameterized on compile-time ownership.
+pub fn ByteArrayBase(comptime owns: bool) type {
+    return struct {
+        obj: ObjectBase(owns),
+
+        const Self = @This();
+
+        /// Compile-time ownership flag: true for owned wrappers.
+        pub const is_owned = owns;
+
+        /// Borrow a bytearray without changing refcount.
+        pub fn borrowed(ptr: *c.PyObject) ByteArrayBase(false) {
+            if (comptime owns) @compileError("borrowed() is only available on borrowed wrappers");
+            return .{ .obj = .{ .ptr = ptr } };
+        }
+
+        /// Take ownership of a bytearray reference (no incref).
+        pub fn owned(ptr: *c.PyObject) ByteArrayBase(true) {
+            if (comptime !owns) @compileError("owned() is only available on owned wrappers");
+            return .{ .obj = .{ .ptr = ptr } };
+        }
+
+        /// Borrow a bytearray without changing refcount.
+        pub fn fromObject(obj: anytype) PyError!ByteArrayBase(false) {
+            if (comptime owns) @compileError("fromObject returns a borrowed wrapper; use fromObjectOwned");
+            const view = asObject(obj);
+            if (!view.isByteArray()) return raise(.TypeError, "expected bytearray");
+            return .{ .obj = .{ .ptr = view.ptr } };
+        }
+
+        /// Ensure an owned bytearray, copying bytes-like objects when needed.
+        pub fn fromObjectOwned(obj: anytype) PyError!ByteArrayBase(true) {
+            const view = asObject(obj);
+            if (view.isByteArray()) return .{ .obj = view.incref() };
+            return .{ .obj = .{ .ptr = try PyByteArray.fromObject(view.ptr) } };
+        }
+
+        /// Create a new bytearray by copying slice data.
+        pub fn fromSlice(data: []const u8) PyError!ByteArrayBase(true) {
+            return .{ .obj = .{ .ptr = try PyByteArray.fromSlice(data) } };
+        }
+
+        /// Return a raw pointer for returning this wrapper to Python.
+        pub fn toPyObject(self: Self) PyError!*c.PyObject {
+            return self.obj.toPyObject();
+        }
+
+        /// Return a new owned Object referencing the same bytearray.
+        pub fn toObject(self: Self) PyError!OwnedObject {
+            return self.obj.incref();
+        }
+
+        /// Increment the refcount and return an owned Object.
+        pub fn incref(self: Self) OwnedObject {
+            return self.obj.incref();
+        }
+
+        /// Consume this wrapper and return an owned Object.
+        pub fn intoObject(self: Self) OwnedObject {
+            return self.obj.intoObject();
+        }
+
+        /// Return a borrowed view of the same wrapper without changing refcounts.
+        pub fn borrow(self: Self) ByteArrayBase(false) {
+            return .{ .obj = self.obj.borrow() };
+        }
+
+        /// Release the owned reference. Calling this on a borrowed wrapper is
+        /// a compile error.
+        pub fn deinit(self: Self) void {
+            if (comptime !owns) @compileError("cannot deinit a borrowed bytearray wrapper");
+            self.obj.deinit();
+        }
+
+        /// Get the bytearray length.
+        pub fn len(self: Self) PyError!usize {
+            return PyByteArray.size(self.obj.ptr);
+        }
+
+        /// Borrow the mutable byte buffer.
+        ///
+        /// The slice is valid until the bytearray is resized or deinit'ed.
+        pub fn slice(self: Self) PyError![]u8 {
+            const byte_len = try self.len();
+            if (byte_len == 0) {
+                const empty: []const u8 = "";
+                return @constCast(empty)[0..0];
+            }
+            const raw = try PyByteArray.asString(self.obj.ptr);
+            return raw[0..byte_len];
+        }
+
+        /// Resize the bytearray to `new_len` bytes.
+        pub fn resize(self: Self, new_len: usize) PyError!void {
+            try PyByteArray.resize(self.obj.ptr, new_len);
+        }
+
+        /// Remove all bytes from the bytearray.
+        pub fn clear(self: Self) PyError!void {
+            try self.resize(0);
+        }
+
+        /// Append bytes to the bytearray.
+        ///
+        /// `data` may borrow from this bytearray; the source offset is preserved
+        /// across the resize.
+        pub fn appendSlice(self: Self, data: []const u8) PyError!void {
+            if (data.len == 0) return;
+            const old_len = try self.len();
+            const new_len = std.math.add(usize, old_len, data.len) catch {
+                return raise(.OverflowError, "bytearray size out of range");
+            };
+
+            var source_offset: ?usize = null;
+            if (old_len != 0) {
+                const current = try self.slice();
+                const base_addr = @intFromPtr(current.ptr);
+                const data_addr = @intFromPtr(data.ptr);
+                if (data_addr >= base_addr) {
+                    const offset = data_addr - base_addr;
+                    if (offset <= current.len and data.len <= current.len - offset) {
+                        source_offset = offset;
+                    }
                 }
+            }
+
+            try self.resize(new_len);
+            const bytes = try self.slice();
+            if (source_offset) |offset| {
+                @memcpy(bytes[old_len..new_len], bytes[offset .. offset + data.len]);
+            } else {
+                @memcpy(bytes[old_len..new_len], data);
             }
         }
 
-        try self.resize(new_len);
-        const bytes = try self.slice();
-        if (source_offset) |offset| {
-            @memcpy(bytes[old_len..new_len], bytes[offset .. offset + data.len]);
-        } else {
-            @memcpy(bytes[old_len..new_len], data);
+        /// Return a new iterator over the bytearray's integer items.
+        pub fn iter(self: Self) PyError!Iterator {
+            return self.obj.iter();
         }
-    }
+    };
+}
 
-    /// Return a new iterator over the bytearray's integer items.
-    pub fn iter(self: ByteArray) PyError!Iterator {
-        return self.obj.iter();
-    }
-};
+/// Borrowed bytearray wrapper (`fromPy` parameter type).
+pub const ByteArray = ByteArrayBase(false);
+/// Owned bytearray wrapper.
+pub const OwnedByteArray = ByteArrayBase(true);
 
 /// Wrapper for a Python sequence materialized with `PySequence_Fast`.
 pub const Sequence = struct {
-    obj: Object,
+    obj: OwnedObject,
 
     /// Materialize `obj` as a list or tuple via `PySequence_Fast`.
     ///
     /// Exact lists and tuples are returned as-is with an incremented
     /// reference; other iterables are converted to a new list. Owns the
     /// result.
-    pub fn fast(obj: Object, message: [:0]const u8) PyError!Sequence {
-        return .{ .obj = .owned(try PySequence.fast(obj.ptr, message)) };
+    pub fn fast(obj: anytype, message: [:0]const u8) PyError!Sequence {
+        return .{ .obj = .{ .ptr = try PySequence.fast(asObject(obj).ptr, message) } };
     }
 
-    /// Release the reference if owned; no-op for borrowed wrappers.
+    /// Release the owned reference.
     pub fn deinit(self: Sequence) void {
         self.obj.deinit();
     }
@@ -2364,23 +2646,23 @@ pub const Sequence = struct {
     /// Return an owned item at `index`.
     ///
     /// `PySequence_GetItem` returns a new reference, so the result is owned.
-    pub fn get(self: Sequence, index: usize) PyError!Object {
-        return .owned(try PySequence.getItem(self.obj.ptr, index));
+    pub fn get(self: Sequence, index: usize) PyError!OwnedObject {
+        return .{ .ptr = try PySequence.getItem(self.obj.ptr, index) };
     }
 };
 
 /// Wrapper for a Python iterator obtained with `PyObject_GetIter`.
 pub const Iterator = struct {
-    obj: Object,
+    obj: OwnedObject,
 
     /// Create an iterator over `obj` (`PyObject_GetIter`).
     ///
     /// The returned `Iterator` owns the iterator reference.
-    pub fn fromObject(obj: Object) PyError!Iterator {
-        return .{ .obj = .owned(try PyIter.iter(obj.ptr)) };
+    pub fn fromObject(obj: anytype) PyError!Iterator {
+        return .{ .obj = .{ .ptr = try PyIter.iter(asObject(obj).ptr) } };
     }
 
-    /// Release the reference if owned; no-op for borrowed wrappers.
+    /// Release the owned reference.
     pub fn deinit(self: Iterator) void {
         self.obj.deinit();
     }
@@ -2388,13 +2670,12 @@ pub const Iterator = struct {
     /// Return the next owned item, or null at exhaustion.
     ///
     /// Pending Python exceptions raised by the iterator are propagated.
-    pub fn next(self: Iterator) PyError!?Object {
+    pub fn next(self: Iterator) PyError!?OwnedObject {
         const item = try PyIter.next(self.obj.ptr);
         if (item == null) return null;
-        return .owned(item.?);
+        return .{ .ptr = item.? };
     }
 };
-
 /// RAII guard for the Python GIL.
 pub const Gil = struct {
     state: c.PyGILState_STATE,
@@ -2484,7 +2765,7 @@ pub const ExceptionDef = struct {
     }
 
     /// Create a new instance of this exception with the given args tuple.
-    pub fn new(self: ExceptionDef, args: anytype) PyError!Object {
+    pub fn new(self: ExceptionDef, args: anytype) PyError!OwnedObject {
         const type_ptr = self.registeredPtr() orelse return self.raiseUnregistered();
         return Object.borrowed(type_ptr).call(args);
     }
@@ -2510,17 +2791,17 @@ pub const ExceptionDef = struct {
     }
 
     /// Raise an existing exception instance (or value) with this exception type.
-    pub fn raiseObject(self: ExceptionDef, obj: Object) PyError {
+    pub fn raiseObject(self: ExceptionDef, obj: anytype) PyError {
         const type_ptr = self.registeredPtr() orelse return self.raiseUnregistered();
-        c.PyErr_SetObject(type_ptr, obj.ptr);
+        c.PyErr_SetObject(type_ptr, asObject(obj).ptr);
         return error.PythonError;
     }
 
     /// Return an owned reference to the registered exception type object.
-    pub fn typeObject(self: ExceptionDef) PyError!Object {
+    pub fn typeObject(self: ExceptionDef) PyError!OwnedObject {
         const type_ptr = self.registeredPtr() orelse return self.raiseUnregistered();
         PyObject.incRef(type_ptr);
-        return .owned(type_ptr);
+        return .{ .ptr = type_ptr };
     }
 
     fn registeredPtr(self: ExceptionDef) ?*c.PyObject {
@@ -2642,9 +2923,9 @@ inline fn checkByteArray(obj: *c.PyObject) bool {
     return obj_type == &c.PyByteArray_Type or c.PyType_IsSubtype(obj_type, &c.PyByteArray_Type) != 0;
 }
 
-/// Import a module by name.
-pub fn importModule(name: [:0]const u8) PyError!Object {
-    return .owned(try PyImport.importModule(name));
+/// Import a module by name (new reference, returned as an owned wrapper).
+pub fn importModule(name: [:0]const u8) PyError!OwnedObject {
+    return .{ .ptr = try PyImport.importModule(name) };
 }
 
 /// Cached Python modules for performance.
@@ -2714,8 +2995,9 @@ pub fn noneType() Object {
 
 /// Check if type_obj is Optional[T] and return the inner type T (owned).
 /// Returns null if not an Optional type.
-pub fn unwrapOptional(type_obj: Object) PyError!?Object {
-    const origin = type_obj.getAttrOrNull("__origin__") catch return null;
+pub fn unwrapOptional(type_obj: anytype) PyError!?OwnedObject {
+    const type_view = asObject(type_obj);
+    const origin = type_view.getAttrOrNull("__origin__") catch return null;
     if (origin == null) return null;
     defer origin.?.deinit();
 
@@ -2725,11 +3007,11 @@ pub fn unwrapOptional(type_obj: Object) PyError!?Object {
 
     if (origin.?.ptr != union_type.ptr) return null;
 
-    const args = type_obj.getAttrOrNull("__args__") catch return null;
+    const args = type_view.getAttrOrNull("__args__") catch return null;
     if (args == null) return null;
     defer args.?.deinit();
 
-    const tuple: Tuple = try .fromObject(args.?);
+    const tuple: Tuple = try .fromObject(args.?.borrow());
     if (try tuple.len() != 2) return null;
 
     const none_t = noneType();
@@ -2762,24 +3044,33 @@ pub fn fromPy(comptime T: type, obj: ?*c.PyObject) PyError!T {
     }
 
     return switch (T) {
-        // Wrapper types
+        // Wrapper types: borrowed wrappers are zero-cost views; owned wrappers
+        // take a new reference that the receiver must release.
+        OwnedObject => Object.borrowed(ptr).incref(),
         Object => Object.borrowed(ptr),
-        Bytes => try Bytes.fromObject(.borrowed(ptr)),
-        BytesView => try BytesView.fromObject(.borrowed(ptr)),
-        StrOrBytes => try StrOrBytes.fromObject(.borrowed(ptr)),
-        IoBufferedReader => try IoBufferedReader.fromObject(.borrowed(ptr)),
-        IoUnbufferedReader => try IoUnbufferedReader.fromObject(.borrowed(ptr)),
-        IoBufferedWriter => try IoBufferedWriter.fromObject(.borrowed(ptr)),
-        IoUnbufferedWriter => try IoUnbufferedWriter.fromObject(.borrowed(ptr)),
-        Long => try Long.fromObject(.borrowed(ptr)),
+        OwnedBytes => try Bytes.fromObjectOwned(ptr),
+        Bytes => try Bytes.fromObject(ptr),
+        OwnedByteArray => try ByteArray.fromObjectOwned(ptr),
+        ByteArray => try ByteArray.fromObject(ptr),
+        OwnedList => try List.fromObjectOwned(ptr),
+        List => try List.fromObject(ptr),
+        OwnedTuple => try Tuple.fromObjectOwned(ptr),
+        Tuple => try Tuple.fromObject(ptr),
+        OwnedDict => try Dict.fromObjectOwned(ptr),
+        Dict => try Dict.fromObject(ptr),
+        OwnedSet => try Set.fromObjectOwned(ptr),
+        Set => try Set.fromObject(ptr),
+        OwnedFrozenSet => try FrozenSet.fromObjectOwned(ptr),
+        FrozenSet => try FrozenSet.fromObject(ptr),
+        BytesView => try BytesView.fromObject(ptr),
+        StrOrBytes => try StrOrBytes.fromObject(ptr),
+        IoBufferedReader => try IoBufferedReader.fromObject(ptr),
+        IoUnbufferedReader => try IoUnbufferedReader.fromObject(ptr),
+        IoBufferedWriter => try IoBufferedWriter.fromObject(ptr),
+        IoUnbufferedWriter => try IoUnbufferedWriter.fromObject(ptr),
+        Long => try Long.fromObject(ptr),
         // BigInt/Int disabled for now; revisit once allocator boundary is explicit.
-        Buffer => try Buffer.fromObject(.borrowed(ptr)),
-        List => try List.fromObject(.borrowed(ptr)),
-        Tuple => try Tuple.fromObject(.borrowed(ptr)),
-        Dict => try Dict.fromObject(.borrowed(ptr)),
-        Set => try Set.fromObject(.borrowed(ptr)),
-        FrozenSet => try FrozenSet.fromObject(.borrowed(ptr)),
-        ByteArray => try ByteArray.fromObject(.borrowed(ptr)),
+        Buffer => try Buffer.fromObject(ptr),
         // String slices
         []const u8 => try Object.borrowed(ptr).unicodeSlice(),
         [:0]const u8 => {
@@ -2906,8 +3197,26 @@ pub fn toPy(comptime T: type, value: T) PyError!*c.PyObject {
     return switch (T) {
         // Raw PyObject pointers pass through.
         *c.PyObject => value,
-        // Wrapper types - transfer or share ownership appropriately.
-        Object, Bytes, Long, List, Tuple, Dict, Set, FrozenSet, ByteArray => value.toPyObject(),
+        // Wrapper types: owned wrappers transfer their reference, borrowed
+        // wrappers are incref'd.
+        OwnedObject,
+        BorrowedObject,
+        OwnedBytes,
+        Bytes,
+        OwnedByteArray,
+        ByteArray,
+        OwnedList,
+        List,
+        OwnedDict,
+        Dict,
+        OwnedTuple,
+        Tuple,
+        OwnedSet,
+        Set,
+        OwnedFrozenSet,
+        FrozenSet,
+        Long,
+        => value.toPyObject(),
         // String slices keep their existing str semantics.
         []const u8, [:0]const u8, []u8, [:0]u8 => PyUnicode.fromSlice(value),
         // Boolean.
@@ -2936,7 +3245,7 @@ pub fn toPy(comptime T: type, value: T) PyError!*c.PyObject {
                     ));
                 } else if (ptr.size == .slice) {
                     if (ptr.child == u8) return PyUnicode.fromSlice(value);
-                    const list: List = try .fromSlice(ptr.child, value);
+                    const list: OwnedList = try .fromSlice(ptr.child, value);
                     return list.toPyObject();
                 } else {
                     @compileError(fmt.comptimePrint(
@@ -2946,12 +3255,12 @@ pub fn toPy(comptime T: type, value: T) PyError!*c.PyObject {
                 }
             },
             .array => |arr| {
-                const list: List = try .fromSlice(arr.child, value[0..]);
+                const list: OwnedList = try .fromSlice(arr.child, value[0..]);
                 return list.toPyObject();
             },
             .@"struct" => |st| {
                 if (st.is_tuple) {
-                    const tuple: Tuple = try .from(value);
+                    const tuple: OwnedTuple = try .from(value);
                     return tuple.toPyObject();
                 }
                 return try structToPy(T, value);
@@ -2962,6 +3271,35 @@ pub fn toPy(comptime T: type, value: T) PyError!*c.PyObject {
             )),
         },
     };
+}
+
+/// Return true for `Object`/`OwnedObject` wrappers.
+pub fn isObjectBaseType(comptime T: type) bool {
+    return T == OwnedObject or T == BorrowedObject;
+}
+
+/// Return true for borrowed or owned container wrappers.
+pub fn isContainerWrapperType(comptime T: type) bool {
+    return T == Bytes or T == OwnedBytes or
+        T == ByteArray or T == OwnedByteArray or
+        T == List or T == OwnedList or
+        T == Dict or T == OwnedDict or
+        T == Tuple or T == OwnedTuple or
+        T == Set or T == OwnedSet or
+        T == FrozenSet or T == OwnedFrozenSet;
+}
+
+/// Return true for any object or container wrapper type.
+pub fn isWrapperType(comptime T: type) bool {
+    return isObjectBaseType(T) or isContainerWrapperType(T);
+}
+
+/// Return the raw `*c.PyObject` held by a wrapper value.
+pub fn wrapperPtr(value: anytype) *c.PyObject {
+    const T = @TypeOf(value);
+    if (comptime isObjectBaseType(T)) return value.ptr;
+    if (comptime isContainerWrapperType(T)) return value.obj.ptr;
+    @compileError(fmt.comptimePrint("expected a Python wrapper type, got {s}", .{@typeName(T)}));
 }
 
 /// Convert a Zig value to a PyObject, always creating a NEW reference.
@@ -2987,20 +3325,34 @@ pub fn toPyNewRef(comptime T: type, value: T) PyError!*c.PyObject {
             PyObject.incRef(value);
             break :blk value;
         },
-        Object => blk: {
-            PyObject.incRef(value.ptr);
-            break :blk value.ptr;
-        },
-        Bytes, List, Tuple, Dict, Set, FrozenSet, ByteArray => blk: {
-            PyObject.incRef(value.obj.ptr);
-            break :blk value.obj.ptr;
+        OwnedObject,
+        BorrowedObject,
+        OwnedBytes,
+        Bytes,
+        OwnedByteArray,
+        ByteArray,
+        OwnedList,
+        List,
+        OwnedDict,
+        Dict,
+        OwnedTuple,
+        Tuple,
+        OwnedSet,
+        Set,
+        OwnedFrozenSet,
+        FrozenSet,
+        => blk: {
+            const ptr = wrapperPtr(value);
+            PyObject.incRef(ptr);
+            break :blk ptr;
         },
         else => toPy(T, value),
     };
 }
 
 /// Release resources held by a converted value after a partial conversion
-/// failure. Only used on error paths; borrowed wrappers have no-op deinit.
+/// failure. Owned wrappers are released; borrowed wrappers (and wrappers
+/// without a compile-time `is_owned = false` marker) are no-ops.
 pub fn deinitConverted(comptime T: type, value: T) void {
     switch (T) {
         []const u8, [:0]const u8, []u8, [:0]u8 => {},
@@ -3012,6 +3364,12 @@ pub fn deinitConverted(comptime T: type, value: T) void {
                 for (value) |item| deinitConverted(arr.child, item);
             },
             .@"struct" => |st| {
+                if (comptime @hasDecl(T, "is_owned")) {
+                    if (comptime !T.is_owned) return;
+                    var copy = value;
+                    copy.deinit();
+                    return;
+                }
                 if (st.is_tuple) {
                     inline for (st.field_names, st.field_types, st.field_attrs) |name, FT, attrs| {
                         if (comptime !attrs.@"comptime") deinitConverted(FT, @field(value, name));
@@ -3053,7 +3411,7 @@ fn tupleFromPy(comptime T: type, ptr: *c.PyObject) PyError!T {
 }
 
 fn arrayFromPy(comptime Elem: type, comptime N: usize, ptr: *c.PyObject) PyError![N]Elem {
-    var seq: Sequence = try .fast(.borrowed(ptr), "expected a sequence");
+    var seq: Sequence = try .fast(ptr, "expected a sequence");
     defer seq.deinit();
     const size = try seq.len();
     if (size != N) {
@@ -3076,7 +3434,7 @@ fn arrayFromPy(comptime Elem: type, comptime N: usize, ptr: *c.PyObject) PyError
 
 fn structFromPy(comptime T: type, ptr: *c.PyObject) PyError!T {
     if (!checkDict(ptr)) return raise(.TypeError, "expected dict");
-    const dict: Dict = try .fromObject(.borrowed(ptr));
+    const dict: Dict = try .fromObject(ptr);
     const st = @typeInfo(T).@"struct";
 
     var result: T = undefined;
@@ -3111,7 +3469,7 @@ fn structFromPy(comptime T: type, ptr: *c.PyObject) PyError!T {
 
 fn structToPy(comptime T: type, value: T) PyError!*c.PyObject {
     const st = @typeInfo(T).@"struct";
-    var dict: Dict = try .init();
+    var dict: OwnedDict = try .init();
     errdefer dict.deinit();
     inline for (st.field_names, st.field_attrs) |name, attrs| {
         if (comptime !attrs.@"comptime") {
@@ -3122,7 +3480,7 @@ fn structToPy(comptime T: type, value: T) PyError!*c.PyObject {
 }
 
 fn copyBytesFromPy(comptime T: type, ptr: *c.PyObject, allocator: Allocator) PyError!T {
-    var input: StrOrBytes = try .fromObject(.borrowed(ptr));
+    var input: StrOrBytes = try .fromObject(ptr);
     defer input.deinit();
     const data = try input.slice();
     const buffer = allocator.alloc(u8, data.len) catch return raise(.MemoryError, "out of memory");
@@ -3131,7 +3489,7 @@ fn copyBytesFromPy(comptime T: type, ptr: *c.PyObject, allocator: Allocator) PyE
 }
 
 fn copySentinelBytesFromPy(comptime T: type, ptr: *c.PyObject, allocator: Allocator) PyError!T {
-    var input: StrOrBytes = try .fromObject(.borrowed(ptr));
+    var input: StrOrBytes = try .fromObject(ptr);
     defer input.deinit();
     const data = try input.slice();
     const buffer = allocator.allocSentinel(u8, data.len, 0) catch return raise(.MemoryError, "out of memory");
@@ -3140,7 +3498,7 @@ fn copySentinelBytesFromPy(comptime T: type, ptr: *c.PyObject, allocator: Alloca
 }
 
 fn sliceFromPyAlloc(comptime T: type, comptime Elem: type, ptr: *c.PyObject, allocator: Allocator) PyError!T {
-    var seq: Sequence = try .fast(.borrowed(ptr), "expected a sequence");
+    var seq: Sequence = try .fast(ptr, "expected a sequence");
     defer seq.deinit();
     const size = try seq.len();
     const buffer = allocator.alloc(Elem, size) catch return raise(.MemoryError, "out of memory");
@@ -3164,7 +3522,7 @@ fn iterateToSlice(comptime T: type, obj: *c.PyObject, allocator: Allocator) PyEr
         for (values.items) |item| deinitConverted(T, item);
         values.deinit(allocator);
     }
-    var it: Iterator = try .fromObject(.borrowed(obj));
+    var it: Iterator = try .fromObject(obj);
     defer it.deinit();
     while (try it.next()) |item| {
         defer item.deinit();
@@ -3206,7 +3564,7 @@ fn setKwarg(dict: *c.PyObject, comptime name: []const u8, value: anytype) PyErro
     try PyDict.setItemString(dict, key, value_obj);
 }
 
-fn buildStructKwargs(kwargs: anytype) PyError!Object {
+fn buildStructKwargs(kwargs: anytype) PyError!OwnedObject {
     const Kwargs = @TypeOf(kwargs);
     const info = @typeInfo(Kwargs);
     if (info != .@"struct") {
@@ -3216,7 +3574,7 @@ fn buildStructKwargs(kwargs: anytype) PyError!Object {
     if (st.is_tuple and st.field_names.len != 0) {
         @compileError("callKw() expects kwargs as a named struct literal, py.Dict, or .{}");
     }
-    var dict: Dict = try .init();
+    var dict: OwnedDict = try .init();
     errdefer dict.deinit();
     inline for (st.field_names, st.field_types, st.field_attrs) |field_name, field_type, attrs| {
         if (comptime !attrs.@"comptime") {
@@ -3233,11 +3591,11 @@ fn buildStructKwargs(kwargs: anytype) PyError!Object {
     return dict.obj;
 }
 
-fn buildCallKwargs(kwargs: anytype) PyError!Object {
+fn buildCallKwargs(kwargs: anytype) PyError!OwnedObject {
     const Kwargs = @TypeOf(kwargs);
     return switch (Kwargs) {
-        Dict => kwargs.obj.incref(),
-        Object => blk: {
+        Dict, OwnedDict => kwargs.incref(),
+        Object, OwnedObject => blk: {
             if (!kwargs.isDict()) return raise(.TypeError, "expected dict");
             break :blk kwargs.incref();
         },
@@ -3255,21 +3613,38 @@ pub fn notImplemented() Object {
     return .borrowed(ffi.pyNotImplemented());
 }
 
+fn visitPtr(obj: anytype) *c.PyObject {
+    const T = @TypeOf(obj);
+    if (comptime isWrapperType(T)) return wrapperPtr(obj);
+    if (comptime T == *c.PyObject) return obj;
+    @compileError(fmt.comptimePrint(
+        "visit expects a Python wrapper or *PyObject, got {s}",
+        .{@typeName(T)},
+    ));
+}
+
 /// Visit an object from a GC `traverse` hook.
 ///
-/// Returns 0 when `visit_fn` is null; otherwise calls `visit_fn(obj.ptr, arg)`
-/// and propagates its return code.
-pub fn visit(obj: Object, visit_fn: VisitProc, arg: VisitArg) c_int {
+/// Accepts borrowed or owned wrappers. Returns 0 when `visit_fn` is null;
+/// otherwise calls `visit_fn` with the raw pointer and propagates its return
+/// code.
+pub fn visit(obj: anytype, visit_fn: VisitProc, arg: VisitArg) c_int {
     const visit_cb = visit_fn orelse return 0;
-    return visit_cb(obj.ptr, arg);
+    return visit_cb(visitPtr(obj), arg);
 }
 
 /// Visit an optional object from a GC `traverse` hook.
 ///
-/// Returns 0 when the object is absent or `visit_fn` is null.
-pub fn visitOptional(obj: ?Object, visit_fn: VisitProc, arg: VisitArg) c_int {
-    const value = obj orelse return 0;
-    return visit(value, visit_fn, arg);
+/// Accepts optional borrowed or owned wrappers. Returns 0 when the object is
+/// absent or `visit_fn` is null.
+pub fn visitOptional(obj: anytype, visit_fn: VisitProc, arg: VisitArg) c_int {
+    const T = @TypeOf(obj);
+    if (comptime T == @TypeOf(null)) return 0;
+    if (comptime isOptionalType(T)) {
+        const value = obj orelse return 0;
+        return visit(value, visit_fn, arg);
+    }
+    return visit(obj, visit_fn, arg);
 }
 
 /// Clear an optional owning slot using `Py_CLEAR` order.
@@ -3289,6 +3664,12 @@ pub fn clearOptional(slot: anytype) void {
         @compileError("clearOptional expects a pointer to an optional value");
     }
     const Child = optional_info.optional.child;
+    if (comptime @hasDecl(Child, "is_owned") and !Child.is_owned) {
+        @compileError(fmt.comptimePrint(
+            "clearOptional requires an owning wrapper type, found borrowed {s}",
+            .{@typeName(Child)},
+        ));
+    }
     const has_deinit = switch (@typeInfo(Child)) {
         .@"struct", .@"union", .@"enum", .@"opaque" => @hasDecl(Child, "deinit"),
         else => false,
@@ -3337,4 +3718,60 @@ test "visit helpers handle null callbacks and optional objects" {
     try std.testing.expect(Probe.last_arg == arg);
     try std.testing.expectEqual(@as(c_int, 1), visitOptional(obj, Probe.callback, arg));
     try std.testing.expectEqual(@as(usize, 2), Probe.calls);
+}
+
+test "ownership markers distinguish owned and borrowed wrappers" {
+    try std.testing.expect(OwnedObject.is_owned);
+    try std.testing.expect(!Object.is_owned);
+    try std.testing.expect(OwnedBytes.is_owned);
+    try std.testing.expect(!Bytes.is_owned);
+    try std.testing.expect(OwnedList.is_owned);
+    try std.testing.expect(!List.is_owned);
+    try std.testing.expect(OwnedDict.is_owned);
+    try std.testing.expect(!Dict.is_owned);
+    try std.testing.expect(OwnedTuple.is_owned);
+    try std.testing.expect(!Tuple.is_owned);
+    try std.testing.expect(OwnedSet.is_owned);
+    try std.testing.expect(!Set.is_owned);
+    try std.testing.expect(OwnedFrozenSet.is_owned);
+    try std.testing.expect(!FrozenSet.is_owned);
+    try std.testing.expect(OwnedByteArray.is_owned);
+    try std.testing.expect(!ByteArray.is_owned);
+    try std.testing.expect(isWrapperType(OwnedObject));
+    try std.testing.expect(isWrapperType(Object));
+    try std.testing.expect(isWrapperType(OwnedList));
+    try std.testing.expect(!isWrapperType(Long));
+}
+
+test "deinitConverted releases owned wrappers and no-ops borrowed wrappers" {
+    const dummy: *c.PyObject = @ptrFromInt(@alignOf(c.PyObject));
+    const borrowed_obj: Object = .borrowed(dummy);
+    const borrowed_list: List = .borrowed(dummy);
+    const maybe_borrowed: ?Object = borrowed_obj;
+    // Borrowed wrappers must be safe no-ops even with a non-dereferenceable
+    // pointer on error paths.
+    deinitConverted(Object, borrowed_obj);
+    deinitConverted(List, borrowed_list);
+    deinitConverted(?Object, maybe_borrowed);
+    deinitConverted(?List, null);
+    try std.testing.expectEqual(dummy, borrowPtr(borrowed_obj));
+}
+
+fn borrowPtr(obj: Object) *c.PyObject {
+    return obj.ptr;
+}
+
+test "asObject normalizes borrowed, owned, and raw pointers" {
+    const dummy: *c.PyObject = @ptrFromInt(@alignOf(c.PyObject));
+    const borrowed: Object = .borrowed(dummy);
+    const owned: OwnedObject = .owned(dummy);
+    const maybe_owned: ?OwnedObject = owned;
+
+    try std.testing.expectEqual(dummy, asObject(borrowed).ptr);
+    try std.testing.expectEqual(dummy, asObject(owned).ptr);
+    try std.testing.expectEqual(dummy, asObject(dummy).ptr);
+    try std.testing.expectEqual(dummy, wrapperPtr(owned));
+    try std.testing.expectEqual(dummy, optionalObjectPtr(maybe_owned).?);
+    try std.testing.expectEqual(dummy, optionalObjectPtr(borrowed).?);
+    try std.testing.expect(optionalObjectPtr(null) == null);
 }

@@ -119,11 +119,11 @@ fn awaitableInit(self: py.Object, value: i64) !void {
     state.* = .{ .value = value };
 }
 
-fn awaitableAwait(self: py.Object) !py.Object {
+fn awaitableAwait(self: py.Object) !py.OwnedObject {
     return self.incref();
 }
 
-fn awaitableIter(self: py.Object) !py.Object {
+fn awaitableIter(self: py.Object) !py.OwnedObject {
     return self.incref();
 }
 
@@ -131,7 +131,7 @@ fn awaitableNext(self: py.Object) !i64 {
     const state = try AwaitableValue.payloadFrom(self);
     if (state.done) return py.raise(.StopIteration, "");
     state.done = true;
-    const value_obj: py.Object = try .from(state.value);
+    const value_obj: py.OwnedObject = try .from(state.value);
     defer value_obj.deinit();
     return py.raiseObject(.StopIteration, value_obj.ptr);
 }
@@ -144,11 +144,11 @@ with `py.raiseObject` to deliver the awaited value. For async iteration,
 an awaitable:
 
 ```zig
-fn counterAiter(self: py.Object) !py.Object {
+fn counterAiter(self: py.Object) !py.OwnedObject {
     return self.incref();
 }
 
-fn counterAnext(self: py.Object) !py.Object {
+fn counterAnext(self: py.Object) !py.OwnedObject {
     const state = try AsyncCounter.payloadFrom(self);
     if (state.current >= state.limit) {
         return py.raise(.StopAsyncIteration, "exhausted");
@@ -168,13 +168,13 @@ For an event-loop recipe using asyncio's `add_reader`/`add_writer`,
 [Asyncio I/O integration](#asyncio-io-integration).
 
 Generated stubs render `__await__` and `__anext__` handlers that return
-`py.Object` as `Any` unless the handler sets `.returns`, and `__aiter__` as
-`Self`. An explicit `.returns = "Awaitable[bytes]"` is emitted verbatim, but
-generated stubs do not synthesize `Awaitable`/`AsyncIterator` imports or
-custom type aliases. For typed async APIs that need imported types or aliases,
-keep a hand-written `.pyi` stub with the precise awaitable and iterator types
-plus an empty `py.typed` marker. See [Custom aliases, generics, unions, and
-async types](zig-api.md#custom-aliases-generics-unions-and-async-types).
+`py.Object` or `py.OwnedObject` as `Any` unless the handler sets `.returns`, and
+`__aiter__` as `Self`. An explicit `.returns = "Awaitable[bytes]"` is emitted
+verbatim, but generated stubs do not synthesize `Awaitable`/`AsyncIterator`
+imports or custom type aliases. For typed async APIs that need imported types
+or aliases, keep a hand-written `.pyi` stub with the precise awaitable and
+iterator types plus an empty `py.typed` marker. See [Custom aliases, generics,
+unions, and async types](zig-api.md#custom-aliases-generics-unions-and-async-types).
 
 ## Asyncio I/O integration
 
@@ -198,10 +198,10 @@ the Future, and resolve the Future from `_on_io` / `_on_timer`:
 
 ```zig
 const StreamState = struct {
-    loop: ?py.Object = null,
-    future: ?py.Object = null,
-    timer: ?py.Object = null,
-    socket: ?py.Object = null,
+    loop: ?py.OwnedObject = null,
+    future: ?py.OwnedObject = null,
+    timer: ?py.OwnedObject = null,
+    socket: ?py.OwnedObject = null,
     fd: i64 = -1,
 
     pub fn deinit(self: *StreamState) void {
@@ -261,7 +261,7 @@ fn streamInit(self: py.Object, socket: py.Object) py.PyError!void {
     state.fd = try fileno.as(i64);
 }
 
-fn streamRead(self: py.Object, timeout: f64) py.PyError!py.Object {
+fn streamRead(self: py.Object, timeout: f64) py.PyError!py.OwnedObject {
     const state = try Stream.payloadFrom(self);
     if (state.future != null) return py.raise(.RuntimeError, "read already pending");
 
@@ -435,7 +435,7 @@ lifecycle rules and `module.zig` deallocation order.
 ```zig
 const State = struct {
     stream: ?py.IoWriter = null,
-    owner: ?py.Object = null,
+    owner: ?py.OwnedObject = null,
 
     pub fn init(self: *State) void {
         self.* = .{};
@@ -569,23 +569,30 @@ no-op.
 
 ## Ownership and lifetimes
 
-Alloconda mirrors CPython refcount rules, but the wrappers hide most of the
-boilerplate. See [Ownership
-cheatsheet](types.md#ownership-cheatsheet) for the full table; common patterns:
+Alloconda mirrors CPython refcount rules with a compile-time split between
+borrowed and owned wrapper types, so the wrappers hide most of the boilerplate.
+See [Ownership cheatsheet](types.md#ownership-cheatsheet) for the full table;
+common patterns:
 
-- `py.Object.borrowed` does not change refcounts; `py.Object.owned` wraps a
-  reference you already own.
-- `deinit()` on a borrowed wrapper is a no-op, so `defer value.deinit()` works
-  uniformly for owned and borrowed values.
-- `py.Object.from(value)` creates a new owned reference and never consumes an
-  owned wrapper argument. `toPyObject()` returns a raw pointer for returning to
-  Python (transferring an owned wrapper's reference, or incref'ing a borrowed
-  one), and `toObject()` returns a new owned wrapper that increments the
-  refcount without consuming the source. `intoObject()` consumes the wrapper
-  and returns an owned `Object`, transferring an owned reference without
-  incref or incref'ing a borrowed one.
-- `fromObject(...)` for `py.Bytes`/`py.List`/`py.Dict`/`py.Tuple` returns a
-  borrowed wrapper.
+- `py.Object` (and `py.Bytes`, `py.List`, `py.Dict`, `py.Tuple`, `py.Set`,
+  `py.FrozenSet`, `py.ByteArray`) is the borrowed wrapper type; `py.OwnedObject`
+  and the `py.Owned*` container aliases are the owned types.
+- `deinit()` exists only on owned wrappers; calling `deinit()` on a borrowed
+  wrapper is a compile error rather than a runtime no-op.
+- `py.Object.borrowed(ptr)` does not change refcounts; `py.OwnedObject.owned(ptr)`
+  wraps a reference you already own; `owned.borrow()` returns a borrowed view
+  without changing refcounts.
+- `py.Object.from(value)` creates a new owned `py.OwnedObject` reference and
+  never consumes an owned wrapper argument. `toPyObject()` returns a raw pointer
+  for returning to Python (transferring an owned wrapper's reference, or
+  incref'ing a borrowed one), and `toObject()` returns a new owned wrapper that
+  increments the refcount without consuming the source. `intoObject()` consumes
+  the wrapper and returns an owned `py.OwnedObject`, transferring an owned
+  reference without incref or incref'ing a borrowed one.
+- Constructors (`Info.from`, `List.init`, `List.fromSlice`, `Tuple.from`,
+  `Set.from`, `Bytes.fromSlice`, `ByteArray.fromSlice`, `Dict.init`, ...)
+  return owned wrappers. `fromObject(...)` returns a borrowed wrapper.
+  `fromPy` converts Python arguments to borrowed wrappers.
 - Helper methods (`setAttr`, `call`, `List.set`, `List.append`, `Dict.setItem`,
   `Tuple.set`, and similar) never consume wrapper arguments. They take their own
   reference, so you can keep using and `deinit()` an owned wrapper afterwards,
@@ -672,7 +679,7 @@ fn copyStream(
     return total;
 }
 
-fn readAllText(stream: py.IoUnbufferedReader) py.PyError!py.Bytes {
+fn readAllText(stream: py.IoUnbufferedReader) py.PyError!py.OwnedBytes {
     var list: std.ArrayList(u8) = .empty;
     defer list.deinit(py.allocator);
     try stream.appendRemainingUnlimited(py.allocator, &list);
@@ -703,7 +710,7 @@ fn readAllText(stream: py.IoUnbufferedReader) py.PyError!py.Bytes {
 Use the container helpers to build Python lists/tuples and read them back:
 
 ```zig
-fn makeList() py.PyError!py.List {
+fn makeList() py.PyError!py.OwnedList {
     return .fromSlice(u8, &.{ 1, 2, 3 });
 }
 
@@ -724,13 +731,13 @@ use `List.init(0)` with `append`, or `List.fromSlice` / `List.from`.
 `py.DictIter` yields borrowed key/value pairs:
 
 ```zig
-fn keysUpper(dict: py.Dict) py.PyError!py.List {
-    var out: py.List = try .init(0);
+fn keysUpper(dict: py.Dict) py.PyError!py.OwnedList {
+    var out: py.OwnedList = try .init(0);
     errdefer out.deinit();
     var it = dict.iter();
     while (it.next()) |entry| {
         const key = try entry.key.as([]const u8);
-        try out.append([]const u8, key);
+        try out.append(key);
     }
     return out;
 }

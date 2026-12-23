@@ -479,10 +479,11 @@ library through `python3` (set `PYTHON` to choose another interpreter); set
 Stub generation derives annotations from Zig types only. It emits built-in
 annotations, PEP 604 unions for `?T`, fixed wrapper unions (such as
 `bytes | bytearray | memoryview`), tuple/array element types, and `Any` for
-`py.Object` and unsupported shapes. It does not parse Python source or emit
-custom `type` aliases, `TypeVar` generics, `Protocol`, `AsyncIterator`, or
-`Awaitable`; for example, async handlers returning `py.Object` render
-`__await__`/`__anext__` as `Any` and `__aiter__` as `Self`. Keep a hand-written
+`py.Object`/`py.OwnedObject` and unsupported shapes. It does not parse Python
+source or emit custom `type` aliases, `TypeVar` generics, `Protocol`,
+`AsyncIterator`, or `Awaitable`; for example, async handlers returning
+`py.Object` or `py.OwnedObject` render `__await__`/`__anext__` as `Any` and
+`__aiter__` as `Self`. Keep a hand-written
 `<module>.pyi` (and optionally a package-level `__init__.pyi`) for precise
 aliases, generics, unions, or async types; hand-written stubs are preserved by
 the CLI and build backend. To edit a generated stub, copy

@@ -19,7 +19,7 @@ const PyWriter = @import("Writer.zig").Writer;
 
 pub const EncodeError = py.PyError || wire.Error;
 
-pub fn encode(obj: Object) EncodeError!py.Bytes {
+pub fn encode(obj: Object) EncodeError!py.OwnedBytes {
     var arena = py.arenaAllocator();
     defer arena.deinit();
     const allocator = arena.allocator();
@@ -48,7 +48,7 @@ fn encodeMessage(allocator: Allocator, writer: *Writer, obj: Object) EncodeError
     const cls = try obj.getAttr("__class__");
     defer cls.deinit();
 
-    var fields: FieldInfo.List = try .init(allocator, cls);
+    var fields: FieldInfo.List = try .init(allocator, cls.borrow());
     defer fields.deinit(allocator);
 
     for (fields.items) |field| {
@@ -57,14 +57,14 @@ fn encodeMessage(allocator: Allocator, writer: *Writer, obj: Object) EncodeError
 
         if (value.isNone()) continue;
 
-        try encodeField(allocator, writer, field, value);
+        try encodeField(allocator, writer, field, value.borrow());
     }
 }
 
 fn encodeField(allocator: Allocator, writer: *Writer, field: FieldInfo, value: Object) EncodeError!void {
     if (try field.getOptionalInnerType()) |inner_type| {
         defer inner_type.deinit();
-        return encodeFieldInner(allocator, writer, field.withType(inner_type), value);
+        return encodeFieldInner(allocator, writer, field.withType(inner_type.borrow()), value);
     }
     return encodeFieldInner(allocator, writer, field, value);
 }
@@ -133,12 +133,11 @@ fn encodeList(allocator: Allocator, writer: *Writer, field: FieldInfo, value: Ob
     };
     defer elem_type.deinit();
 
-    const elem_field = field.withType(elem_type);
+    const elem_field = field.withType(elem_type.borrow());
 
     if (try elem_type.isDataclass()) {
         for (0..count) |i| {
             const item = try list.get(i);
-            defer item.deinit();
             try encodeSubmessage(allocator, writer, elem_field, item);
         }
     } else {
@@ -160,7 +159,6 @@ fn encodePackedRepeated(
 
     for (0..count) |i| {
         const item = try list.get(i);
-        defer item.deinit();
         try encodePackedElement(&inner, elem_field, item);
     }
 

@@ -357,13 +357,13 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     ),
 
     // Ownership safety and consuming helpers
-    .borrowed_deinit_noop = py.function(
-        borrowedDeinitNoop,
-        .{ .doc = "Borrow a list item, defer deinit, and return it", .args = &.{ "lst", "index" } },
+    .borrowed_item_incref = py.function(
+        borrowedItemIncref,
+        .{ .doc = "Borrow a list item and return an owned reference", .args = &.{ "lst", "index" } },
     ),
-    .none_deinit_noop = py.function(
-        noneDeinitNoop,
-        .{ .doc = "Borrow Python None, defer deinit, and return it" },
+    .none_incref = py.function(
+        noneIncref,
+        .{ .doc = "Borrow Python None and return an owned reference" },
     ),
     .tuple_into_owned = py.function(
         tupleIntoOwned,
@@ -906,7 +906,7 @@ fn defaultsAdd(a: i64, b: i64, c: i64) i64 {
     return a + b + c;
 }
 
-fn defaultsTypes(flag: bool, count: i64, ratio: f64, name: []const u8) !py.Tuple {
+fn defaultsTypes(flag: bool, count: i64, ratio: f64, name: []const u8) !py.OwnedTuple {
     return py.Tuple.from(.{ flag, count, ratio, name });
 }
 
@@ -938,15 +938,15 @@ fn kwargsOptional(kwargs: ?py.Dict) ?py.Dict {
     return kwargs;
 }
 
-fn mixedArgsKwargs(a: i64, args: py.Tuple, kwargs: py.Dict) !py.Tuple {
+fn mixedArgsKwargs(a: i64, args: py.Tuple, kwargs: py.Dict) !py.OwnedTuple {
     return py.Tuple.from(.{ a, args, kwargs });
 }
 
-fn mixedArgsNoKwargs(a: i64, args: py.Tuple) !py.Tuple {
+fn mixedArgsNoKwargs(a: i64, args: py.Tuple) !py.OwnedTuple {
     return py.Tuple.from(.{ a, args });
 }
 
-fn varargsWithDefaults(a: i64, args: py.Tuple, b: i64) !py.Tuple {
+fn varargsWithDefaults(a: i64, args: py.Tuple, b: i64) !py.OwnedTuple {
     return py.Tuple.from(.{ a, args, b });
 }
 
@@ -954,15 +954,15 @@ fn posonlyTrailing(a: i64) i64 {
     return a;
 }
 
-fn posonlyKwonlyRequired(a: i64, c: i64) !py.Tuple {
+fn posonlyKwonlyRequired(a: i64, c: i64) !py.OwnedTuple {
     return py.Tuple.from(.{ a, c });
 }
 
-fn fullSignature(a: i64, b: i64, c: i64, kwargs: py.Dict) !py.Tuple {
+fn fullSignature(a: i64, b: i64, c: i64, kwargs: py.Dict) !py.OwnedTuple {
     return py.Tuple.from(.{ a, b, c, kwargs });
 }
 
-fn posonlyKwonlyNoKwargs(a: i64, b: i64, c: i64) !py.Tuple {
+fn posonlyKwonlyNoKwargs(a: i64, b: i64, c: i64) !py.OwnedTuple {
     return py.Tuple.from(.{ a, b, c });
 }
 
@@ -995,16 +995,16 @@ fn identityOptional(x: ?[]const u8) ?[]const u8 {
 }
 
 fn identityObject(x: py.Object) py.Object {
-    return x.incref();
+    return x;
 }
 
-fn annotatedObjectReturn(value: py.Object) py.Object {
+fn annotatedObjectReturn(value: py.Object) !py.OwnedObject {
     return value.incref();
 }
 
-fn int64OrUint64(value: py.Object) !py.Tuple {
+fn int64OrUint64(value: py.Object) !py.OwnedTuple {
     const parsed: py.Long = try .fromObject(value);
-    var result: py.Tuple = try .init(2);
+    var result: py.OwnedTuple = try .init(2);
     errdefer result.deinit();
     const is_signed = switch (parsed) {
         .signed => true,
@@ -1018,12 +1018,12 @@ fn int64OrUint64(value: py.Object) !py.Tuple {
     return result;
 }
 
-fn objAsI64Overflow(value: py.Object) !py.Tuple {
+fn objAsI64Overflow(value: py.Object) !py.OwnedTuple {
     const result = try value.asI64Overflow();
     return py.Tuple.from(.{ result.value, result.overflow, py.errorOccurred() });
 }
 
-fn longAsI64Overflow(value: py.Object) !py.Tuple {
+fn longAsI64Overflow(value: py.Object) !py.OwnedTuple {
     const result = try py.Long.asI64Overflow(value);
     return py.Tuple.from(.{ result.value, result.overflow, py.errorOccurred() });
 }
@@ -1068,7 +1068,7 @@ fn bytesLen(data: py.Bytes) !usize {
     return data.len();
 }
 
-fn bytesSlice(data: py.Bytes, start: i64, end: i64) !py.Bytes {
+fn bytesSlice(data: py.Bytes, start: i64, end: i64) !py.OwnedBytes {
     const slice = try data.slice();
     const s: usize = @intCast(start);
     const e: usize = @intCast(end);
@@ -1078,7 +1078,7 @@ fn bytesSlice(data: py.Bytes, start: i64, end: i64) !py.Bytes {
     return .fromSlice(slice[s..e]);
 }
 
-fn bytesCreate(value: []const u8) !py.Bytes {
+fn bytesCreate(value: []const u8) !py.OwnedBytes {
     return .fromSlice(value);
 }
 
@@ -1124,7 +1124,7 @@ fn strOrBytesLen(input: py.StrOrBytes) !usize {
     return value.len();
 }
 
-fn strOrBytesCopy(input: py.StrOrBytes) !py.Bytes {
+fn strOrBytesCopy(input: py.StrOrBytes) !py.OwnedBytes {
     var value = input;
     defer value.deinit();
     return .fromSlice(try value.slice());
@@ -1139,7 +1139,7 @@ fn strOrBytesSum(input: py.StrOrBytes) !u64 {
     return total;
 }
 
-fn ioRead(stream: py.Object, max_len: i64) !py.Bytes {
+fn ioRead(stream: py.Object, max_len: i64) !py.OwnedBytes {
     const gpa = py.allocator;
     var reader: py.IoReader = try .initUnbuffered(stream);
     defer reader.deinit();
@@ -1177,7 +1177,7 @@ fn writeAll(stream: py.Object, data: py.BytesView) !usize {
     return slice.len;
 }
 
-fn ioReadAdapter(reader: anytype, max_len: i64) !py.Bytes {
+fn ioReadAdapter(reader: anytype, max_len: i64) !py.OwnedBytes {
     const gpa = py.allocator;
 
     if (max_len == 0) return .fromSlice(&.{});
@@ -1210,7 +1210,7 @@ fn ioWriteAdapter(writer: anytype, data: py.BytesView) !usize {
     return slice.len;
 }
 
-fn ioBufferedRead(reader: py.IoBufferedReader, max_len: i64) !py.Bytes {
+fn ioBufferedRead(reader: py.IoBufferedReader, max_len: i64) !py.OwnedBytes {
     return ioReadAdapter(reader, max_len);
 }
 
@@ -1223,8 +1223,9 @@ fn ioBufferedReadOptions(
     reader: py.IoBufferedReader,
     max_len: i64,
     opts: IoCallOptions,
-) !py.Tuple {
+) !py.OwnedTuple {
     const data = try ioReadAdapter(reader, max_len);
+    defer data.deinit();
     return py.Tuple.from(.{ data, opts.prefix, opts.suffix });
 }
 
@@ -1232,17 +1233,18 @@ fn ioBufferedReadVarargs(
     reader: py.IoBufferedReader,
     max_len: i64,
     extra: py.Tuple,
-) !py.Tuple {
+) !py.OwnedTuple {
     _ = extra;
     const data = try ioReadAdapter(reader, max_len);
+    defer data.deinit();
     return py.Tuple.from(.{data});
 }
 
-fn ioUnbufferedRead(reader: py.IoUnbufferedReader, max_len: i64) !py.Bytes {
+fn ioUnbufferedRead(reader: py.IoUnbufferedReader, max_len: i64) !py.OwnedBytes {
     return ioReadAdapter(reader, max_len);
 }
 
-fn ioOptionalBufferedRead(max_len: i64, reader: ?py.IoBufferedReader) !py.Bytes {
+fn ioOptionalBufferedRead(max_len: i64, reader: ?py.IoBufferedReader) !py.OwnedBytes {
     const input = reader orelse return .fromSlice("none");
     return ioReadAdapter(input, max_len);
 }
@@ -1279,14 +1281,14 @@ fn ioBufferedWriteDeinit(writer: py.IoBufferedWriter, data: py.BytesView) !usize
     return written;
 }
 
-fn ioBufferedReadDeinit(reader: py.IoBufferedReader, max_len: i64) !py.Bytes {
+fn ioBufferedReadDeinit(reader: py.IoBufferedReader, max_len: i64) !py.OwnedBytes {
     const data = try ioReadAdapter(reader, max_len);
     var local = reader;
     local.deinit();
     return data;
 }
 
-fn ioBufferedReadError(reader: py.IoBufferedReader) !py.Bytes {
+fn ioBufferedReadError(reader: py.IoBufferedReader) !py.OwnedBytes {
     var buf: [1]u8 = undefined;
     _ = try reader.readAll(&buf);
     return py.raise(.ValueError, "read boom");
@@ -1307,20 +1309,20 @@ fn ioCopyBuffered(reader: py.IoBufferedReader, writer: py.IoBufferedWriter) !u64
     return @intCast(data.items.len);
 }
 
-fn ioCustomBufferRead(stream: py.Object, max_len: i64) !py.Bytes {
+fn ioCustomBufferRead(stream: py.Object, max_len: i64) !py.OwnedBytes {
     var buffer: [4]u8 = undefined;
     var reader: py.IoBufferedReader = try .initWithBuffer(stream, &buffer);
     defer reader.deinit();
     return ioReadAdapter(reader, max_len);
 }
 
-fn ioFromPyReader(stream: py.Object, max_len: i64) !py.Bytes {
+fn ioFromPyReader(stream: py.Object, max_len: i64) !py.OwnedBytes {
     var reader: py.IoBufferedReader = try py.fromPy(py.IoBufferedReader, stream.ptr);
     defer reader.deinit();
     return ioReadAdapter(reader, max_len);
 }
 
-fn ioInterfaceRead(reader: py.IoBufferedReader, max_len: i64) !py.Bytes {
+fn ioInterfaceRead(reader: py.IoBufferedReader, max_len: i64) !py.OwnedBytes {
     const want: usize = @intCast(max_len);
     if (want == 0) return .fromSlice(&.{});
 
@@ -1348,7 +1350,7 @@ fn ioInterfaceWrite(writer: py.IoBufferedWriter, data: py.BytesView) !usize {
     return slice.len;
 }
 
-fn ioBufferedReadGilRoundtrip(reader: py.IoBufferedReader, max_len: i64) !py.Bytes {
+fn ioBufferedReadGilRoundtrip(reader: py.IoBufferedReader, max_len: i64) !py.OwnedBytes {
     {
         var release = py.Gil.release();
         defer release.deinit();
@@ -1365,7 +1367,7 @@ fn listLen(list: py.List) !usize {
     return list.len();
 }
 
-fn listGet(list: py.List, index: i64) !py.Object {
+fn listGet(list: py.List, index: i64) !py.OwnedObject {
     const i: usize = @intCast(index);
     const item = try list.get(i);
     return item.incref();
@@ -1383,8 +1385,8 @@ fn listSum(values: py.List) !i64 {
     return total;
 }
 
-fn listCreate(a: i64, b: i64, c: i64) !py.List {
-    var list: py.List = try .init(3);
+fn listCreate(a: i64, b: i64, c: i64) !py.OwnedList {
+    var list: py.OwnedList = try .init(3);
     errdefer list.deinit();
     try list.set(0, a);
     try list.set(1, b);
@@ -1403,10 +1405,10 @@ fn listSet(list: py.List, index: i64, value: i64) !py.List {
     return list;
 }
 
-fn listOwnedAppend() !py.List {
-    var list: py.List = try .init(0);
+fn listOwnedAppend() !py.OwnedList {
+    var list: py.OwnedList = try .init(0);
     errdefer list.deinit();
-    const value: py.Object = try .from(@as(i64, 1_000_003));
+    const value: py.OwnedObject = try .from(@as(i64, 1_000_003));
     defer value.deinit();
     try list.append(value);
     try list.append(value);
@@ -1417,14 +1419,14 @@ fn listOwnedAppend() !py.List {
     return list;
 }
 
-fn listOwnedSet() !py.List {
-    var list: py.List = try .init(2);
+fn listOwnedSet() !py.OwnedList {
+    var list: py.OwnedList = try .init(2);
     errdefer list.deinit();
     const preallocated_len = try list.len();
     if (preallocated_len != 2) {
         return py.raise(.RuntimeError, "List.init(n) did not preallocate n slots");
     }
-    const value: py.Object = try .from(@as(i64, 1_000_004));
+    const value: py.OwnedObject = try .from(@as(i64, 1_000_004));
     defer value.deinit();
     try list.set(0, value);
     try list.set(1, value);
@@ -1436,13 +1438,13 @@ fn listOwnedSet() !py.List {
 }
 
 fn listOwnedSetError() !i64 {
-    var list: py.List = try .init(1);
+    var list: py.OwnedList = try .init(1);
     defer list.deinit();
-    const initial: py.Object = try .from(@as(i64, 1));
+    const initial: py.OwnedObject = try .from(@as(i64, 1));
     defer initial.deinit();
     try list.set(0, initial);
 
-    const value: py.Object = try .from(@as(i64, 1_000_005));
+    const value: py.OwnedObject = try .from(@as(i64, 1_000_005));
     defer value.deinit();
 
     var failed = false;
@@ -1480,8 +1482,8 @@ fn dictGet(dict: py.Dict, key: []const u8) !?i64 {
     return @as(?i64, value);
 }
 
-fn dictCreate(key: []const u8, value: i64) !py.Dict {
-    var dict: py.Dict = try .init();
+fn dictCreate(key: []const u8, value: i64) !py.OwnedDict {
+    var dict: py.OwnedDict = try .init();
     errdefer dict.deinit();
     try dict.setItem(key, value);
     return dict;
@@ -1492,12 +1494,12 @@ fn dictSet(dict: py.Dict, key: []const u8, value: i64) !py.Dict {
     return dict;
 }
 
-fn dictOwnedSetItem() !py.Dict {
-    var dict: py.Dict = try .init();
+fn dictOwnedSetItem() !py.OwnedDict {
+    var dict: py.OwnedDict = try .init();
     errdefer dict.deinit();
-    const key: py.Object = try .from("owned_dict_key");
+    const key: py.OwnedObject = try .from("owned_dict_key");
     defer key.deinit();
-    const value: py.Object = try .from(@as(i64, 1_000_006));
+    const value: py.OwnedObject = try .from(@as(i64, 1_000_006));
     defer value.deinit();
     try dict.setItem(key, value);
     try dict.setItem(key, value);
@@ -1512,9 +1514,9 @@ fn dictOwnedSetItem() !py.Dict {
     return dict;
 }
 
-fn dictKeys(dict: py.Dict) !py.List {
+fn dictKeys(dict: py.Dict) !py.OwnedList {
     const size = try dict.len();
-    var list: py.List = try .init(size);
+    var list: py.OwnedList = try .init(size);
     errdefer list.deinit();
     var iter: py.DictIter = try .fromObject(dict.obj);
     var i: usize = 0;
@@ -1533,30 +1535,30 @@ fn tupleLen(tuple: py.Tuple) !usize {
     return tuple.len();
 }
 
-fn tupleGet(tuple: py.Tuple, index: i64) !py.Object {
+fn tupleGet(tuple: py.Tuple, index: i64) !py.OwnedObject {
     const i: usize = @intCast(index);
     const item = try tuple.get(i);
     return item.incref();
 }
 
-fn tupleCreate(a: i64, b: i64) !py.Object {
+fn tupleCreate(a: i64, b: i64) !py.OwnedObject {
     const values: [2]i64 = .{ a, b };
-    const tuple: py.Tuple = try .fromSlice(i64, &values);
-    return tuple.obj;
+    const tuple: py.OwnedTuple = try .fromSlice(i64, &values);
+    return tuple.intoObject();
 }
 
-fn tupleCreateManual(a: i64, b: i64) !py.Object {
-    var tuple: py.Tuple = try .init(2);
+fn tupleCreateManual(a: i64, b: i64) !py.OwnedObject {
+    var tuple: py.OwnedTuple = try .init(2);
     errdefer tuple.deinit();
     try tuple.set(0, a);
     try tuple.set(1, b);
-    return tuple.obj;
+    return tuple.intoObject();
 }
 
-fn tupleOwnedSet() !py.Tuple {
-    var tuple: py.Tuple = try .init(2);
+fn tupleOwnedSet() !py.OwnedTuple {
+    var tuple: py.OwnedTuple = try .init(2);
     errdefer tuple.deinit();
-    const value: py.Object = try .from(@as(i64, 1_000_007));
+    const value: py.OwnedObject = try .from(@as(i64, 1_000_007));
     defer value.deinit();
     try tuple.set(0, value);
     try tuple.set(1, value);
@@ -1571,27 +1573,27 @@ fn tupleOwnedSet() !py.Tuple {
 // Object Operations
 // ============================================================================
 
-fn objCall0(obj: py.Object) !py.Object {
+fn objCall0(obj: py.Object) !py.OwnedObject {
     return obj.call(.{});
 }
 
-fn objCall1(obj: py.Object, arg: py.Object) !py.Object {
+fn objCall1(obj: py.Object, arg: py.Object) !py.OwnedObject {
     return obj.call(.{arg});
 }
 
-fn objCall2(obj: py.Object, arg1: py.Object, arg2: py.Object) !py.Object {
+fn objCall2(obj: py.Object, arg1: py.Object, arg2: py.Object) !py.OwnedObject {
     return obj.call(.{ arg1, arg2 });
 }
 
-fn objCallKw0(obj: py.Object) !py.Object {
+fn objCallKw0(obj: py.Object) !py.OwnedObject {
     return obj.callKw(.{}, .{});
 }
 
-fn objCallKw1(obj: py.Object, value: py.Object) !py.Object {
+fn objCallKw1(obj: py.Object, value: py.Object) !py.OwnedObject {
     return obj.callKw(.{}, .{ .value = value });
 }
 
-fn objCallKwMixed(obj: py.Object, positional: py.Object, keyword: py.Object) !py.Object {
+fn objCallKwMixed(obj: py.Object, positional: py.Object, keyword: py.Object) !py.OwnedObject {
     return obj.callKw(.{positional}, .{ .keyword = keyword });
 }
 
@@ -1602,21 +1604,23 @@ const CallKwOptions = struct {
     label: ?[]const u8 = null,
 };
 
-fn objCallKwOptional(obj: py.Object, required: i64, optional: ?i64) !py.Object {
+fn objCallKwOptional(obj: py.Object, required: i64, optional: ?i64) !py.OwnedObject {
     const options: CallKwOptions = .{ .required = required, .optional = optional };
     return obj.callKw(.{}, options);
 }
 
-fn objCallKwDict(obj: py.Object, kwargs: py.Dict) !py.Object {
+fn objCallKwDict(obj: py.Object, kwargs: py.Dict) !py.OwnedObject {
+    const owned: py.OwnedDict = try .fromObjectOwned(kwargs.obj.ptr);
+    defer owned.deinit();
+    return obj.callKw(.{}, owned);
+}
+
+fn objCallKwObjectKwargs(obj: py.Object, kwargs: py.Object) !py.OwnedObject {
     return obj.callKw(.{}, kwargs);
 }
 
-fn objCallKwObjectKwargs(obj: py.Object, kwargs: py.Object) !py.Object {
-    return obj.callKw(.{}, kwargs);
-}
-
-fn objCallKwOwned(obj: py.Object) !py.Tuple {
-    const value: py.Object = try .from(@as(i64, 1_000_011));
+fn objCallKwOwned(obj: py.Object) !py.OwnedTuple {
+    const value: py.OwnedObject = try .from(@as(i64, 1_000_011));
     defer value.deinit();
     const first = try obj.callKw(.{value}, .{ .value = value });
     defer first.deinit();
@@ -1629,7 +1633,7 @@ fn objCallKwOwned(obj: py.Object) !py.Tuple {
     return py.Tuple.from(.{ first, second, preserved });
 }
 
-fn objGetattr(obj: py.Object, name: [:0]const u8) !py.Object {
+fn objGetattr(obj: py.Object, name: [:0]const u8) !py.OwnedObject {
     return obj.getAttr(name);
 }
 
@@ -1639,7 +1643,7 @@ fn objSetattr(obj: py.Object, name: [:0]const u8, value: py.Object) !bool {
 }
 
 fn objSetattrOwned(obj: py.Object) !i64 {
-    const value: py.Object = try .from(@as(i64, 1_000_008));
+    const value: py.OwnedObject = try .from(@as(i64, 1_000_008));
     defer value.deinit();
     try obj.setAttr("owned_value", value);
     const preserved = try value.as(i64);
@@ -1650,9 +1654,9 @@ fn objSetattrOwned(obj: py.Object) !i64 {
 }
 
 fn objectFromOwned() !i64 {
-    const original: py.Object = try .from(@as(i64, 1_000_009));
+    const original: py.OwnedObject = try .from(@as(i64, 1_000_009));
     defer original.deinit();
-    const copy: py.Object = try py.Object.from(original);
+    const copy: py.OwnedObject = try py.Object.from(original);
     defer copy.deinit();
     const first = try original.as(i64);
     const second = try copy.as(i64);
@@ -1666,53 +1670,51 @@ fn objectFromOwned() !i64 {
 // Ownership safety and consuming helpers
 // ============================================================================
 
-fn borrowedDeinitNoop(list: py.List, index: i64) !py.Object {
+fn borrowedItemIncref(list: py.List, index: i64) !py.OwnedObject {
     const item = try list.get(@intCast(index));
-    defer item.deinit();
     return item.incref();
 }
 
-fn noneDeinitNoop() !py.Object {
+fn noneIncref() !py.OwnedObject {
     const value = py.none();
-    defer value.deinit();
     return value.incref();
 }
 
-fn tupleIntoOwned(value: py.Object) !py.Object {
-    var tuple: py.Tuple = try .init(1);
+fn tupleIntoOwned(value: py.Object) !py.OwnedObject {
+    var tuple: py.OwnedTuple = try .init(1);
     errdefer tuple.deinit();
     try tuple.set(0, value);
     return tuple.intoObject();
 }
 
-fn tupleIntoBorrowed(obj: py.Object) !py.Object {
+fn tupleIntoBorrowed(obj: py.Object) !py.OwnedObject {
     const tuple: py.Tuple = try .fromObject(obj);
     return tuple.intoObject();
 }
 
-fn listIntoOwned() !py.Object {
-    const list: py.List = try .fromSlice(i64, &.{ 1, 2, 3 });
+fn listIntoOwned() !py.OwnedObject {
+    const list: py.OwnedList = try .fromSlice(i64, &.{ 1, 2, 3 });
     return list.intoObject();
 }
 
-fn dictIntoOwned() !py.Object {
-    var dict: py.Dict = try .init();
+fn dictIntoOwned() !py.OwnedObject {
+    var dict: py.OwnedDict = try .init();
     errdefer dict.deinit();
     try dict.setItem("a", @as(i64, 1));
     return dict.intoObject();
 }
 
-fn bytesIntoOwned(data: []const u8) !py.Object {
-    const bytes: py.Bytes = try .fromSlice(data);
+fn bytesIntoOwned(data: []const u8) !py.OwnedObject {
+    const bytes: py.OwnedBytes = try .fromSlice(data);
     return bytes.intoObject();
 }
 
-fn bytesIntoBorrowed(data: py.Bytes) !py.Object {
+fn bytesIntoBorrowed(data: py.Bytes) !py.OwnedObject {
     const borrowed: py.Bytes = try .fromObject(data.obj);
     return borrowed.intoObject();
 }
 
-fn objectIntoBorrowed(value: py.Object) !py.Object {
+fn objectIntoBorrowed(value: py.Object) !py.OwnedObject {
     return value.intoObject();
 }
 
@@ -1739,15 +1741,15 @@ fn fastSequenceLen(obj: py.Object) !usize {
     return seq.len();
 }
 
-fn sequenceGet(obj: py.Object, index: i64) !py.Object {
+fn sequenceGet(obj: py.Object, index: i64) !py.OwnedObject {
     var seq: py.Sequence = try .fast(obj, "expected a sequence");
     defer seq.deinit();
     return seq.get(@intCast(index));
 }
 
-fn collectIterator(iter: py.Iterator) !py.List {
+fn collectIterator(iter: py.Iterator) !py.OwnedList {
     defer iter.deinit();
-    var out: py.List = try .init(0);
+    var out: py.OwnedList = try .init(0);
     errdefer out.deinit();
     while (try iter.next()) |item| {
         defer item.deinit();
@@ -1756,31 +1758,31 @@ fn collectIterator(iter: py.Iterator) !py.List {
     return out;
 }
 
-fn iteratorCollect(obj: py.Object) !py.List {
+fn iteratorCollect(obj: py.Object) !py.OwnedList {
     return collectIterator(try .fromObject(obj));
 }
 
-fn objectIterCollect(obj: py.Object) !py.List {
+fn objectIterCollect(obj: py.Object) !py.OwnedList {
     return collectIterator(try obj.iter());
 }
 
-fn mappingItems(obj: py.Object) !py.List {
+fn mappingItems(obj: py.Object) !py.OwnedList {
     return obj.mappingItems();
 }
 
-fn objCallmethod0(obj: py.Object, name: [:0]const u8) !py.Object {
+fn objCallmethod0(obj: py.Object, name: [:0]const u8) !py.OwnedObject {
     return obj.callMethod(name, .{});
 }
 
-fn objCallmethod1(obj: py.Object, name: [:0]const u8, arg: py.Object) !py.Object {
+fn objCallmethod1(obj: py.Object, name: [:0]const u8, arg: py.Object) !py.OwnedObject {
     return obj.callMethod(name, .{arg});
 }
 
-fn objCallMethodKw0(obj: py.Object, name: [:0]const u8) !py.Object {
+fn objCallMethodKw0(obj: py.Object, name: [:0]const u8) !py.OwnedObject {
     return obj.callMethodKw(name, .{}, .{});
 }
 
-fn objCallMethodKw1(obj: py.Object, name: [:0]const u8, value: py.Object) !py.Object {
+fn objCallMethodKw1(obj: py.Object, name: [:0]const u8, value: py.Object) !py.OwnedObject {
     return obj.callMethodKw(name, .{}, .{ .value = value });
 }
 
@@ -1789,7 +1791,7 @@ fn objCallMethodKwMixed(
     name: [:0]const u8,
     positional: py.Object,
     keyword: py.Object,
-) !py.Object {
+) !py.OwnedObject {
     return obj.callMethodKw(name, .{positional}, .{ .keyword = keyword });
 }
 
@@ -1801,7 +1803,7 @@ fn objIsNone(obj: py.Object) bool {
     return obj.isNone();
 }
 
-fn objRepr(obj: py.Object) !py.Object {
+fn objRepr(obj: py.Object) !py.OwnedObject {
     return obj.repr();
 }
 
@@ -1810,7 +1812,7 @@ fn objEquals(a: py.Object, b: py.Object) !bool {
 }
 
 fn getNotImplemented() py.Object {
-    return py.notImplemented().incref();
+    return py.notImplemented();
 }
 
 // ============================================================================
@@ -1914,7 +1916,7 @@ fn raiseStopAsyncIteration() py.PyError {
 }
 
 fn raiseStopIterationValue(value: i64) !void {
-    const value_obj: py.Object = try .from(value);
+    const value_obj: py.OwnedObject = try .from(value);
     defer value_obj.deinit();
     return py.raiseObject(.StopIteration, value_obj.ptr);
 }
@@ -1931,7 +1933,7 @@ fn raiseMyErrorInstance(msg: [:0]const u8, code: i64) !void {
     return my_error.raiseObject(instance);
 }
 
-fn myErrorType() !py.Object {
+fn myErrorType() !py.OwnedObject {
     return my_error.typeObject();
 }
 
@@ -1939,11 +1941,11 @@ fn raiseUnregisteredError() py.PyError {
     return unregistered_error.raise("boom");
 }
 
-fn newUnregisteredError() !py.Object {
+fn newUnregisteredError() !py.OwnedObject {
     return unregistered_error.new(.{"boom"});
 }
 
-fn unregisteredErrorType() !py.Object {
+fn unregisteredErrorType() !py.OwnedObject {
     return unregistered_error.typeObject();
 }
 
@@ -2043,11 +2045,11 @@ fn savedErrorNoPendingExplicit() !bool {
     return !py.errorOccurred();
 }
 
-fn newStopAsyncIteration() !py.Object {
+fn newStopAsyncIteration() !py.OwnedObject {
     return py.newException(.StopAsyncIteration, .{});
 }
 
-fn newValueError(msg: []const u8, code: i64) !py.Object {
+fn newValueError(msg: []const u8, code: i64) !py.OwnedObject {
     return py.newException(.ValueError, .{ msg, code });
 }
 
@@ -2058,9 +2060,9 @@ fn raiseNewValueError(msg: []const u8, code: i64) !void {
 }
 
 fn clearOptionalCheck() !i64 {
-    var obj_slot: ?py.Object = try .from(@as(i64, 1));
-    var list_slot: ?py.List = try .fromSlice(i64, &.{ 1, 2, 3 });
-    var bytes_slot: ?py.Bytes = try .fromSlice("abc");
+    var obj_slot: ?py.OwnedObject = try .from(@as(i64, 1));
+    var list_slot: ?py.OwnedList = try .fromSlice(i64, &.{ 1, 2, 3 });
+    var bytes_slot: ?py.OwnedBytes = try .fromSlice("abc");
     py.clearOptional(&obj_slot);
     py.clearOptional(&list_slot);
     py.clearOptional(&bytes_slot);
@@ -2094,14 +2096,14 @@ fn importMathPi() !f64 {
 }
 
 fn callUpper(value: []const u8) ![]const u8 {
-    const obj: py.Object = try .from(value);
+    const obj: py.OwnedObject = try .from(value);
     defer obj.deinit();
     const out = try obj.callMethod("upper", .{});
     defer out.deinit();
     return out.as([]const u8);
 }
 
-fn makeUuidFromBytes(data: py.Bytes) !py.Object {
+fn makeUuidFromBytes(data: py.Bytes) !py.OwnedObject {
     const uuid_mod = try py.importModule("uuid");
     defer uuid_mod.deinit();
     const uuid_type = try uuid_mod.getAttr("UUID");
@@ -2114,7 +2116,7 @@ fn makeDatetimeWithTzinfo(
     month: i64,
     day: i64,
     tzinfo: py.Object,
-) !py.Object {
+) !py.OwnedObject {
     const datetime_mod = try py.importModule("datetime");
     defer datetime_mod.deinit();
     const datetime_type = try datetime_mod.getAttr("datetime");
@@ -2202,7 +2204,7 @@ fn adderAdd(_: py.Object, a: i64, b: i64) i64 {
 }
 
 fn adderIdentity(self: py.Object) py.Object {
-    return self.incref();
+    return self;
 }
 
 fn baseadderExpect(obj: py.Object) !bool {
@@ -2225,7 +2227,7 @@ const Counter = py.Class("Counter", "Counter class with mutable state.", .{
 
 fn counterGet(self: py.Object) !i64 {
     const count_obj = try self.getAttrOrNull("_count") orelse {
-        const zero: py.Object = try .from(@as(i64, 0));
+        const zero: py.OwnedObject = try .from(@as(i64, 0));
         defer zero.deinit();
         try self.setAttr("_count", zero);
         return 0;
@@ -2237,7 +2239,7 @@ fn counterGet(self: py.Object) !i64 {
 fn counterIncrement(self: py.Object) !i64 {
     const current = counterGet(self) catch return error.PythonError;
     const new_val = current + 1;
-    const new_obj: py.Object = try .from(new_val);
+    const new_obj: py.OwnedObject = try .from(new_val);
     defer new_obj.deinit();
     try self.setAttr("_count", new_obj);
     return new_val;
@@ -2246,14 +2248,14 @@ fn counterIncrement(self: py.Object) !i64 {
 fn counterAdd(self: py.Object, value: i64) !i64 {
     const current = counterGet(self) catch return error.PythonError;
     const new_val = current + value;
-    const new_obj: py.Object = try .from(new_val);
+    const new_obj: py.OwnedObject = try .from(new_val);
     defer new_obj.deinit();
     try self.setAttr("_count", new_obj);
     return new_val;
 }
 
 fn counterReset(self: py.Object) !void {
-    const zero: py.Object = try .from(@as(i64, 0));
+    const zero: py.OwnedObject = try .from(@as(i64, 0));
     defer zero.deinit();
     try self.setAttr("_count", zero);
 }
@@ -2401,7 +2403,7 @@ fn directPayloadDeleteValue(state: *DirectState) !void {
     state.value = -1;
 }
 
-fn directPayloadReturnSelf(_: *DirectState, py_self: py.Object) !py.Object {
+fn directPayloadReturnSelf(_: *DirectState, py_self: py.Object) !py.OwnedObject {
     return py_self.incref();
 }
 
@@ -2410,7 +2412,7 @@ fn directPayloadInspectSelf(state: *DirectState, py_self: py.Object) !i64 {
     return state.value;
 }
 
-fn directPayloadEchoOther(state: *DirectState, other: py.Object) !py.Object {
+fn directPayloadEchoOther(state: *DirectState, other: py.Object) !py.OwnedObject {
     _ = state;
     return other.incref();
 }
@@ -2419,7 +2421,7 @@ fn directPayloadSelfAdd(
     state: *DirectState,
     py_self: py.Object,
     delta: i64,
-) !py.Object {
+) !py.OwnedObject {
     state.value += delta;
     state.count += 1;
     try py_self.setAttr("last_added", delta);
@@ -2535,7 +2537,7 @@ const DefaultsNewBox = py.Class("DefaultsNewBox", "Class exercising __new__ defa
     .get = py.method(defaultsNewboxGet, .{ .doc = "Return stored value" }),
 });
 
-fn defaultsNewboxNew(cls: py.Object, value: i64, extra: i64) !py.Object {
+fn defaultsNewboxNew(cls: py.Object, value: i64, extra: i64) !py.OwnedObject {
     var instance = try cls.newInstance(null, null);
     errdefer instance.deinit();
     try instance.setAttr("value", value + extra);
@@ -2600,15 +2602,15 @@ fn variadicBoxInit(
     try self.setAttr("kwargs", kwargs);
 }
 
-fn variadicBoxMethod(_: py.Object, a: i64, b: i64, c: i64, kwargs: py.Dict) !py.Tuple {
+fn variadicBoxMethod(_: py.Object, a: i64, b: i64, c: i64, kwargs: py.Dict) !py.OwnedTuple {
     return py.Tuple.from(.{ a, b, c, kwargs });
 }
 
-fn variadicBoxStaticCollect(a: i64, b: i64, c: i64, kwargs: py.Dict) !py.Tuple {
+fn variadicBoxStaticCollect(a: i64, b: i64, c: i64, kwargs: py.Dict) !py.OwnedTuple {
     return py.Tuple.from(.{ a, b, c, kwargs });
 }
 
-fn variadicBoxClassCollect(cls: py.Object, args: py.Tuple, kwargs: py.Dict) !py.Tuple {
+fn variadicBoxClassCollect(cls: py.Object, args: py.Tuple, kwargs: py.Dict) !py.OwnedTuple {
     const name_obj = try cls.getAttr("__name__");
     defer name_obj.deinit();
     const name = try name_obj.as([]const u8);
@@ -2622,7 +2624,7 @@ fn variadicBoxCall(
     args: py.Tuple,
     c: i64,
     kwargs: py.Dict,
-) !py.Tuple {
+) !py.OwnedTuple {
     return py.Tuple.from(.{ a, b, args, c, kwargs });
 }
 
@@ -2634,7 +2636,7 @@ const VariadicNewBox = py.Class("VariadicNewBox", "Class exercising variadic __n
     .summary = py.method(variadicNewBoxSummary, .{ .doc = "Return recorded variadic capture" }),
 });
 
-fn variadicNewBoxNew(cls: py.Object, args: py.Tuple, kwargs: py.Dict) !py.Object {
+fn variadicNewBoxNew(cls: py.Object, args: py.Tuple, kwargs: py.Dict) !py.OwnedObject {
     var instance = try cls.newInstance(null, null);
     errdefer instance.deinit();
     try instance.setAttr("args", args);
@@ -2642,13 +2644,13 @@ fn variadicNewBoxNew(cls: py.Object, args: py.Tuple, kwargs: py.Dict) !py.Object
     return instance;
 }
 
-fn variadicNewBoxSummary(self: py.Object) !py.Tuple {
+fn variadicNewBoxSummary(self: py.Object) !py.OwnedTuple {
     const args_obj = try self.getAttr("args");
     defer args_obj.deinit();
     const kwargs_obj = try self.getAttr("kwargs");
     defer kwargs_obj.deinit();
-    const args: py.Tuple = try .fromObject(args_obj);
-    const kwargs: py.Dict = try .fromObject(kwargs_obj);
+    const args: py.Tuple = try .fromObject(args_obj.borrow());
+    const kwargs: py.Dict = try .fromObject(kwargs_obj.borrow());
     return py.Tuple.from(.{ args, kwargs });
 }
 
@@ -2666,7 +2668,7 @@ const ConnectOptions = struct {
     label: ?[]const u8 = "guest",
 };
 
-fn optionsConnect(target: []const u8, opts: ConnectOptions) !py.Tuple {
+fn optionsConnect(target: []const u8, opts: ConnectOptions) !py.OwnedTuple {
     return py.Tuple.from(.{
         target,
         opts.host,
@@ -2685,11 +2687,11 @@ const FeatureOptions = struct {
     level: ?i64 = null,
 };
 
-fn optionsMixed(a: i64, b: i64, opts: FeatureOptions) !py.Tuple {
+fn optionsMixed(a: i64, b: i64, opts: FeatureOptions) !py.OwnedTuple {
     return py.Tuple.from(.{ a, b, opts.flag, opts.mode, opts.level });
 }
 
-fn optionsPositionalOnly(value: i64, opts: FeatureOptions) !py.Tuple {
+fn optionsPositionalOnly(value: i64, opts: FeatureOptions) !py.OwnedTuple {
     return py.Tuple.from(.{ value, opts.flag, opts.mode, opts.level });
 }
 
@@ -2698,7 +2700,7 @@ const KwargsOptions = struct {
     label: ?[]const u8 = null,
 };
 
-fn optionsKwargs(prefix: []const u8, kwargs: py.Dict, opts: KwargsOptions) !py.Tuple {
+fn optionsKwargs(prefix: []const u8, kwargs: py.Dict, opts: KwargsOptions) !py.OwnedTuple {
     return py.Tuple.from(.{ prefix, opts.count, opts.label, kwargs });
 }
 
@@ -2708,11 +2710,11 @@ const NestedOptions = struct {
     note: ?[]const u8 = null,
 };
 
-fn optionsNested(opts: NestedOptions) !py.Tuple {
+fn optionsNested(opts: NestedOptions) !py.OwnedTuple {
     return py.Tuple.from(.{ opts.point, opts.values, opts.note });
 }
 
-fn optionsVarargs(a: i64, args: py.Tuple, opts: FeatureOptions) !py.Tuple {
+fn optionsVarargs(a: i64, args: py.Tuple, opts: FeatureOptions) !py.OwnedTuple {
     return py.Tuple.from(.{ a, args, opts.flag, opts.mode, opts.level });
 }
 
@@ -2734,7 +2736,7 @@ fn optionsBoxInit(self: py.Object, opts: BoxOptions) !void {
     try self.setAttr("scale", opts.scale);
 }
 
-fn optionsBoxDescribe(self: py.Object) !py.Tuple {
+fn optionsBoxDescribe(self: py.Object) !py.OwnedTuple {
     const value_obj = try self.getAttr("value");
     defer value_obj.deinit();
     const label_obj = try self.getAttr("label");
@@ -2760,7 +2762,7 @@ fn optionsBoxCompute(self: py.Object, opts: ComputeOptions) !i64 {
     return value * opts.factor + opts.offset;
 }
 
-fn optionsBoxClassConnect(cls: py.Object, prefix: []const u8, opts: BoxOptions) !py.Tuple {
+fn optionsBoxClassConnect(cls: py.Object, prefix: []const u8, opts: BoxOptions) !py.OwnedTuple {
     const name_obj = try cls.getAttr("__name__");
     defer name_obj.deinit();
     const name = try name_obj.as([]const u8);
@@ -2810,7 +2812,7 @@ const NewBoxOptions = struct {
     extra: i64 = 9,
 };
 
-fn optionsNewBoxNew(cls: py.Object, opts: NewBoxOptions) !py.Object {
+fn optionsNewBoxNew(cls: py.Object, opts: NewBoxOptions) !py.OwnedObject {
     var instance = try cls.newInstance(null, null);
     errdefer instance.deinit();
     try instance.setAttr("value", opts.value);
@@ -2818,7 +2820,7 @@ fn optionsNewBoxNew(cls: py.Object, opts: NewBoxOptions) !py.Object {
     return instance;
 }
 
-fn optionsNewBoxSummary(self: py.Object) !py.Tuple {
+fn optionsNewBoxSummary(self: py.Object) !py.OwnedTuple {
     const value_obj = try self.getAttr("value");
     defer value_obj.deinit();
     const extra_obj = try self.getAttr("extra");
@@ -2981,11 +2983,11 @@ const StubPrecisionBox = py.Class(
     },
 );
 
-fn stubPrecisionRepr(_: py.Object) !py.Object {
+fn stubPrecisionRepr(_: py.Object) !py.OwnedObject {
     return py.Object.from("StubPrecisionBox()");
 }
 
-fn stubPrecisionStr(_: py.Object) !py.Object {
+fn stubPrecisionStr(_: py.Object) !py.OwnedObject {
     return py.Object.from("StubPrecisionBox");
 }
 
@@ -2993,11 +2995,11 @@ fn stubPrecisionCount(_: py.Object) i64 {
     return 0;
 }
 
-fn stubPrecisionToken(self: py.Object) !py.Object {
+fn stubPrecisionToken(self: py.Object) !py.OwnedObject {
     return self.incref();
 }
 
-fn stubPrecisionGetValue(self: py.Object) !py.Object {
+fn stubPrecisionGetValue(self: py.Object) !py.OwnedObject {
     const stored = try self.getAttrOrNull("_value") orelse return py.none().incref();
     return stored;
 }
@@ -3060,11 +3062,11 @@ fn resetLifecycleCounts() void {
     lifecycle_deinit_count = 0;
 }
 
-fn makeLifecycleNew() !py.Object {
+fn makeLifecycleNew() !py.OwnedObject {
     return LifecycleBox.new();
 }
 
-fn makeLifecycleWithPayload(value: i64) !py.Object {
+fn makeLifecycleWithPayload(value: i64) !py.OwnedObject {
     return LifecycleBox.newWithPayload(.{ .value = value });
 }
 
@@ -3077,7 +3079,7 @@ var gc_clear_count: usize = 0;
 var gc_deinit_count: usize = 0;
 
 const GcState = struct {
-    ref: ?py.Object = null,
+    ref: ?py.OwnedObject = null,
 
     pub fn init(self: *GcState) void {
         self.ref = null;
@@ -3115,7 +3117,7 @@ fn gcboxSetRef(self: py.Object, value: py.Object) !void {
     if (old) |obj| obj.deinit();
 }
 
-fn gcboxGetRef(self: py.Object) !?py.Object {
+fn gcboxGetRef(self: py.Object) !?py.OwnedObject {
     const state = try GcBox.payloadFrom(self);
     if (state.ref) |obj| return obj.incref();
     return null;
@@ -3187,10 +3189,10 @@ const NewPayloadBox: type = py.Class("NewPayloadBox", "Class with custom __new__
     .get = py.method(newPayloadGet, .{ .doc = "Return payload value" }),
 }).withPayload(NewPayloadState);
 
-fn newPayloadNew(cls: py.Object, value: i64) !py.Object {
+fn newPayloadNew(cls: py.Object, value: i64) !py.OwnedObject {
     var instance = try cls.newInstance(null, null);
     errdefer instance.deinit();
-    const state = try NewPayloadBox.payloadFrom(instance);
+    const state = try NewPayloadBox.payloadFrom(instance.borrow());
     state.* = .{ .value = value };
     return instance;
 }
@@ -3249,7 +3251,7 @@ fn dunderValue(self: py.Object) !i64 {
     return value_obj.as(i64);
 }
 
-fn dunderRepr(self: py.Object) !py.Object {
+fn dunderRepr(self: py.Object) !py.OwnedObject {
     const value: i64 = try dunderValue(self);
     var buffer: [64]u8 = undefined;
     const text = std.mem.print(&buffer, "DunderBasics({d})", .{value}) catch {
@@ -3258,7 +3260,7 @@ fn dunderRepr(self: py.Object) !py.Object {
     return .from(text);
 }
 
-fn dunderStr(self: py.Object) !py.Object {
+fn dunderStr(self: py.Object) !py.OwnedObject {
     const value: i64 = try dunderValue(self);
     var buffer: [80]u8 = undefined;
     const text = std.mem.print(&buffer, "DunderBasics value={d}", .{value}) catch {
@@ -3296,7 +3298,7 @@ fn subscriptGet(self: py.Object, key: []const u8) !i64 {
         return py.raise(.KeyError, "missing key");
     };
     defer store_obj.deinit();
-    const store: py.Dict = try .fromObject(store_obj);
+    const store: py.Dict = try .fromObject(store_obj.borrow());
     const item = try store.getItem(key);
     if (item == null) return py.raise(.KeyError, "missing key");
     return item.?.as(i64);
@@ -3304,13 +3306,13 @@ fn subscriptGet(self: py.Object, key: []const u8) !i64 {
 
 fn subscriptSet(self: py.Object, key: []const u8, value: i64) !void {
     const store_obj = try self.getAttrOrNull("_store") orelse {
-        var dict: py.Dict = try .init();
+        var dict: py.OwnedDict = try .init();
         defer dict.deinit();
         try self.setAttr("_store", dict.obj);
         return dict.setItem(key, value);
     };
     defer store_obj.deinit();
-    const store: py.Dict = try .fromObject(store_obj);
+    const store: py.Dict = try .fromObject(store_obj.borrow());
     try store.setItem(key, value);
 }
 
@@ -3458,12 +3460,12 @@ fn numberPow(self: py.Object, exponent: i64, mod: ?i64) !i64 {
     return result;
 }
 
-fn numberDivmod(self: py.Object, divisor: i64) !py.Tuple {
+fn numberDivmod(self: py.Object, divisor: i64) !py.OwnedTuple {
     if (divisor == 0) return py.raise(.ZeroDivisionError, "division by zero");
     const value: i64 = try numberValue(self);
     const quotient: i64 = @divFloor(value, divisor);
     const remainder: i64 = @mod(value, divisor);
-    var out: py.Tuple = try .init(2);
+    var out: py.OwnedTuple = try .init(2);
     errdefer out.deinit();
     try out.set(0, quotient);
     try out.set(1, remainder);
@@ -3536,82 +3538,82 @@ fn setNumberValue(self: py.Object, value: i64) !void {
     try self.setAttr("value", value);
 }
 
-fn numberIadd(self: py.Object, other: i64) !py.Object {
+fn numberIadd(self: py.Object, other: i64) !py.OwnedObject {
     const next: i64 = (try numberValue(self)) + other;
     try setNumberValue(self, next);
     return self.incref();
 }
 
-fn numberIsub(self: py.Object, other: i64) !py.Object {
+fn numberIsub(self: py.Object, other: i64) !py.OwnedObject {
     const next: i64 = (try numberValue(self)) - other;
     try setNumberValue(self, next);
     return self.incref();
 }
 
-fn numberImul(self: py.Object, other: i64) !py.Object {
+fn numberImul(self: py.Object, other: i64) !py.OwnedObject {
     const next: i64 = (try numberValue(self)) * other;
     try setNumberValue(self, next);
     return self.incref();
 }
 
-fn numberItruediv(self: py.Object, other: i64) !py.Object {
+fn numberItruediv(self: py.Object, other: i64) !py.OwnedObject {
     if (other == 0) return py.raise(.ZeroDivisionError, "division by zero");
     const next: i64 = @divTrunc(try numberValue(self), other);
     try setNumberValue(self, next);
     return self.incref();
 }
 
-fn numberIfloordiv(self: py.Object, other: i64) !py.Object {
+fn numberIfloordiv(self: py.Object, other: i64) !py.OwnedObject {
     if (other == 0) return py.raise(.ZeroDivisionError, "division by zero");
     const next: i64 = @divFloor(try numberValue(self), other);
     try setNumberValue(self, next);
     return self.incref();
 }
 
-fn numberImod(self: py.Object, other: i64) !py.Object {
+fn numberImod(self: py.Object, other: i64) !py.OwnedObject {
     if (other == 0) return py.raise(.ZeroDivisionError, "division by zero");
     const next: i64 = @mod(try numberValue(self), other);
     try setNumberValue(self, next);
     return self.incref();
 }
 
-fn numberIpow(self: py.Object, exponent: i64, mod: ?i64) !py.Object {
+fn numberIpow(self: py.Object, exponent: i64, mod: ?i64) !py.OwnedObject {
     const next: i64 = try numberPow(self, exponent, mod);
     try setNumberValue(self, next);
     return self.incref();
 }
 
-fn numberIand(self: py.Object, other: i64) !py.Object {
+fn numberIand(self: py.Object, other: i64) !py.OwnedObject {
     const next: i64 = (try numberValue(self)) & other;
     try setNumberValue(self, next);
     return self.incref();
 }
 
-fn numberIor(self: py.Object, other: i64) !py.Object {
+fn numberIor(self: py.Object, other: i64) !py.OwnedObject {
     const next: i64 = (try numberValue(self)) | other;
     try setNumberValue(self, next);
     return self.incref();
 }
 
-fn numberIxor(self: py.Object, other: i64) !py.Object {
+fn numberIxor(self: py.Object, other: i64) !py.OwnedObject {
     const next: i64 = (try numberValue(self)) ^ other;
     try setNumberValue(self, next);
     return self.incref();
 }
 
-fn numberIlshift(self: py.Object, amount: i64) !py.Object {
+fn numberIlshift(self: py.Object, amount: i64) !py.OwnedObject {
     const next: i64 = try numberLshift(self, amount);
     try setNumberValue(self, next);
     return self.incref();
 }
 
-fn numberIrshift(self: py.Object, amount: i64) !py.Object {
+fn numberIrshift(self: py.Object, amount: i64) !py.OwnedObject {
     const next: i64 = try numberRshift(self, amount);
     try setNumberValue(self, next);
     return self.incref();
 }
 
-fn numberImatmul(self: py.Object, other: py.Object) !py.Object {
+fn numberImatmul(self: py.Object, other: py.Object) !py.OwnedObject {
     const next: i64 = try numberMatmul(self, other);
     try setNumberValue(self, next);
     return self.incref();
@@ -3623,7 +3625,7 @@ const ContextLock = py.Class("ContextLock", "Class for context manager testing."
     .__exit__ = py.method(contextExit, .{ .doc = "Exit context" }),
 });
 
-fn contextEnter(self: py.Object) !py.Object {
+fn contextEnter(self: py.Object) !py.OwnedObject {
     try self.setAttr("entered", true);
     return self.incref();
 }
@@ -3644,7 +3646,7 @@ const IterCounter = py.Class("IterCounter", "Class for iterator slot testing.", 
     .__next__ = py.method(itercounterNext, .{ .doc = "Return next value" }),
 });
 
-fn itercounterIter(self: py.Object) !py.Object {
+fn itercounterIter(self: py.Object) !py.OwnedObject {
     return self.incref();
 }
 
@@ -3688,11 +3690,11 @@ fn awaitableInit(self: py.Object, value: i64) !void {
     state.* = .{ .value = value };
 }
 
-fn awaitableAwait(self: py.Object) !py.Object {
+fn awaitableAwait(self: py.Object) !py.OwnedObject {
     return self.incref();
 }
 
-fn awaitableIter(self: py.Object) !py.Object {
+fn awaitableIter(self: py.Object) !py.OwnedObject {
     return self.incref();
 }
 
@@ -3701,7 +3703,7 @@ fn awaitableNext(self: py.Object) !i64 {
     if (state.done) return py.raise(.StopIteration, "");
     state.done = true;
     if (state.stop_async) return py.raise(.StopAsyncIteration, "");
-    const value_obj: py.Object = try .from(state.value);
+    const value_obj: py.OwnedObject = try .from(state.value);
     defer value_obj.deinit();
     return py.raiseObject(.StopIteration, value_obj.ptr);
 }
@@ -3727,11 +3729,11 @@ fn asyncCounterInit(self: py.Object, limit: i64) !void {
     state.* = .{ .limit = limit };
 }
 
-fn asyncCounterAiter(self: py.Object) !py.Object {
+fn asyncCounterAiter(self: py.Object) !py.OwnedObject {
     return self.incref();
 }
 
-fn asyncCounterAnext(self: py.Object) !py.Object {
+fn asyncCounterAnext(self: py.Object) !py.OwnedObject {
     const state = try AsyncCounter.payloadFrom(self);
     if (state.current >= state.limit) {
         return AwaitableValue.newWithPayload(.{ .stop_async = true });
@@ -3750,7 +3752,7 @@ fn containsCheck(self: py.Object, value: i64) !bool {
     const items_obj = try self.getAttrOrNull("items") orelse return false;
     defer items_obj.deinit();
 
-    const items: py.List = try .fromObject(items_obj);
+    const items: py.List = try .fromObject(items_obj.borrow());
     const count: usize = try items.len();
     for (0..count) |i| {
         const item = try items.get(i);
@@ -3775,7 +3777,7 @@ const AttrAccessBox = py.Class("AttrAccessBox", "Class for __getattribute__/__ge
     .__getattr__ = py.method(attrGetattr, .{ .doc = "Fallback attribute access" }),
 });
 
-fn attrGetattribute(self: py.Object, name: py.Object) !py.Object {
+fn attrGetattribute(self: py.Object, name: py.Object) !py.OwnedObject {
     const name_slice = try name.unicodeSlice();
     if (std.mem.eql(u8, name_slice, "shadowed")) {
         return .from("shadowed");
@@ -3784,7 +3786,7 @@ fn attrGetattribute(self: py.Object, name: py.Object) !py.Object {
     return self.genericGetAttr(name);
 }
 
-fn attrGetattr(_: py.Object, name: []const u8) !py.Object {
+fn attrGetattr(_: py.Object, name: []const u8) !py.OwnedObject {
     var buffer: [64]u8 = undefined;
     const text = std.mem.print(&buffer, "missing:{s}", .{name}) catch "missing";
     return .from(text);
@@ -3810,7 +3812,7 @@ const DescriptorBox = py.Class("DescriptorBox", "Class for __get__/__set__/__del
     .__delete__ = py.method(descriptorDelete, .{ .doc = "Descriptor delete" }),
 });
 
-fn descriptorGet(self: py.Object, obj: ?py.Object, owner: ?py.Object) !py.Object {
+fn descriptorGet(self: py.Object, obj: ?py.Object, owner: ?py.Object) !py.OwnedObject {
     _ = owner;
     if (obj == null) return self.incref();
     if (try self.getAttrOrNull("_value")) |value_obj| return value_obj;
@@ -3822,9 +3824,9 @@ fn descriptorSet(self: py.Object, _: py.Object, value: py.Object) !void {
 }
 
 fn descriptorDelete(self: py.Object, _: py.Object) !void {
-    const name_obj: py.Object = try .from("_value");
+    const name_obj: py.OwnedObject = try .from("_value");
     defer name_obj.deinit();
-    try self.genericDelAttr(name_obj);
+    try self.genericDelAttr(name_obj.borrow());
 }
 
 // __new__ methods
@@ -3832,7 +3834,7 @@ const NewBox = py.Class("NewBox", "Class for __new__ slot testing.", .{
     .__new__ = py.classmethod(newboxNew, .{ .doc = "Allocate and initialize instance", .args = &.{"value"} }),
 });
 
-fn newboxNew(cls: py.Object, value: i64) !py.Object {
+fn newboxNew(cls: py.Object, value: i64) !py.OwnedObject {
     var instance = try cls.newInstance(null, null);
     errdefer instance.deinit();
     try instance.setAttr("value", value);
@@ -3862,7 +3864,7 @@ const BufferState = struct {
     readonly: bool = false,
     fail_get: bool = false,
     fail_release: bool = false,
-    ref: ?py.Object = null,
+    ref: ?py.OwnedObject = null,
 
     pub fn deinit(self: *BufferState) void {
         py.clearOptional(&self.ref);
@@ -3972,7 +3974,7 @@ fn bufferBytesSetByte(state: *BufferState, index: i64, value: i64) !void {
     state.data[@intCast(index)] = @intCast(value);
 }
 
-fn bufferBytesAsBytes(state: *BufferState) !py.Bytes {
+fn bufferBytesAsBytes(state: *BufferState) !py.OwnedBytes {
     return .fromSlice(state.data[0..state.len]);
 }
 
@@ -4003,7 +4005,7 @@ fn bufferBytesSetRef(state: *BufferState, value: py.Object) void {
     if (old) |obj| obj.deinit();
 }
 
-fn bufferBytesGetRef(state: *BufferState) ?py.Object {
+fn bufferBytesGetRef(state: *BufferState) ?py.OwnedObject {
     if (state.ref) |obj| return obj.incref();
     return null;
 }
@@ -4072,7 +4074,7 @@ var nodict_clear_count: usize = 0;
 
 const NoDictState = struct {
     value: i64 = 0,
-    ref: ?py.Object = null,
+    ref: ?py.OwnedObject = null,
 
     pub fn init(self: *NoDictState) void {
         self.* = .{};
@@ -4157,7 +4159,7 @@ fn nodictSetRef(state: *NoDictState, value: py.Object) void {
     if (old) |obj| obj.deinit();
 }
 
-fn nodictGetRef(state: *NoDictState) ?py.Object {
+fn nodictGetRef(state: *NoDictState) ?py.OwnedObject {
     if (state.ref) |obj| return obj.incref();
     return null;
 }
@@ -4202,15 +4204,15 @@ fn bufferWithFlags(obj: py.Object, flags: i64) !usize {
     return buffer.len();
 }
 
-fn isizeSliceTuple(ptr: [*c]const py.c.Py_ssize_t, count: c_int) !?py.Tuple {
+fn isizeSliceTuple(ptr: [*c]const py.c.Py_ssize_t, count: c_int) !?py.OwnedTuple {
     if (ptr == null or count <= 0) return null;
     const n: usize = @intCast(count);
     const raw: [*]const isize = @ptrCast(ptr);
-    const value: py.Tuple = try .fromSlice(isize, raw[0..n]);
+    const value: py.OwnedTuple = try .fromSlice(isize, raw[0..n]);
     return value;
 }
 
-fn bufferDescribe(obj: py.Object, flags: i64) !py.Tuple {
+fn bufferDescribe(obj: py.Object, flags: i64) !py.OwnedTuple {
     if (flags < 0 or flags > std.math.maxInt(c_int)) {
         return py.raise(.ValueError, "invalid buffer flags");
     }
@@ -4221,11 +4223,11 @@ fn bufferDescribe(obj: py.Object, flags: i64) !py.Tuple {
         std.mem.span(@as([*:0]const u8, @ptrCast(view.format)))
     else
         null;
-    const shape_tuple: ?py.Tuple = try isizeSliceTuple(view.shape, view.ndim);
+    const shape_tuple: ?py.OwnedTuple = try isizeSliceTuple(view.shape, view.ndim);
     errdefer if (shape_tuple) |tuple| tuple.deinit();
-    const strides_tuple: ?py.Tuple = try isizeSliceTuple(view.strides, view.ndim);
+    const strides_tuple: ?py.OwnedTuple = try isizeSliceTuple(view.strides, view.ndim);
     errdefer if (strides_tuple) |tuple| tuple.deinit();
-    const result: py.Tuple = try .from(.{
+    const result: py.OwnedTuple = try .from(.{
         buffer.len(),
         view.itemsize,
         view.readonly != 0,
@@ -4247,11 +4249,11 @@ fn resetBufferCounts() void {
     buffer_deinit_count = 0;
 }
 
-fn makeNoDictNew() !py.Object {
+fn makeNoDictNew() !py.OwnedObject {
     return NoDictBox.new();
 }
 
-fn makeNoDictWithPayload(value: i64) !py.Object {
+fn makeNoDictWithPayload(value: i64) !py.OwnedObject {
     return NoDictBox.newWithPayload(.{ .value = value });
 }
 
@@ -4306,7 +4308,7 @@ fn fillAllocatorList(allocator: std.mem.Allocator) !i64 {
     return total;
 }
 
-fn allocatorContainerSum() !py.Tuple {
+fn allocatorContainerSum() !py.OwnedTuple {
     const expected: i64 = 2016;
     const mem_sum = try fillAllocatorList(py.memAllocator);
     const raw_sum = try fillAllocatorList(py.rawAllocator);
@@ -4437,14 +4439,14 @@ fn setClear(set: py.Set) !py.Set {
     return set;
 }
 
-fn setCreate(a: i64, b: i64, c: i64) !py.Set {
+fn setCreate(a: i64, b: i64, c: i64) !py.OwnedSet {
     return py.Set.from(.{ a, b, c });
 }
 
-fn setOwnedAdd() !py.Set {
-    var set: py.Set = try .init();
+fn setOwnedAdd() !py.OwnedSet {
+    var set: py.OwnedSet = try .init();
     errdefer set.deinit();
-    const value: py.Object = try .from(@as(i64, 1_000_010));
+    const value: py.OwnedObject = try .from(@as(i64, 1_000_010));
     defer value.deinit();
     try set.add(value);
     try set.add(value);
@@ -4455,10 +4457,10 @@ fn setOwnedAdd() !py.Set {
     return set;
 }
 
-fn setIterCollect(set: py.Set) !py.List {
+fn setIterCollect(set: py.Set) !py.OwnedList {
     var iter = try set.iter();
     defer iter.deinit();
-    var out: py.List = try .init(0);
+    var out: py.OwnedList = try .init(0);
     errdefer out.deinit();
     while (try iter.next()) |item| {
         defer item.deinit();
@@ -4476,11 +4478,11 @@ fn setToSliceSum(set: py.Set) !i64 {
     return total;
 }
 
-fn setToObjectRef(value: py.Set) !py.Object {
+fn setToObjectRef(value: py.Set) !py.OwnedObject {
     return value.toObject();
 }
 
-fn setIntoBorrowed(value: py.Set) !py.Object {
+fn setIntoBorrowed(value: py.Set) !py.OwnedObject {
     return value.intoObject();
 }
 
@@ -4492,14 +4494,14 @@ fn frozensetContains(set: py.FrozenSet, key: py.Object) !bool {
     return set.contains(key);
 }
 
-fn frozensetCreate(a: i64, b: i64, c: i64) !py.FrozenSet {
+fn frozensetCreate(a: i64, b: i64, c: i64) !py.OwnedFrozenSet {
     return py.FrozenSet.from(.{ a, b, c });
 }
 
-fn frozensetIterCollect(set: py.FrozenSet) !py.List {
+fn frozensetIterCollect(set: py.FrozenSet) !py.OwnedList {
     var iter = try set.iter();
     defer iter.deinit();
-    var out: py.List = try .init(0);
+    var out: py.OwnedList = try .init(0);
     errdefer out.deinit();
     while (try iter.next()) |item| {
         defer item.deinit();
@@ -4517,20 +4519,20 @@ fn frozensetToSliceSum(set: py.FrozenSet) !i64 {
     return total;
 }
 
-fn frozensetIntoOwned() !py.Object {
-    const set: py.FrozenSet = try .fromSlice(i64, &.{ 1, 2, 3 });
+fn frozensetIntoOwned() !py.OwnedObject {
+    const set: py.OwnedFrozenSet = try .fromSlice(i64, &.{ 1, 2, 3 });
     return set.intoObject();
 }
 
-fn frozensetToObjectRef(value: py.FrozenSet) !py.Object {
+fn frozensetToObjectRef(value: py.FrozenSet) !py.OwnedObject {
     return value.toObject();
 }
 
-fn byteArrayCreate(data: []const u8) !py.ByteArray {
+fn byteArrayCreate(data: []const u8) !py.OwnedByteArray {
     return .fromSlice(data);
 }
 
-fn byteArrayFromObject(obj: py.Object) !py.ByteArray {
+fn byteArrayFromObject(obj: py.Object) !py.OwnedByteArray {
     return .fromObjectOwned(obj);
 }
 
@@ -4570,10 +4572,10 @@ fn byteArrayClear(data: py.ByteArray) !py.ByteArray {
     return data;
 }
 
-fn byteArrayIterCollect(data: py.ByteArray) !py.List {
+fn byteArrayIterCollect(data: py.ByteArray) !py.OwnedList {
     var iter = try data.iter();
     defer iter.deinit();
-    var out: py.List = try .init(0);
+    var out: py.OwnedList = try .init(0);
     errdefer out.deinit();
     while (try iter.next()) |item| {
         defer item.deinit();
@@ -4582,20 +4584,20 @@ fn byteArrayIterCollect(data: py.ByteArray) !py.List {
     return out;
 }
 
-fn byteArraySelfAppend() !py.ByteArray {
-    var data: py.ByteArray = try .fromSlice("abc");
+fn byteArraySelfAppend() !py.OwnedByteArray {
+    var data: py.OwnedByteArray = try .fromSlice("abc");
     errdefer data.deinit();
     const current = try data.slice();
     try data.appendSlice(current);
     return data;
 }
 
-fn byteArrayIntoOwned(data: []const u8) !py.Object {
-    const array: py.ByteArray = try .fromSlice(data);
+fn byteArrayIntoOwned(data: []const u8) !py.OwnedObject {
+    const array: py.OwnedByteArray = try .fromSlice(data);
     return array.intoObject();
 }
 
-fn byteArrayToObjectRef(value: py.ByteArray) !py.Object {
+fn byteArrayToObjectRef(value: py.ByteArray) !py.OwnedObject {
     return value.toObject();
 }
 
@@ -4658,14 +4660,14 @@ fn sliceFromPySum(obj: py.Object) !i64 {
     return total;
 }
 
-fn sliceFromPyDouble(obj: py.Object) !py.List {
+fn sliceFromPyDouble(obj: py.Object) !py.OwnedList {
     const values = try py.fromPyAlloc([]i64, obj.ptr, py.memAllocator);
     defer py.memAllocator.free(values);
     for (values) |*value| value.* *= 2;
     return py.List.fromSlice(i64, values);
 }
 
-fn byteSliceCopyUpper(obj: py.Object) !py.Bytes {
+fn byteSliceCopyUpper(obj: py.Object) !py.OwnedBytes {
     const data = try py.fromPyAlloc([]u8, obj.ptr, py.memAllocator);
     defer py.memAllocator.free(data);
     for (data) |*byte| {
@@ -4721,7 +4723,7 @@ fn sliceStructReturn() SliceStruct {
     return .{ .items = slice_struct_storage[0..], .label = "view" };
 }
 
-fn pointObject() !py.Object {
+fn pointObject() !py.OwnedObject {
     return py.Object.from(Point{ .x = 7, .y = 8 });
 }
 
@@ -4732,19 +4734,19 @@ fn dictToPointSum(obj: py.Object) !i64 {
 
 const ObjectPair = struct { py.Object, py.Object };
 
-fn tupleObjects(value: ObjectPair) !py.Tuple {
+fn tupleObjects(value: ObjectPair) !py.OwnedTuple {
     return py.Tuple.from(.{ value[0], value[1] });
 }
 
-fn arrayObjects(values: [2]py.Object) !py.Tuple {
+fn arrayObjects(values: [2]py.Object) !py.OwnedTuple {
     return py.Tuple.from(.{ values[0], values[1] });
 }
 
-fn tupleLiteral() !py.Tuple {
+fn tupleLiteral() !py.OwnedTuple {
     return py.Tuple.from(.{ "hello", 42, true });
 }
 
-fn frozensetMixed() !py.FrozenSet {
+fn frozensetMixed() !py.OwnedFrozenSet {
     return py.FrozenSet.from(.{ 4, "five", true });
 }
 
@@ -4815,7 +4817,7 @@ fn subRaiseError(message: [:0]const u8) py.PyError {
     return sub_error.raise(message);
 }
 
-fn subErrorType() !py.Object {
+fn subErrorType() !py.OwnedObject {
     return sub_error.typeObject();
 }
 

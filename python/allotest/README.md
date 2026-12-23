@@ -43,7 +43,7 @@ across Python versions and platforms.
 - `i64`, `f64`, `bool`
 - `[]const u8` (strings)
 - `py.Bytes`, `py.BytesView`, `py.Buffer`, `py.List`, `py.Dict`, `py.Tuple`
-- `py.Object` (any Python object)
+- `py.Object` / `py.OwnedObject` (borrowed and owned Python objects)
 - Optional types (`?T`)
 
 ### Collection Operations

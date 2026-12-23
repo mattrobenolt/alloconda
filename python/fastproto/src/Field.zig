@@ -33,7 +33,7 @@ pub const Field = py.Class("Field", "Represents a single field from a protobuf m
 
 const State = struct {
     field: fastproto.Field,
-    owner: ?py.Object = null,
+    owner: ?py.OwnedObject = null,
 
     fn require(self: *const State, expected: wire.WireType) !void {
         const actual = fieldWireType(self.field);
@@ -57,10 +57,10 @@ const State = struct {
     }
 };
 
-pub fn init(field: fastproto.Field, owner: py.Object) !py.Object {
+pub fn init(field: fastproto.Field, owner: py.Object) !py.OwnedObject {
     var obj = try Field.new();
     errdefer obj.deinit();
-    const state = try Field.payloadFrom(obj);
+    const state = try Field.payloadFrom(obj.borrow());
     state.* = .{ .field = field, .owner = owner.incref() };
 
     const number = field.fieldNumber();
@@ -87,7 +87,7 @@ fn parseScalar(value: i64) !wire.Scalar {
     return std.enums.fromInt(wire.Scalar, value) orelse error.InvalidEnumTag;
 }
 
-fn fieldExpect(self: py.Object, wire_type_raw: i64) !py.Object {
+fn fieldExpect(self: py.Object, wire_type_raw: i64) !py.OwnedObject {
     const state = try Field.payloadFrom(self);
     const expected = parseWireType(wire_type_raw) catch {
         return py.raise(.ValueError, "invalid wire type");
@@ -96,7 +96,7 @@ fn fieldExpect(self: py.Object, wire_type_raw: i64) !py.Object {
     return self.incref();
 }
 
-fn fieldAsScalar(self: py.Object, scalar_raw: i64) !py.Object {
+fn fieldAsScalar(self: py.Object, scalar_raw: i64) !py.OwnedObject {
     const state = try Field.payloadFrom(self);
     const scalar = parseScalar(scalar_raw) catch {
         return py.raise(.ValueError, "invalid scalar type");
@@ -137,7 +137,7 @@ fn fieldLen(state: *const State) !fastproto.reader.Field.Len {
     };
 }
 
-fn fieldString(self: py.Object) !py.Object {
+fn fieldString(self: py.Object) !py.OwnedObject {
     const state = try Field.payloadFrom(self);
     const len_field = try fieldLen(state);
     const data = try wrap(len_field.bytesAlloc(py.allocator));
@@ -145,7 +145,7 @@ fn fieldString(self: py.Object) !py.Object {
     return .from(data);
 }
 
-fn fieldBytes(self: py.Object) !py.Bytes {
+fn fieldBytes(self: py.Object) !py.OwnedBytes {
     const state = try Field.payloadFrom(self);
     const len_field = try fieldLen(state);
     const data = try wrap(len_field.bytesAlloc(py.allocator));
@@ -153,12 +153,12 @@ fn fieldBytes(self: py.Object) !py.Bytes {
     return .fromSlice(data);
 }
 
-fn fieldMessage(self: py.Object) !py.Object {
+fn fieldMessage(self: py.Object) !py.OwnedObject {
     const state = try Field.payloadFrom(self);
     const len_field = try fieldLen(state);
     const owner = state.owner orelse return py.raise(.RuntimeError, "field missing owner");
     const nested = len_field.message();
-    return Reader.newFromReader(nested, owner);
+    return Reader.newFromReader(nested, owner.borrow());
 }
 
 fn fieldSkip(self: py.Object) !void {
@@ -167,7 +167,7 @@ fn fieldSkip(self: py.Object) !void {
     try wrap(len_field.skip());
 }
 
-fn fieldRepeated(self: py.Object, scalar_raw: i64) !py.List {
+fn fieldRepeated(self: py.Object, scalar_raw: i64) !py.OwnedList {
     const state = try Field.payloadFrom(self);
     const scalar = parseScalar(scalar_raw) catch {
         return py.raise(.ValueError, "invalid scalar type");
@@ -180,10 +180,10 @@ fn fieldRepeated(self: py.Object, scalar_raw: i64) !py.List {
     };
 }
 
-fn decodePackedSlice(slice: []const u8, comptime scalar: wire.Scalar) !py.List {
+fn decodePackedSlice(slice: []const u8, comptime scalar: wire.Scalar) !py.OwnedList {
     switch (comptime scalar.wireType()) {
         .varint => {
-            var list: py.List = try .init(0);
+            var list: py.OwnedList = try .init(0);
             errdefer list.deinit();
             var offset: usize = 0;
             while (offset < slice.len) {
@@ -211,7 +211,7 @@ fn decodePackedSlice(slice: []const u8, comptime scalar: wire.Scalar) !py.List {
             if (slice.len % chunk != 0) return py.raise(.ValueError, length_error);
 
             const count = slice.len / chunk;
-            var list: py.List = try .init(count);
+            var list: py.OwnedList = try .init(count);
             errdefer list.deinit();
             var i: usize = 0;
             while (i < count) : (i += 1) {

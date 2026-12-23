@@ -94,7 +94,7 @@ fn writerFlush(self: py.Object) !void {
     const state = try Writer.payloadFrom(self);
     if (state.io) |*io| {
         try io.flush();
-        try flushStream(io.obj);
+        try flushStream(io.obj.borrow());
     }
 }
 

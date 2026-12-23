@@ -37,7 +37,7 @@ const FieldMap = struct {
     }
 };
 
-pub fn decode(cls: Object, data: py.BytesView) DecodeError!Object {
+pub fn decode(cls: Object, data: py.BytesView) DecodeError!py.OwnedObject {
     var arena = py.arenaAllocator();
     defer arena.deinit();
     const allocator = arena.allocator();
@@ -52,8 +52,8 @@ pub fn decode(cls: Object, data: py.BytesView) DecodeError!Object {
     var io_reader: Io.Reader = .fixed(slice);
     var reader: Reader = .init(&io_reader);
 
-    var kwargs: py.Dict = try .init();
-    errdefer kwargs.deinit();
+    var kwargs: py.OwnedDict = try .init();
+    defer kwargs.deinit();
 
     while (true) {
         const field = try wrap(reader.next()) orelse break;
@@ -70,7 +70,7 @@ pub fn decode(cls: Object, data: py.BytesView) DecodeError!Object {
     return constructDataclass(cls, kwargs);
 }
 
-pub fn decodeFrom(cls: Object, reader_obj: Object) DecodeError!Object {
+pub fn decodeFrom(cls: Object, reader_obj: Object) DecodeError!py.OwnedObject {
     var arena = py.arenaAllocator();
     defer arena.deinit();
     const allocator = arena.allocator();
@@ -83,8 +83,8 @@ pub fn decodeFrom(cls: Object, reader_obj: Object) DecodeError!Object {
     var field_map: FieldMap = try .init(allocator, fields.items);
     defer field_map.deinit(allocator);
 
-    var kwargs: py.Dict = try .init();
-    errdefer kwargs.deinit();
+    var kwargs: py.OwnedDict = try .init();
+    defer kwargs.deinit();
 
     while (true) {
         const field = try wrap(state.reader.next()) orelse break;
@@ -101,15 +101,15 @@ pub fn decodeFrom(cls: Object, reader_obj: Object) DecodeError!Object {
     return constructDataclass(cls, kwargs);
 }
 
-fn decodeField(allocator: Allocator, info: FieldInfo, field: Field, kwargs: *py.Dict) DecodeError!void {
+fn decodeField(allocator: Allocator, info: FieldInfo, field: Field, kwargs: *py.OwnedDict) DecodeError!void {
     if (try info.getOptionalInnerType()) |inner_type| {
         defer inner_type.deinit();
-        return decodeFieldInner(allocator, info.withType(inner_type), field, kwargs);
+        return decodeFieldInner(allocator, info.withType(inner_type.borrow()), field, kwargs);
     }
     return decodeFieldInner(allocator, info, field, kwargs);
 }
 
-fn decodeFieldInner(allocator: Allocator, info: FieldInfo, field: Field, kwargs: *py.Dict) DecodeError!void {
+fn decodeFieldInner(allocator: Allocator, info: FieldInfo, field: Field, kwargs: *py.OwnedDict) DecodeError!void {
     const is_list = try info.isList();
 
     if (is_list) {
@@ -121,15 +121,15 @@ fn decodeFieldInner(allocator: Allocator, info: FieldInfo, field: Field, kwargs:
     }
 }
 
-fn decodeRepeatedField(allocator: Allocator, info: FieldInfo, field: Field, kwargs: *py.Dict) DecodeError!void {
+fn decodeRepeatedField(allocator: Allocator, info: FieldInfo, field: Field, kwargs: *py.OwnedDict) DecodeError!void {
     var list: py.List = blk: {
         if (try kwargs.getItem(info.name)) |existing| {
-            break :blk try .fromObject(existing);
+            break :blk try py.List.fromObject(existing);
         }
-        const new_list: py.List = try .init(0);
+        const new_list: py.OwnedList = try .init(0);
         errdefer new_list.deinit();
-        try kwargs.setItem(info.name, new_list.obj);
-        const borrowed: py.List = try .fromObject(new_list.obj);
+        try kwargs.setItem(info.name, new_list);
+        const borrowed = new_list.borrow();
         new_list.deinit();
         break :blk borrowed;
     };
@@ -139,7 +139,7 @@ fn decodeRepeatedField(allocator: Allocator, info: FieldInfo, field: Field, kwar
     };
     defer elem_type.deinit();
 
-    const elem_info = info.withType(elem_type);
+    const elem_info = info.withType(elem_type.borrow());
 
     switch (field) {
         .len => |len_field| {
@@ -217,7 +217,7 @@ fn decodePackedFixed(comptime T: type, data: []const u8, list: *py.List) !void {
     }
 }
 
-fn decodeSingleValue(allocator: Allocator, info: FieldInfo, field: Field) DecodeError!Object {
+fn decodeSingleValue(allocator: Allocator, info: FieldInfo, field: Field) DecodeError!py.OwnedObject {
     return switch (field) {
         .varint => |v| info.decodeVarint(v.value),
         .fixed64 => |f| info.decodeFixed(u64, f.value),
@@ -226,7 +226,7 @@ fn decodeSingleValue(allocator: Allocator, info: FieldInfo, field: Field) Decode
     };
 }
 
-fn decodeLenValue(allocator: Allocator, info: *const FieldInfo, len_field: Field.Len) DecodeError!Object {
+fn decodeLenValue(allocator: Allocator, info: *const FieldInfo, len_field: Field.Len) DecodeError!py.OwnedObject {
     if (info.isStr()) {
         const data = try wrap(len_field.stringAlloc(allocator));
         return .from(@as([]const u8, data));
@@ -234,7 +234,7 @@ fn decodeLenValue(allocator: Allocator, info: *const FieldInfo, len_field: Field
 
     if (info.isBytes()) {
         const data = try wrap(len_field.bytesAlloc(allocator));
-        return (try py.Bytes.fromSlice(data)).obj;
+        return (try py.Bytes.fromSlice(data)).intoObject();
     }
 
     if (try info.type_obj.isDataclass()) {
@@ -244,7 +244,7 @@ fn decodeLenValue(allocator: Allocator, info: *const FieldInfo, len_field: Field
     return py.raise(.TypeError, "unsupported length-delimited field type");
 }
 
-fn decodeNestedMessage(allocator: Allocator, cls: Object, len_field: Field.Len) DecodeError!Object {
+fn decodeNestedMessage(allocator: Allocator, cls: Object, len_field: Field.Len) DecodeError!py.OwnedObject {
     var fields: FieldInfo.List = try .init(allocator, cls);
     defer fields.deinit(allocator);
 
@@ -253,8 +253,8 @@ fn decodeNestedMessage(allocator: Allocator, cls: Object, len_field: Field.Len) 
 
     var nested_reader = len_field.message();
 
-    var kwargs: py.Dict = try .init();
-    errdefer kwargs.deinit();
+    var kwargs: py.OwnedDict = try .init();
+    defer kwargs.deinit();
 
     while (true) {
         const field = try wrap(nested_reader.next()) orelse break;
@@ -271,14 +271,14 @@ fn decodeNestedMessage(allocator: Allocator, cls: Object, len_field: Field.Len) 
     return constructDataclass(cls, kwargs);
 }
 
-fn constructDataclass(cls: Object, kwargs: py.Dict) DecodeError!Object {
-    const empty_args: py.Tuple = try .init(0);
+fn constructDataclass(cls: Object, kwargs: py.OwnedDict) DecodeError!py.OwnedObject {
+    const empty_args: py.OwnedTuple = try .init(0);
     defer empty_args.deinit();
 
     const ffi = py.ffi;
     const result = ffi.c.PyObject_Call(cls.ptr, empty_args.obj.ptr, kwargs.obj.ptr);
     if (result == null) return error.PythonError;
-    return .owned(result.?);
+    return .{ .ptr = result.? };
 }
 
 fn skipField(field: Field) !void {

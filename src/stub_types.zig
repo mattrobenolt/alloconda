@@ -49,18 +49,18 @@ fn annotationImpl(comptime T: type, comptime is_param: bool) []const u8 {
     if (comptime T == bool) return "bool";
 
     // Wrapper types must be matched before their underlying struct shape.
-    if (comptime T == types.Object) return "Any";
-    if (comptime T == types.Bytes) return "bytes";
+    if (comptime T == types.Object or T == types.OwnedObject) return "Any";
+    if (comptime T == types.Bytes or T == types.OwnedBytes) return "bytes";
     if (comptime T == types.BytesView) return "bytes | bytearray | memoryview";
     if (comptime T == types.Buffer) return "bytes | bytearray | memoryview";
     if (comptime T == types.StrOrBytes) return "str | bytes | bytearray | memoryview";
-    if (comptime T == types.ByteArray) return "bytearray";
+    if (comptime T == types.ByteArray or T == types.OwnedByteArray) return "bytearray";
     if (comptime T == types.Long) return "int";
-    if (comptime T == types.List) return "list[Any]";
-    if (comptime T == types.Dict) return "dict[Any, Any]";
-    if (comptime T == types.Tuple) return "tuple[Any, ...]";
-    if (comptime T == types.Set) return "set[Any]";
-    if (comptime T == types.FrozenSet) return "frozenset[Any]";
+    if (comptime T == types.List or T == types.OwnedList) return "list[Any]";
+    if (comptime T == types.Dict or T == types.OwnedDict) return "dict[Any, Any]";
+    if (comptime T == types.Tuple or T == types.OwnedTuple) return "tuple[Any, ...]";
+    if (comptime T == types.Set or T == types.OwnedSet) return "set[Any]";
+    if (comptime T == types.FrozenSet or T == types.OwnedFrozenSet) return "frozenset[Any]";
     if (comptime T == types.Sequence) return if (is_param) "Iterable[Any]" else "list[Any]";
     if (comptime T == types.Iterator) return "Any";
     if (comptime T == types.DictIter) return "dict[Any, Any]";
@@ -268,6 +268,8 @@ test "annotation maps scalar and wrapper types" {
     try t.expectEqualStrings("bytes", annotation(types.Bytes));
     try t.expectEqualStrings("bytearray", annotation(types.ByteArray));
     try t.expectEqualStrings("Any", annotation(types.Object));
+    try t.expectEqualStrings("Any", annotation(types.OwnedObject));
+    try t.expectEqualStrings("bytes", annotation(types.OwnedBytes));
     try t.expectEqualStrings("Any", annotation(types.IoBufferedReader));
     try t.expectEqualStrings("Any", annotation(types.IoUnbufferedWriter));
     try t.expectEqualStrings("list[int]", annotation([]const i64));
@@ -303,8 +305,11 @@ test "formatDefaultValue formats scalar, optional, collection, and struct defaul
 test "annotation maps composite types" {
     const t = std.testing;
     try t.expectEqualStrings("list[Any]", annotation(types.List));
+    try t.expectEqualStrings("list[Any]", annotation(types.OwnedList));
     try t.expectEqualStrings("dict[Any, Any]", annotation(types.Dict));
+    try t.expectEqualStrings("dict[Any, Any]", annotation(types.OwnedDict));
     try t.expectEqualStrings("tuple[Any, ...]", annotation(types.Tuple));
+    try t.expectEqualStrings("tuple[Any, ...]", annotation(types.OwnedTuple));
     try t.expectEqualStrings(
         "bytes | bytearray | memoryview",
         annotation(types.Buffer),
