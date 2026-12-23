@@ -63,8 +63,12 @@ What it does:
    metadata from `[project] readme` (typically `readme = "README.md"` and a
    README file in the project root). Current scaffolds write a minimal
    `README.md` when missing and set `readme = "README.md"` in a generated
-   `pyproject.toml`; if an existing `pyproject.toml` lacks `readme` (for
-   example one from `uv init --bare`), add it before publishing. Otherwise the
+   `pyproject.toml`; current `init`/`new` also add `readme = "README.md"` to
+   an existing `pyproject.toml` when absent (preserving existing
+   `readme`/dynamic metadata and `requires-python`). Older scaffolds or
+   projects not run through current `init` may still lack it (for example one
+   from `uv init --bare`), in which case add it before publishing without
+   duplicating an existing key. Otherwise the
    check reports missing `long_description` /
    `long_description_content_type` warnings and `alloconda publish` exits
    before upload.
@@ -249,11 +253,14 @@ uvx twine check --strict dist/*
 description. The built `METADATA` and `PKG-INFO` therefore need a README: set
 `readme = "README.md"` under `[project]` and keep the file in the project root
 (current scaffolds write the file and set `readme` when creating
-`pyproject.toml`; add both to an existing project that lacks them). Without it,
-the check fails with `long_description`/`long_description_content_type`
-warnings. Validate and test the exact files in `dist/` that you are about to
-upload: PyPI does not allow replacing a file for a version once it has been
-uploaded.
+`pyproject.toml`; current `init`/`new` also add `readme = "README.md"` to an
+existing `pyproject.toml` when absent, preserving existing `readme`/dynamic
+metadata and `requires-python`). Older scaffolds or projects not run through
+current `init` may need both added manually; do not add a duplicate key if
+`readme` already exists. Without it, the check fails with
+`long_description`/`long_description_content_type` warnings. Validate and test
+the exact files in `dist/` that you are about to upload: PyPI does not allow
+replacing a file for a version once it has been uploaded.
 
 ## Authentication
 

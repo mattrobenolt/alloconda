@@ -52,12 +52,15 @@ exists, it adds the `build-system` and `[tool.alloconda] package-dir` entries;
 if one is missing, `alloconda init` creates a basic `pyproject.toml` with
 `[project]` metadata, `requires-python`, an empty dependency list, and the
 alloconda build backend. Current `main` scaffolds write a minimal `README.md`
-when one is missing and, when they create `pyproject.toml`, set
-`[project] readme = "README.md"` and `requires-python = ">=3.11"`. If your
-`pyproject.toml` already exists without a `readme` field (for example one
-created by `uv init --bare`) or came from an older release, add a `README.md`
-and `readme = "README.md"` before publishing because `twine check --strict` and
-`alloconda publish` require long-description metadata. Existing
+when one is missing and set `[project] readme = "README.md"`: when creating
+`pyproject.toml` they also set `requires-python = ">=3.11"`, and when
+`pyproject.toml` already exists they add `readme` only when it is absent,
+preserving an existing `readme`, a dynamic `readme`, and `requires-python`.
+`twine check --strict` and `alloconda publish` require long-description
+metadata. If your `pyproject.toml` came from an older release or was not run
+through current `init` and lacks a `readme` field (for example one created by
+`uv init --bare`), add a `README.md` and `readme = "README.md"` before
+publishing; do not add a duplicate key if `readme` already exists. Existing
 `requires-python` metadata is preserved; older scaffolds may have recorded the
 Python that ran the CLI (for example `>=3.15`), so lower it if your project
 supports Python 3.11–3.14. Pass `--alloconda-path` to use a local alloconda
@@ -304,8 +307,11 @@ and builds an sdist with `alloconda sdist`, then verifies the files with
 `out-dir`, and `publish-sdist`. `twine check --strict` requires
 long-description metadata, so `[project] readme` must reference an existing
 README; current scaffolds write `README.md` and set `readme = "README.md"` in
-a generated `pyproject.toml` (add it if your existing `pyproject.toml` lacks
-it).
+a generated `pyproject.toml`, and current `init`/`new` also add
+`readme = "README.md"` to an existing `pyproject.toml` when absent (preserving
+existing `readme`/dynamic metadata and `requires-python`). Older scaffolds or
+projects not run through current `init` may need `readme = "README.md"` added
+manually; do not add a duplicate key if it already exists.
 
 Options:
 - `--repository` / `--repository-url`: index name (for example `pypi` or

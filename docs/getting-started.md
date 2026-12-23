@@ -69,12 +69,15 @@ The default module name is `_<project_name>` (so `_hello_alloconda` here).
 Current `alloconda init` and `alloconda new` write a minimal `README.md` when
 one is missing. When they create `pyproject.toml`, current `main` sets
 `[project] readme = "README.md"` and `[project] requires-python = ">=3.11"`.
-The `readme` metadata is required for `twine check --strict` and
-`alloconda publish` to pass their distribution checks. If your
-`pyproject.toml` already exists without a `readme` field (for example one
-created by `uv init --bare`) or came from an older release, add
-`readme = "README.md"` under `[project]` and keep a README file before
-publishing. Existing `requires-python` metadata is preserved; adjust it to the
+When `pyproject.toml` already exists, they add `[project] readme =
+"README.md"` if `readme` is absent, preserving an existing `readme`, a dynamic
+`readme`, and `requires-python`. The `readme` metadata is required for
+`twine check --strict` and `alloconda publish` to pass their distribution
+checks. If your `pyproject.toml` came from an older release or was not run
+through current `init` and lacks a `readme` field (for example one created by
+`uv init --bare`), add `readme = "README.md"` under `[project]` and keep a
+README file before publishing; do not add a duplicate key if `readme` already
+exists. Existing `requires-python` metadata is preserved; adjust it to the
 Python versions your project supports. That field controls installation and
 wheel `Requires-Python`, separate from the Python 3.14+ requirement of the
 `alloconda` CLI and build backend.

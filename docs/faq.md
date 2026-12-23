@@ -20,11 +20,14 @@ uvx --from 'git+https://github.com/mattrobenolt/alloconda@<commit>#subdirectory=
 `twine check --strict` treats warnings as errors, including missing
 `long_description` and `long_description_content_type` metadata. Set
 `readme = "README.md"` under `[project]` and keep a README file in the project
-root. Current scaffolds write a minimal `README.md` when one is missing and set
-`readme` when they create `pyproject.toml`; if your existing `pyproject.toml`
-has no `readme` field (for example one from `uv init --bare`) or came from an
-older scaffold, add it before building distributions or running `alloconda
-publish`.
+root. Current `alloconda init`/`new` write a minimal `README.md` when one is
+missing and add `readme = "README.md"` when creating `pyproject.toml` or when
+an existing `pyproject.toml` has no `readme` (preserving an existing `readme`,
+a dynamic `readme`, and `requires-python`). If your project came from an
+older scaffold or was not run through current `init` and its `pyproject.toml`
+has no `readme` field (for example one from `uv init --bare`), add it before
+building distributions or running `alloconda publish`; do not add a duplicate
+key if `readme` already exists.
 
 ## Which Python version should `requires-python` declare?
 

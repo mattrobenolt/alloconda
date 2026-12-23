@@ -78,10 +78,14 @@ uv run python -c "import hello_alloconda; print(hello_alloconda.hello('alloconda
 add the build backend to `pyproject.toml`, creating it when missing, and write
 a minimal `README.md` when none exists). When current `main` generates
 `pyproject.toml`, it sets `[project] requires-python = ">=3.11"` and
-`readme = "README.md"`; `twine check --strict` requires the README metadata.
-If your existing `pyproject.toml` has no `readme` field (for example one from
-`uv init --bare`, or an older scaffold), add `readme = "README.md"` and keep a
-README file; adjust `requires-python` to the Python versions you support.
+`readme = "README.md"`. For an existing `pyproject.toml`, current `alloconda
+init`/`new` add `[project] readme = "README.md"` when `readme` is absent,
+preserving an existing `readme`, a dynamic `readme`, and `requires-python`.
+`twine check --strict` requires the README metadata. Older scaffolds or
+projects not run through current `init` may lack `readme` (for example one
+from `uv init --bare`); if so, add `readme = "README.md"` and keep a README
+file, but do not add a duplicate key if `readme` already exists. Adjust
+`requires-python` to the Python versions you support.
 `alloconda develop` builds the extension and installs the project in editable
 mode. `alloconda build`, `develop`, `wheel`, and `wheel-all` also install the
 generated `<module>.pyi` stub and a `py.typed` marker when the stub was

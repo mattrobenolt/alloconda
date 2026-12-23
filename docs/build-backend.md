@@ -357,9 +357,12 @@ uses an explicit `content-type` when present; otherwise it is inferred as
 `text/plain`. Missing, unreadable, or non-UTF-8 README files raise a clear
 error. `twine check --strict` warns when `METADATA` has no long description, so
 set `readme` in `[project]` for distributions you intend to publish; current
-scaffolds write a minimal `README.md` and set `readme = "README.md"` in a
-generated `pyproject.toml`. If an existing `pyproject.toml` lacks `readme`, add
-it before building distributions.
+scaffolds write a minimal `README.md` and set `readme = "README.md"` when
+creating `pyproject.toml`, and current `init`/`new` add `readme` to an
+existing `pyproject.toml` when absent (preserving existing `readme`/dynamic
+metadata and `requires-python`). Older scaffolds or projects not run through
+current `init` may need `readme` added manually before building distributions;
+do not add a duplicate key if it already exists.
 
 ## License metadata
 
