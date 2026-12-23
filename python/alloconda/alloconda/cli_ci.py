@@ -260,14 +260,21 @@ def generate_ci(
 
     out.success(f"Wrote {out.path_style(destination)}")
     out.dim("\nNext steps:")
-    out.bullet(
-        "Configure a PyPI trusted publisher for workflow "
-        f"{out._style(destination.name, 'cyan')} and environment "
-        f"{out._style('pypi', 'cyan')}",
-        indent=1,
-    )
-    out.bullet(
-        "Push a version tag (for example "
-        f"{out._style('v0.1.0', 'cyan')}) to build and publish",
-        indent=1,
-    )
+    if include_publish:
+        out.bullet(
+            "Configure a PyPI trusted publisher for workflow "
+            f"{out._style(destination.name, 'cyan')} and environment "
+            f"{out._style('pypi', 'cyan')}",
+            indent=1,
+        )
+        out.bullet(
+            "Push a version tag (for example "
+            f"{out._style('v0.1.0', 'cyan')}) to build and publish",
+            indent=1,
+        )
+    else:
+        out.bullet(
+            "Push a version tag (for example "
+            f"{out._style('v0.1.0', 'cyan')}) to build and check distributions",
+            indent=1,
+        )

@@ -98,6 +98,8 @@ def test_generate_ci_writes_default_workflow(
     assert "environment:" in text
     assert "name: pypi" in text
     assert "url: https://pypi.org/p/demo" in text
+    assert "Configure a PyPI trusted publisher" in result.output
+    assert "to build and publish" in result.output
     assert "Refusing" not in result.output
     assert_valid_yaml(workflow)
 
@@ -235,6 +237,10 @@ def test_generate_ci_no_publish_omits_publish_job(tmp_path: Path) -> None:
     assert "id-token: write" not in text
     assert "Build wheels" in text
     assert "Check distributions" in text
+    assert "trusted publisher" not in result.output
+    assert "environment pypi" not in result.output
+    assert "to build and publish" not in result.output
+    assert "to build and check distributions" in result.output
     assert_valid_yaml(root / ".github/workflows/publish.yml")
 
 

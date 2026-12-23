@@ -56,6 +56,50 @@ def test_spinner_non_tty_prints_single_status_line_without_completion() -> None:
     assert stream.getvalue() == f"{out.ARROW} Working...\n"
 
 
+def test_spinner_non_tty_emits_periodic_heartbeat_without_control_codes() -> None:
+    stream = RecordingStream(tty=False)
+    with out.spinner("Working...", success="Done", stream=stream, heartbeat=0.01):
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and stream.getvalue().count("elapsed") < 2:
+            time.sleep(0.01)
+
+    output = stream.getvalue()
+    assert f"{out.ARROW} Working...\n" in output
+    assert output.count("elapsed") >= 2
+    assert "Working..." in output
+    assert f"{out.SUCCESS} Done" in output
+    assert "\r" not in output
+    assert "\x1b" not in output
+    assert all(frame not in output for frame in out.SPINNER_FRAMES)
+    assert all(thread.name != "alloconda-heartbeat" for thread in threading.enumerate())
+    assert stream.flush_count >= 2
+
+
+def test_spinner_non_tty_heartbeat_can_be_disabled() -> None:
+    stream = RecordingStream(tty=False)
+    with out.spinner("Working...", stream=stream, heartbeat=0):
+        time.sleep(0.03)
+
+    assert stream.getvalue() == f"{out.ARROW} Working...\n"
+
+
+def test_spinner_non_tty_heartbeat_cleans_up_on_exception() -> None:
+    stream = RecordingStream(tty=False)
+    with (
+        pytest.raises(RuntimeError, match="boom"),
+        out.spinner("Working...", failure="Failed", stream=stream, heartbeat=0.01),
+    ):
+        time.sleep(0.03)
+        raise RuntimeError("boom")
+
+    output = stream.getvalue()
+    assert "elapsed" in output
+    assert f"{out.ERROR} Failed" in output
+    assert "\r" not in output
+    assert "\x1b" not in output
+    assert all(thread.name != "alloconda-heartbeat" for thread in threading.enumerate())
+
+
 @pytest.mark.parametrize("flag", ["_verbose", "_quiet"])
 def test_spinner_verbose_or_quiet_disables_animation(
     monkeypatch: pytest.MonkeyPatch, flag: str

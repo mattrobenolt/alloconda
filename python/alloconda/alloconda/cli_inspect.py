@@ -27,6 +27,7 @@ DIST_INFO_FILES = ("WHEEL", "METADATA", "RECORD")
 
 class WheelInspection(TypedDict):
     wheel: str
+    extension_suffix: str
     dist_info_dir: str | None
     dist_info_files: list[str]
     extension_files: list[str]
@@ -62,7 +63,6 @@ def inspect(
 
     out.verbose(f"Inspecting {len(wheel_list)} wheel(s)")
 
-    base: dict[str, object] = {"extension_suffix": get_extension_suffix()}
     results: list[dict[str, object]] = []
     for wheel_path in wheel_list:
         if not wheel_path.exists():
@@ -71,8 +71,7 @@ def inspect(
             raise click.ClickException(
                 f"Not a wheel file: {wheel_path} (use inspect-lib for libraries)"
             )
-        data = dict(base)
-        data.update(inspect_wheel(wheel_path, verify))
+        data: dict[str, object] = dict(inspect_wheel(wheel_path, verify))
         results.append(data)
 
     if as_json:
@@ -186,8 +185,12 @@ def inspect_wheel(wheel_path: Path, verify: bool) -> WheelInspection:
     if verify and errors:
         raise click.ClickException("Wheel validation failed: " + "; ".join(errors))
 
+    extension_suffix = (
+        _extension_suffix_from_files(extension_files) or get_extension_suffix()
+    )
     return {
         "wheel": str(wheel_path),
+        "extension_suffix": extension_suffix,
         "dist_info_dir": dist_info_dir,
         "dist_info_files": dist_info_files,
         "extension_files": extension_files,
@@ -357,6 +360,18 @@ def _inspect_wheel_zip(
         record_entries,
         record_verified,
     )
+
+
+def _extension_suffix_from_files(extension_files: list[str]) -> str | None:
+    """Derive the extension suffix from the wheel's archived extension file."""
+    for entry in extension_files:
+        basename = entry.rsplit("/", 1)[-1]
+        separator = basename.find(".")
+        if separator >= 0:
+            suffix = basename[separator:]
+            if suffix:
+                return suffix
+    return None
 
 
 def _validate_filename_metadata(

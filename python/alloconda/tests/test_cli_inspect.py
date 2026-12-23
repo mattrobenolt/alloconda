@@ -104,6 +104,7 @@ def test_valid_wheel_passes_validation(tmp_path: Path) -> None:
     assert result["wheel_tags"] == [TAG]
     assert result["filename_tags"]["distribution"] == "demo"
     assert result["extension_files"] == ["demo/_demo.cpython-314-aarch64-linux-gnu.so"]
+    assert result["extension_suffix"] == ".cpython-314-aarch64-linux-gnu.so"
 
 
 def test_valid_wheel_cli_human_and_json_output(tmp_path: Path) -> None:
@@ -126,6 +127,50 @@ def test_valid_wheel_cli_human_and_json_output(tmp_path: Path) -> None:
     assert payload["valid"] is True
     assert payload["metadata"]["Name"] == "demo"
     assert payload["record_verified"] is True
+
+
+def test_cross_target_wheel_reports_wheel_extension_suffix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Simulate inspecting an x86_64 wheel on an aarch64 host.
+    monkeypatch.setattr(
+        "alloconda.cli_inspect.get_extension_suffix",
+        lambda: ".cpython-315-aarch64-linux-gnu.so",
+    )
+    x86_tag = "cp315-cp315-manylinux_2_28_x86_64"
+    x86_extension = "demo/_demo.cpython-315-x86_64-linux-gnu.so"
+    files = {
+        "demo/__init__.py": b"",
+        x86_extension: b"\x7fELF",
+        f"{DIST_INFO}/METADATA": METADATA.encode(),
+        f"{DIST_INFO}/WHEEL": (
+            "Wheel-Version: 1.0\n"
+            "Generator: test\n"
+            "Root-Is-Purelib: false\n"
+            f"Tag: {x86_tag}\n"
+        ).encode(),
+    }
+    wheel = _write_wheel(
+        tmp_path,
+        files,
+        wheel_name="demo-1.0-cp315-cp315-manylinux_2_28_x86_64.whl",
+    )
+
+    result = inspect_wheel(wheel, verify=True)
+
+    assert result["valid"] is True
+    assert result["extension_files"] == [x86_extension]
+    assert result["extension_suffix"] == ".cpython-315-x86_64-linux-gnu.so"
+
+    human = CliRunner().invoke(inspect, [str(wheel)])
+    assert human.exit_code == 0, human.output
+    assert "Extension suffix: .cpython-315-x86_64-linux-gnu.so" in human.output
+    assert "aarch64" not in human.output
+
+    as_json = CliRunner().invoke(inspect, [str(wheel), "--json"])
+    assert as_json.exit_code == 0, as_json.output
+    payload = json.loads(as_json.output)
+    assert payload["extension_suffix"] == ".cpython-315-x86_64-linux-gnu.so"
 
 
 def test_multiple_wheels_json_remains_a_list(tmp_path: Path) -> None:

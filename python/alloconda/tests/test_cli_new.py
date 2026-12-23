@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -47,9 +48,13 @@ def test_new_creates_directory_files_and_pyproject(
     assert (dest / "build.zig.zon").is_file()
     assert (dest / "src" / "root.zig").is_file()
     assert (dest / "python" / "myproj" / "__init__.py").is_file()
+    assert (dest / "README.md").is_file()
     assert "Created pyproject.toml" in result.output
+    assert "Wrote README.md" in result.output
     data = tomllib.loads((dest / "pyproject.toml").read_text())
     assert data["project"]["name"] == "myproj"
+    assert data["project"]["readme"] == "README.md"
+    assert data["project"]["requires-python"] == ">=3.11"
     assert data["build-system"]["build-backend"] == "alloconda.build_backend"
     assert data["tool"]["alloconda"]["package-dir"] == "python/myproj"
 
@@ -154,7 +159,10 @@ def test_new_existing_pyproject_is_updated_not_replaced(
     dest.mkdir()
     (dest / "pyproject.toml").write_text(
         '[project]\nname = "existing"\nversion = "0.9.0"\n'
+        'readme = "README.rst"\n'
+        'requires-python = ">=3.9"\n'
     )
+    (dest / "README.rst").write_text("Existing docs\n")
 
     result = CliRunner().invoke(
         new,
@@ -165,8 +173,12 @@ def test_new_existing_pyproject_is_updated_not_replaced(
     data = tomllib.loads((dest / "pyproject.toml").read_text())
     assert data["project"]["name"] == "existing"
     assert data["project"]["version"] == "0.9.0"
+    assert data["project"]["readme"] == "README.rst"
+    assert data["project"]["requires-python"] == ">=3.9"
     assert data["build-system"]["build-backend"] == "alloconda.build_backend"
     assert data["tool"]["alloconda"]["package-dir"] == "python/existing"
+    assert (dest / "README.rst").read_text() == "Existing docs\n"
+    assert (dest / "README.md").is_file()
 
 
 def test_new_defaults_to_current_directory(
@@ -188,3 +200,109 @@ def test_new_defaults_to_current_directory(
     assert (dest / "build.zig").is_file()
     data = tomllib.loads((dest / "pyproject.toml").read_text())
     assert data["project"]["name"] == "inplace"
+
+
+ALLOCONDA_URL = "git+https://github.com/mattrobenolt/alloconda?ref=main"
+
+
+def patch_failing_fetch(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli_init, "_read_alloconda_direct_url", lambda: (True, None))
+    monkeypatch.setattr(
+        cli_init.shutil,
+        "which",
+        lambda name: "/usr/bin/zig" if name == "zig" else None,
+    )
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if "build" in cmd:
+            return subprocess.CompletedProcess(
+                cmd,
+                1,
+                stdout="",
+                stderr="error: missing fingerprint\nuse this value: 0x1234abcd\n",
+            )
+        if "fetch" in cmd:
+            return subprocess.CompletedProcess(
+                cmd,
+                1,
+                stdout="",
+                stderr="fatal: network unavailable\n",
+            )
+        raise AssertionError(f"unexpected command: {cmd}")
+
+    monkeypatch.setattr(cli_init.subprocess, "run", fake_run)
+
+
+def test_new_cleans_up_created_directory_on_fetch_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    patch_failing_fetch(monkeypatch)
+    dest = tmp_path / "myproj"
+
+    result = CliRunner().invoke(
+        new,
+        [str(dest), "--alloconda-path", ALLOCONDA_URL],
+    )
+
+    assert result.exit_code != 0
+    assert "zig fetch failed" in result.output
+    assert not dest.exists()
+
+
+def test_new_cleans_up_empty_existing_directory_on_fetch_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    patch_failing_fetch(monkeypatch)
+    dest = tmp_path / "myproj"
+    dest.mkdir()
+
+    result = CliRunner().invoke(
+        new,
+        [str(dest), "--alloconda-path", ALLOCONDA_URL],
+    )
+
+    assert result.exit_code != 0
+    assert "zig fetch failed" in result.output
+    assert dest.is_dir()
+    assert list(dest.iterdir()) == []
+
+
+def test_new_force_preserves_existing_files_on_fetch_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    patch_failing_fetch(monkeypatch)
+    dest = tmp_path / "existing"
+    dest.mkdir()
+    (dest / "keep.txt").write_text("keep\n")
+    (dest / "build.zig").write_text("original build\n")
+
+    result = CliRunner().invoke(
+        new,
+        [str(dest), "--force", "--alloconda-path", ALLOCONDA_URL],
+    )
+
+    assert result.exit_code != 0
+    assert "zig fetch failed" in result.output
+    assert (dest / "keep.txt").read_text() == "keep\n"
+    assert (dest / "build.zig").read_text() == "original build\n"
+    assert not (dest / "build.zig.zon").exists()
+    assert not (dest / "src").exists()
+    assert not (dest / "python").exists()
+    assert not (dest / "pyproject.toml").exists()
+    assert not (dest / "README.md").exists()
+
+
+def test_new_removes_newly_created_parent_directories_on_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    patch_failing_fetch(monkeypatch)
+    dest = tmp_path / "nested" / "myproj"
+
+    result = CliRunner().invoke(
+        new,
+        [str(dest), "--alloconda-path", ALLOCONDA_URL],
+    )
+
+    assert result.exit_code != 0
+    assert not dest.exists()
+    assert not (tmp_path / "nested").exists()

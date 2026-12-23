@@ -197,6 +197,7 @@ def verbose_section(title: str) -> Generator[None]:
 
 
 SPINNER_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
+SPINNER_HEARTBEAT_INTERVAL = 15.0
 
 
 def _stream_is_tty(stream: Any) -> bool:
@@ -230,6 +231,7 @@ def spinner(
     failure: str | None = None,
     show_elapsed: bool = False,
     interval: float = 0.1,
+    heartbeat: float | None = None,
     stream: TextIO | None = None,
 ) -> Generator[None]:
     """Show progress for a potentially slow operation.
@@ -238,7 +240,10 @@ def spinner(
     spinner next to *message* until the context exits. In non-interactive
     environments such as pipes, CI, verbose, and quiet modes it prints a
     single status line flushed immediately so logs show what is running and
-    no spinner frames or control characters are emitted.
+    no spinner frames or control characters are emitted. Long-running
+    non-interactive operations also emit periodic elapsed-time heartbeat lines
+    (controlled by *heartbeat*, default ``SPINNER_HEARTBEAT_INTERVAL`` seconds;
+    set to ``0`` to disable) so CI logs do not look stuck.
 
     If *success* or *failure* is provided, a completion line is printed after
     clearing the spinner line. Set *show_elapsed* to append the elapsed time
@@ -247,6 +252,7 @@ def spinner(
     start = time.monotonic()
     target_stream = stream if stream is not None else sys.stdout
     interactive = spinner_enabled(target_stream)
+    heartbeat_interval = SPINNER_HEARTBEAT_INTERVAL if heartbeat is None else heartbeat
     stop_event = threading.Event()
     thread: threading.Thread | None = None
 
@@ -261,18 +267,36 @@ def spinner(
         while not stop_event.wait(interval):
             frame = _style(frames[index % len(frames)], "cyan")
             try:
-                click.echo(f"\r{frame} {message}", file=stream, nl=False)
+                click.echo(f"\r{frame} {message}", file=target_stream, nl=False)
             except OSError, ValueError:
                 return
             index += 1
 
+    def heartbeat_loop() -> None:
+        while not stop_event.wait(heartbeat_interval):
+            elapsed = time.monotonic() - start
+            try:
+                click.echo(
+                    f"  {ELLIPSIS} {message} ({elapsed:.1f}s elapsed)",
+                    file=target_stream,
+                )
+                target_stream.flush()
+            except OSError, ValueError:
+                return
+
     if interactive:
         first = _style(SPINNER_FRAMES[0], "cyan")
-        click.echo(f"\r{first} {message}", file=stream, nl=False)
+        click.echo(f"\r{first} {message}", file=target_stream, nl=False)
         thread = threading.Thread(target=animate, name="alloconda-spinner", daemon=True)
         thread.start()
     else:
-        click.echo(f"{_style(ARROW, 'cyan')} {message}", file=stream)
+        click.echo(f"{_style(ARROW, 'cyan')} {message}", file=target_stream)
+        target_stream.flush()
+        if heartbeat_interval > 0:
+            thread = threading.Thread(
+                target=heartbeat_loop, name="alloconda-heartbeat", daemon=True
+            )
+            thread.start()
 
     failed = False
     try:
@@ -281,12 +305,12 @@ def spinner(
         failed = True
         raise
     finally:
+        stop_event.set()
+        if thread is not None:
+            thread.join(timeout=1.0)
         if interactive:
-            stop_event.set()
-            if thread is not None:
-                thread.join(timeout=1.0)
             # Clear the spinner line before printing completion output.
-            click.echo("\r\x1b[2K", file=stream, nl=False)
+            click.echo("\r\x1b[2K", file=target_stream, nl=False)
         suffix = elapsed_suffix()
         if failed:
             if failure is not None:

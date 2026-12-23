@@ -500,15 +500,101 @@ def test_init_creates_basic_pyproject_when_missing(
 
     assert result.exit_code == 0, result.output
     assert "Created pyproject.toml" in result.output
+    assert "Wrote README.md" in result.output
     pyproject = dest / "pyproject.toml"
     assert pyproject.is_file()
     data = tomllib.loads(pyproject.read_text())
     assert data["project"]["name"] == "demo"
     assert data["project"]["version"] == "0.1.0"
-    assert data["project"]["requires-python"]
+    assert data["project"]["readme"] == "README.md"
+    assert data["project"]["requires-python"] == ">=3.11"
     assert data["build-system"]["requires"] == ["alloconda"]
     assert data["build-system"]["build-backend"] == "alloconda.build_backend"
     assert data["tool"]["alloconda"]["package-dir"] == "python/demo"
+    readme = dest / "README.md"
+    assert readme.is_file()
+    assert readme.read_text().startswith("# demo\n")
+
+
+def test_init_preserves_existing_pyproject_metadata_and_readme(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(cli_init, "_read_alloconda_direct_url", lambda: (True, None))
+    _patch_zig(monkeypatch, available=True)
+    _patch_fingerprint(monkeypatch)
+
+    dest = tmp_path / "demo"
+    dest.mkdir()
+    (dest / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "0.2.0"\n'
+        'description = "Existing project"\n'
+        'readme = "docs/INTRO.rst"\n'
+        'requires-python = ">=3.9"\n'
+    )
+    (dest / "docs").mkdir()
+    (dest / "docs" / "INTRO.rst").write_text("Existing readme\n")
+    local_alloconda = tmp_path / "alloconda"
+    local_alloconda.mkdir()
+
+    result = CliRunner().invoke(
+        init,
+        ["--dir", str(dest), "--alloconda-path", str(local_alloconda)],
+    )
+
+    assert result.exit_code == 0, result.output
+    data = tomllib.loads((dest / "pyproject.toml").read_text())
+    assert data["project"]["readme"] == "docs/INTRO.rst"
+    assert data["project"]["requires-python"] == ">=3.9"
+    assert (dest / "docs" / "INTRO.rst").read_text() == "Existing readme\n"
+    assert (dest / "README.md").is_file()
+
+
+def test_init_adds_readme_metadata_to_existing_pyproject_without_readme(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(cli_init, "_read_alloconda_direct_url", lambda: (True, None))
+    _patch_zig(monkeypatch, available=True)
+    _patch_fingerprint(monkeypatch)
+
+    dest = tmp_path / "demo"
+    _write_dest_with_project(dest)
+    local_alloconda = tmp_path / "alloconda"
+    local_alloconda.mkdir()
+
+    result = CliRunner().invoke(
+        init,
+        ["--dir", str(dest), "--alloconda-path", str(local_alloconda)],
+    )
+
+    assert result.exit_code == 0, result.output
+    data = tomllib.loads((dest / "pyproject.toml").read_text())
+    assert data["project"]["readme"] == "README.md"
+    assert data["project"]["description"] == "Existing project"
+    assert "requires-python" not in data["project"]
+    assert (dest / "README.md").is_file()
+
+
+def test_init_does_not_overwrite_existing_readme(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(cli_init, "_read_alloconda_direct_url", lambda: (True, None))
+    _patch_zig(monkeypatch, available=True)
+    _patch_fingerprint(monkeypatch)
+
+    dest = tmp_path / "demo"
+    dest.mkdir()
+    (dest / "README.md").write_text("# Custom\n")
+    local_alloconda = tmp_path / "alloconda"
+    local_alloconda.mkdir()
+
+    result = CliRunner().invoke(
+        init,
+        ["--dir", str(dest), "--force", "--alloconda-path", str(local_alloconda)],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert (dest / "README.md").read_text() == "# Custom\n"
+    assert "Wrote README.md" not in result.output
 
 
 ALLOCONDA_URL = "git+https://github.com/mattrobenolt/alloconda?ref=main"
@@ -650,3 +736,5 @@ def test_init_fetch_failure_reports_stderr_without_success(
     assert "fatal: repository not found" in result.output
     assert "\r" not in result.output
     assert "\x1b" not in result.output
+    assert dest.is_dir()
+    assert list(dest.iterdir()) == []

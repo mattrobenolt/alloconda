@@ -9,7 +9,7 @@ import pytest
 from click.testing import CliRunner
 
 from alloconda.cli import main
-from alloconda.cli_helpers import read_project_metadata
+from alloconda.cli_helpers import GENERATED_STUB_MARKER, read_project_metadata
 from alloconda.cli_sdist import sdist
 from alloconda.wheel_builder import format_metadata
 
@@ -168,6 +168,36 @@ def test_sdist_command_creates_archive_with_pkg_info(
     assert "Project-URL: Homepage, https://example.com" in pkg_info
     assert "Requires-Dist: click>=8" in pkg_info
     assert pkg_info.endswith("# Demo\n\nHello.\n")
+
+
+def test_sdist_skips_built_extension_generated_stub_py_typed_and_lock(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "project"
+    write_project(root)
+    (root / "python" / "demo" / "handwritten.pyi").write_text("# handwritten\n")
+    (root / "python" / "demo" / "_demo.cpython-315-aarch64-linux-gnu.so").write_bytes(
+        b"\x7fELF"
+    )
+    (root / "python" / "demo" / "_demo.pyi").write_text(
+        f"{GENERATED_STUB_MARKER}. Do not edit.\n\ndef hello() -> str: ...\n"
+    )
+    (root / "python" / "demo" / "py.typed").write_text("")
+    (root / "uv.lock").write_text("version = 1\n")
+
+    result = CliRunner().invoke(
+        main, ["sdist", "--project-dir", str(root), "--out-dir", str(tmp_path / "out")]
+    )
+
+    assert result.exit_code == 0, result.output
+    names = set(archive_members(tmp_path / "out" / "demo-1.0.0.tar.gz"))
+    prefix = "demo-1.0.0"
+    assert f"{prefix}/python/demo/__init__.py" in names
+    assert f"{prefix}/python/demo/handwritten.pyi" in names
+    assert f"{prefix}/python/demo/_demo.cpython-315-aarch64-linux-gnu.so" not in names
+    assert f"{prefix}/python/demo/_demo.pyi" not in names
+    assert f"{prefix}/python/demo/py.typed" not in names
+    assert f"{prefix}/uv.lock" not in names
 
 
 def test_sdist_default_out_dir_is_dist(

@@ -12,6 +12,7 @@ from typing import Any
 import click
 
 from .cli_helpers import (
+    is_generated_stub,
     matches_any,
     normalize_dist_name,
     read_project_metadata,
@@ -49,9 +50,9 @@ _IGNORED_PARTS = frozenset(
         ".hypothesis",
     }
 )
-_IGNORED_FILE_NAMES = frozenset({".envrc", ".DS_Store", ".coverage"})
+_IGNORED_FILE_NAMES = frozenset({".envrc", ".DS_Store", ".coverage", "uv.lock"})
 _IGNORED_DIR_SUFFIXES = (".egg-info", ".dist-info")
-_IGNORED_FILE_SUFFIXES = (".pyc", ".pyo")
+_IGNORED_FILE_SUFFIXES = (".pyc", ".pyo", ".so", ".dylib", ".pyd")
 _ROOT_REQUIRED_PREFIXES = ("LICENSE", "LICENCE", "COPYING", "NOTICE", "README")
 
 
@@ -108,6 +109,14 @@ def build_sdist(
     source_roots = _resolve_source_roots(root, package_dir)
     license_files = metadata.license_files or []
     license_file_set = set(license_files)
+    generated_stub_rels = {
+        rel
+        for rel, path in project_files
+        if path.suffix == ".pyi" and is_generated_stub(path)
+    }
+    generated_stub_dirs = {
+        path.parent for rel, path in project_files if rel in generated_stub_rels
+    }
 
     selected: dict[str, Path] = {}
     for rel, path in project_files:
@@ -116,6 +125,15 @@ def build_sdist(
         if rel == "PKG-INFO":
             # Always regenerate the sdist root metadata instead of archiving a
             # stale copy from an extracted sdist.
+            continue
+        if rel in generated_stub_rels:
+            # Stubs written by alloconda are build artifacts; they are
+            # regenerated from the Zig sources when building a wheel.
+            continue
+        if path.name == "py.typed" and path.parent in generated_stub_dirs:
+            # py.typed was installed alongside a generated stub by the build;
+            # preserve user-authored py.typed markers in packages that do not
+            # have generated stubs.
             continue
         if rel in license_file_set:
             # Added separately through resolve_license_file so ignored/hidden

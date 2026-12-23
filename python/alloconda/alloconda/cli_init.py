@@ -6,7 +6,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +24,8 @@ ALLOCONDA_DIST_NAME = "alloconda"
 FINGERPRINT_RE = re.compile(r"use this value: (0x[0-9a-fA-F]+)")
 ZON_VERSION = "0.0.1"
 MINIMUM_ZIG_VERSION = "0.17.0"
+DEFAULT_REQUIRES_PYTHON = ">=3.11"
+README_FILENAME = "README.md"
 TEMPLATE_ENV = Environment(
     loader=PackageLoader("alloconda", "templates"),
     autoescape=False,
@@ -503,14 +504,20 @@ def update_pyproject(
         project.add("name", project_name)
         project.add("version", "0.1.0")
         project.add("description", "Add your description here")
-        project.add(
-            "requires-python", f">={sys.version_info.major}.{sys.version_info.minor}"
-        )
+        project.add("readme", README_FILENAME)
+        project.add("requires-python", DEFAULT_REQUIRES_PYTHON)
         project.add("dependencies", [])
         doc["project"] = project
     else:
         doc = tomlkit.parse(pyproject_path.read_text())
         updated = False
+        project = doc.get("project")
+        if isinstance(project, dict) and "readme" not in project:
+            dynamic = project.get("dynamic")
+            dynamic_readme = isinstance(dynamic, list) and "readme" in dynamic
+            if not dynamic_readme:
+                project["readme"] = README_FILENAME
+                updated = True
 
     if build_requires is None:
         build_requires = [
@@ -546,6 +553,54 @@ def update_pyproject(
     return updated
 
 
+class _ScaffoldTransaction:
+    """Track files written by scaffold so failures can restore the tree."""
+
+    def __init__(self) -> None:
+        self._created_files: list[Path] = []
+        self._created_dirs: list[Path] = []
+        self._original_files: dict[Path, bytes] = {}
+
+    def record(self, path: Path) -> None:
+        if path in self._created_files or path in self._original_files:
+            return
+        if path.exists():
+            if path.is_file():
+                try:
+                    self._original_files[path] = path.read_bytes()
+                except OSError:
+                    pass
+            return
+        missing_dirs: list[Path] = []
+        parent = path.parent
+        while not parent.exists():
+            missing_dirs.append(parent)
+            if parent == parent.parent:
+                break
+            parent = parent.parent
+        for directory in reversed(missing_dirs):
+            if directory not in self._created_dirs:
+                self._created_dirs.append(directory)
+        self._created_files.append(path)
+
+    def rollback(self) -> None:
+        for path in reversed(self._created_files):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        for path, data in self._original_files.items():
+            try:
+                path.write_bytes(data)
+            except OSError:
+                pass
+        for directory in reversed(self._created_dirs):
+            try:
+                directory.rmdir()
+            except OSError:
+                pass
+
+
 def write_file(path: Path, content: str, force: bool) -> None:
     if path.exists() and not force:
         raise click.ClickException(f"Refusing to overwrite existing file: {path}")
@@ -553,13 +608,35 @@ def write_file(path: Path, content: str, force: bool) -> None:
     path.write_text(content)
 
 
-def ensure_package_dir(dest_dir: Path, package_name: str) -> Path:
+def ensure_package_dir(
+    dest_dir: Path,
+    package_name: str,
+    transaction: _ScaffoldTransaction | None = None,
+) -> Path:
     package_dir = dest_dir / "python" / package_name
-    package_dir.mkdir(parents=True, exist_ok=True)
     init_path = package_dir / "__init__.py"
+    if not init_path.exists() and transaction is not None:
+        transaction.record(init_path)
+    package_dir.mkdir(parents=True, exist_ok=True)
     if not init_path.exists():
         init_path.write_text("")
     return package_dir
+
+
+def ensure_scaffold_readme(
+    dest_dir: Path,
+    project_name: str,
+    transaction: _ScaffoldTransaction | None = None,
+) -> bool:
+    """Create a minimal README.md when the project does not have one."""
+    readme_path = dest_dir / README_FILENAME
+    if readme_path.exists():
+        return False
+    if transaction is not None:
+        transaction.record(readme_path)
+    readme_path.parent.mkdir(parents=True, exist_ok=True)
+    readme_path.write_text(f"# {project_name}\n\nAdd your description here.\n")
+    return True
 
 
 def scaffold_project(
@@ -574,7 +651,8 @@ def scaffold_project(
     """Scaffold an alloconda project in ``dest_dir``.
 
     Creates ``build.zig``, ``build.zig.zon``, ``src/root.zig``, the Python
-    package directory, and a basic ``pyproject.toml`` when one does not exist.
+    package directory, a minimal ``README.md`` when absent, and a basic
+    ``pyproject.toml`` when one does not exist.
     """
     dest_dir = dest_dir.resolve()
     inferred_name = project_name or read_project_name(dest_dir) or dest_dir.name
@@ -632,28 +710,57 @@ def scaffold_project(
     build_zig_zon = render_template("build.zig.zon.j2", template_context)
     root_zig = render_template("root.zig.j2", template_context)
 
-    write_file(dest_dir / "build.zig", build_zig, force)
-    write_file(dest_dir / "build.zig.zon", build_zig_zon, force)
-    write_file(dest_dir / "src" / "root.zig", root_zig, force)
-    ensure_package_dir(dest_dir, package_name)
+    zig_cache = dest_dir / ".zig-cache"
+    zig_out = dest_dir / "zig-out"
+    had_zig_cache = zig_cache.exists()
+    had_zig_out = zig_out.exists()
 
-    fingerprint = resolve_fingerprint(dest_dir, use_pypi_zig)
-    if fingerprint:
-        update_fingerprint(dest_dir / "build.zig.zon", fingerprint)
+    transaction = _ScaffoldTransaction()
+    try:
+        build_zig_path = dest_dir / "build.zig"
+        transaction.record(build_zig_path)
+        write_file(build_zig_path, build_zig, force)
 
-    if needs_fetch:
-        save_alloconda_dependency(alloconda_path, dest_dir, use_pypi_zig)
+        build_zon_path = dest_dir / "build.zig.zon"
+        transaction.record(build_zon_path)
+        write_file(build_zon_path, build_zig_zon, force)
 
-    pyproject_path = dest_dir / "pyproject.toml"
-    pyproject_existed = pyproject_path.is_file()
-    updated_pyproject = update_pyproject(
-        pyproject_path,
-        f"python/{package_name}",
-        build_requires=[build_requirement.requirement],
-    )
+        root_zig_path = dest_dir / "src" / "root.zig"
+        transaction.record(root_zig_path)
+        write_file(root_zig_path, root_zig, force)
+
+        ensure_package_dir(dest_dir, package_name, transaction)
+
+        fingerprint = resolve_fingerprint(dest_dir, use_pypi_zig)
+        if fingerprint:
+            update_fingerprint(build_zon_path, fingerprint)
+
+        if needs_fetch:
+            save_alloconda_dependency(alloconda_path, dest_dir, use_pypi_zig)
+
+        readme_created = ensure_scaffold_readme(dest_dir, package_name, transaction)
+
+        pyproject_path = dest_dir / "pyproject.toml"
+        pyproject_existed = pyproject_path.is_file()
+        transaction.record(pyproject_path)
+        updated_pyproject = update_pyproject(
+            pyproject_path,
+            f"python/{package_name}",
+            build_requires=[build_requirement.requirement],
+        )
+    except BaseException:
+        transaction.rollback()
+        if not had_zig_cache:
+            shutil.rmtree(zig_cache, ignore_errors=True)
+        if not had_zig_out:
+            shutil.rmtree(zig_out, ignore_errors=True)
+        raise
+
     if updated_pyproject:
         verb = "Updated" if pyproject_existed else "Created"
         out.success(f"{verb} {out.path_style('pyproject.toml')}")
+    if readme_created:
+        out.success(f"Wrote {out.path_style(README_FILENAME)}")
 
     out.success(f"Wrote {out.path_style('build.zig')}")
     out.success(f"Wrote {out.path_style('build.zig.zon')}")
@@ -742,7 +849,9 @@ def new(
 ) -> None:
     """Create a project directory and scaffold an alloconda project in it."""
     dest_dir = path.expanduser() if path is not None else Path.cwd()
-    if dest_dir.exists():
+    dest_existed = dest_dir.exists()
+    created_parents: list[Path] = []
+    if dest_existed:
         if not dest_dir.is_dir():
             raise click.ClickException(f"Destination is not a directory: {dest_dir}")
         if any(dest_dir.iterdir()) and not force:
@@ -751,17 +860,33 @@ def new(
                 "Pass --force to overwrite existing files."
             )
     else:
+        parent = dest_dir.parent
+        while not parent.exists():
+            created_parents.append(parent)
+            if parent == parent.parent:
+                break
+            parent = parent.parent
         try:
             dest_dir.mkdir(parents=True)
         except OSError as exc:
             raise click.ClickException(
                 f"Could not create project directory {dest_dir}: {exc}"
             ) from exc
-    scaffold_project(
-        dest_dir,
-        project_name=project_name,
-        module_name=module_name,
-        alloconda_path=alloconda_path,
-        force=force,
-        use_pypi_zig=use_pypi_zig,
-    )
+    try:
+        scaffold_project(
+            dest_dir,
+            project_name=project_name,
+            module_name=module_name,
+            alloconda_path=alloconda_path,
+            force=force,
+            use_pypi_zig=use_pypi_zig,
+        )
+    except BaseException:
+        if not dest_existed:
+            shutil.rmtree(dest_dir, ignore_errors=True)
+            for directory in created_parents:
+                try:
+                    directory.rmdir()
+                except OSError:
+                    break
+        raise

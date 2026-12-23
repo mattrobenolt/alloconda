@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from alloconda.build_backend import build_sdist, build_wheel
-from alloconda.cli_helpers import read_project_metadata
+from alloconda.cli_helpers import GENERATED_STUB_MARKER, read_project_metadata
 from alloconda.wheel_builder import format_metadata
 
 
@@ -372,6 +372,63 @@ def test_build_sdist_excludes_generated_and_cache_artifacts(tmp_path: Path) -> N
     assert not any("outside" in name for name in names)
     assert not any(member.issym() or member.islnk() for member in members)
     assert all(name.startswith(f"{prefix}/") for name in names)
+
+
+def test_build_sdist_skips_built_artifacts_like_clean_tree(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    write_sdist_project(root)
+    source_files = {
+        "python/demo/helpers.py": "VALUE = 1\n",
+        "python/demo/handwritten.pyi": "# Hand-written stub.\nVALUE: int\n",
+        "python/demo/subpkg/__init__.py": "",
+        "python/demo/subpkg/custom.pyi": "# Hand-written nested stub.\n",
+        "python/demo/manual/__init__.py": "",
+        "python/demo/manual/py.typed": "",
+        "python/demo/manual/stub.pyi": "# Manual stub.\n",
+        "python/demo/namespace/helper.py": "NAMESPACE = True\n",
+    }
+    for relative, content in source_files.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+
+    clean_dir = tmp_path / "clean-dist"
+    clean_name = build_sdist(str(clean_dir), {"project-dir": str(root)})
+    with tarfile.open(clean_dir / clean_name, "r:gz") as tf:
+        clean_names = set(tf.getnames())
+
+    generated_stub = f"{GENERATED_STUB_MARKER}. Do not edit.\n\nvalue: int\n"
+    built_artifacts: dict[str, str | bytes] = {
+        "python/demo/_demo.cpython-315-aarch64-linux-gnu.so": b"\x7fELF",
+        "python/demo/_demo.dylib": b"dylib",
+        "python/demo/_demo.pyi": generated_stub,
+        "python/demo/py.typed": "",
+        "python/demo/subpkg/_sub.cpython-315-x86_64-linux-gnu.so": b"\x7fELF",
+        "python/demo/subpkg/_sub.pyi": generated_stub,
+        "python/demo/subpkg/py.typed": "",
+        "python/demo/namespace/_ns.cpython-315-aarch64-linux-gnu.so": b"\x7fELF",
+        "uv.lock": "version = 1\n",
+    }
+    for relative, content in built_artifacts.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, bytes):
+            path.write_bytes(content)
+        else:
+            path.write_text(content)
+
+    built_dir = tmp_path / "built-dist"
+    built_name = build_sdist(str(built_dir), {"project-dir": str(root)})
+    with tarfile.open(built_dir / built_name, "r:gz") as tf:
+        built_names = set(tf.getnames())
+
+    prefix = "demo-1.2.3"
+    for relative in built_artifacts:
+        assert f"{prefix}/{relative}" not in built_names, relative
+    for relative in source_files:
+        assert f"{prefix}/{relative}" in built_names, relative
+    assert built_names == clean_names
+    assert f"{prefix}/python/demo/manual/py.typed" in built_names
 
 
 def test_build_sdist_honors_config_settings_and_tool_config(
