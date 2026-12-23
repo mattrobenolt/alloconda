@@ -3,6 +3,11 @@
 Alloconda provides a PEP 517 build backend so standard tooling can build wheels,
 editable wheels, and source distributions for your extension.
 
+The examples below use the current `main` CLI. Plain `uvx alloconda` currently
+resolves the older PyPI release `0.0.1a8`, which lacks commands such as `sdist`;
+see the [CLI guide](python-cli.md) for running current `main` from a source
+checkout or pinned git revision until the next release.
+
 ## Build backend setup
 
 Add this to `pyproject.toml`:
@@ -145,6 +150,15 @@ versions your wheels support:
 
 - The `alloconda` CLI and build backend require Python 3.14 or newer.
 - Extensions and wheels target Python 3.11 through 3.15.
+
+`[project] requires-python` in `pyproject.toml` is separate from both of those
+requirements: it controls which Python versions are allowed to install the
+project and its wheels. When `init`/`new` creates `pyproject.toml`, current
+`main` sets `requires-python = ">=3.11"`; existing `pyproject.toml` metadata is
+preserved, and scaffolds created by older releases may have recorded the Python
+that ran the CLI (for example `>=3.15`), which would prevent installing wheels
+on Python 3.11–3.14. Adjust `requires-python` to the versions your project
+supports.
 
 Because the build backend requires Python 3.14+, running `uv sync`, `uv run`, or
 `pip install` under Python 3.11–3.13 can fail while resolving or building
@@ -341,7 +355,11 @@ uses an explicit `content-type` when present; otherwise it is inferred as
 `text/markdown` for `.md`/`.markdown`, `text/x-rst` for `.rst`, and
 `text/plain` for all other extensions. Inline `text` defaults to
 `text/plain`. Missing, unreadable, or non-UTF-8 README files raise a clear
-error.
+error. `twine check --strict` warns when `METADATA` has no long description, so
+set `readme` in `[project]` for distributions you intend to publish; current
+scaffolds write a minimal `README.md` and set `readme = "README.md"` in a
+generated `pyproject.toml`. If an existing `pyproject.toml` lacks `readme`, add
+it before building distributions.
 
 ## License metadata
 

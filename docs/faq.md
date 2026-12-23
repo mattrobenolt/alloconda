@@ -1,5 +1,43 @@
 # FAQ
 
+## Why does plain `uvx alloconda` lack commands shown in the docs?
+
+Plain `uvx alloconda` currently resolves the published PyPI release
+`0.0.1a8`, which predates current `main` commands and flags such as `new`,
+`sdist`, `publish`, `generate-ci`, `cache`, `-v`, and `--use-pypi-zig`. The
+current checkout's `alloconda --version` also prints `0.0.1a8`, so the version
+string alone does not distinguish the stale release from `main`. Until a new
+release is published, run the CLI from the root of a source checkout or a pinned
+git revision:
+
+```bash
+uvx --from ./python/alloconda alloconda --help
+uvx --from 'git+https://github.com/mattrobenolt/alloconda@<commit>#subdirectory=python/alloconda' alloconda --help
+```
+
+## Why does `twine check --strict` fail on a fresh project?
+
+`twine check --strict` treats warnings as errors, including missing
+`long_description` and `long_description_content_type` metadata. Set
+`readme = "README.md"` under `[project]` and keep a README file in the project
+root. Current scaffolds write a minimal `README.md` when one is missing and set
+`readme` when they create `pyproject.toml`; if your existing `pyproject.toml`
+has no `readme` field (for example one from `uv init --bare`) or came from an
+older scaffold, add it before building distributions or running `alloconda
+publish`.
+
+## Which Python version should `requires-python` declare?
+
+The `alloconda` CLI and build backend require Python 3.14+, while the extensions
+and wheels they build target Python 3.11–3.15. `[project] requires-python`
+controls which Python versions can install your project and its wheels; when the
+scaffold creates `pyproject.toml`, current `main` sets it to `>=3.11`, while
+older scaffolds may have written the Python that ran the CLI (for example
+`>=3.15`), which blocks installation on Python 3.11–3.14. Adjust
+`requires-python` to the versions your project supports, and keep building and
+testing with Python 3.14+ as described in
+[Packaging](build-backend.md#python-versions-for-building-and-testing).
+
 ## Why does `alloconda init` run `zig fetch`?
 
 The scaffold adds alloconda as a Zig dependency. By default it fetches

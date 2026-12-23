@@ -37,18 +37,33 @@ wheels from one machine.
 ## Quickstart
 
 Requires `uv`. These instructions describe the current `main` branch; the
-published PyPI release predates the Zig 0.17/Python 3.15 tree, its automatic
-`ziglang` resolution, and the current binding and CLI features. Until a new
-release is published, run the CLI from a source checkout or pin the git
-revision when testing current `main`. On `main`, Zig 0.17 is used from `PATH`
-when present; otherwise the CLI falls back to the `ziglang` PyPI package (or
-`uvx --from ziglang python-zig`), and `alloconda init` adds `alloconda[zig]` to
-`build-system.requires` when no system Zig is found. When `alloconda init` is
-run from a source or git checkout, it pins `build-system.requires` to the
-running revision so build isolation matches the CLI only when that commit is
-reachable from `origin`; if the revision is unpushed or cannot be determined, it
-warns and keeps the plain requirement. A local `--alloconda-path` checkout
-writes a local `file://` build requirement.
+published PyPI release (`0.0.1a8`) predates the Zig 0.17/Python 3.15 tree, its
+automatic `ziglang` resolution, the current binding and CLI features, and the
+`new`, `sdist`, `publish`, `generate-ci`, `cache`, `-v`, and `--use-pypi-zig`
+CLI additions. Plain `uvx alloconda` resolves that older PyPI release, and
+`alloconda --version` prints `0.0.1a8` for both the release and the current
+`main` checkout, so it does not distinguish them. Until a new release is
+published, run current `main` from a source checkout or a pinned git revision:
+
+```bash
+# From the alloconda repository root:
+uvx --from ./python/alloconda alloconda new hello_alloconda
+# Or from anywhere, pinned to a git revision:
+uvx --from 'git+https://github.com/mattrobenolt/alloconda@<commit>#subdirectory=python/alloconda' alloconda new hello_alloconda
+```
+
+On `main`, Zig 0.17 is used from `PATH` when present; otherwise the CLI falls
+back to the `ziglang` PyPI package (or `uvx --from ziglang python-zig`), and
+`alloconda init` adds `alloconda[zig]` to `build-system.requires` when no system
+Zig is found. When `alloconda init` is run from a source or git checkout, it
+pins `build-system.requires` to the running revision so build isolation matches
+the CLI only when that commit is reachable from `origin`; if the revision is
+unpushed or cannot be determined, it warns and keeps the plain requirement. A
+local `--alloconda-path` checkout writes a local `file://` build requirement.
+
+Until a release includes the current CLI, substitute the source checkout or
+pinned git `--from` invocation shown above for plain `uvx alloconda` in these
+commands:
 
 ```bash
 uvx alloconda new hello_alloconda
@@ -58,12 +73,28 @@ uv run python -c "import hello_alloconda; print(hello_alloconda.hello('alloconda
 ```
 
 `alloconda new` creates the project directory, `build.zig`, `build.zig.zon`,
-`src/root.zig`, `python/<project_name>/`, and a basic `pyproject.toml` (or run
-`alloconda init` inside an existing directory; both add the build backend to
-`pyproject.toml`, creating it when missing). `alloconda develop` builds the
-extension and installs the project in editable mode. `alloconda build`,
-`develop`, `wheel`, and `wheel-all` also install the generated `<module>.pyi`
-stub and a `py.typed` marker when the stub was produced by stub generation.
+`src/root.zig`, `python/<project_name>/`, a minimal `README.md`, and a basic
+`pyproject.toml` (or run `alloconda init` inside an existing directory; both
+add the build backend to `pyproject.toml`, creating it when missing, and write
+a minimal `README.md` when none exists). When current `main` generates
+`pyproject.toml`, it sets `[project] requires-python = ">=3.11"` and
+`readme = "README.md"`; `twine check --strict` requires the README metadata.
+If your existing `pyproject.toml` has no `readme` field (for example one from
+`uv init --bare`, or an older scaffold), add `readme = "README.md"` and keep a
+README file; adjust `requires-python` to the Python versions you support.
+`alloconda develop` builds the extension and installs the project in editable
+mode. `alloconda build`, `develop`, `wheel`, and `wheel-all` also install the
+generated `<module>.pyi` stub and a `py.typed` marker when the stub was
+produced by stub generation.
+
+The first `alloconda new` or `alloconda init` on a machine with a cold Zig
+global cache can spend about a minute resolving the project fingerprint and
+warming Zig's cache; repeats on the same machine usually take about a second.
+This time is Zig cache warmup, not the generated project's build cost, and the
+initial cost depends on the host and Zig cache state. Interactive terminals
+show a spinner during long phases; non-interactive and verbose logs show status
+and completion lines plus periodic elapsed-time heartbeat lines. Use `-v` to
+print the underlying commands.
 
 ## Build wheels
 

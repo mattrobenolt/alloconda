@@ -16,9 +16,28 @@ Alloconda is Zig-first Python extensions with cross-compiled wheels.
 The CLI/backend requirement is separate from wheel targets: build with Python
 3.14+ (3.15 recommended) and Zig, then install the built wheels under each
 target Python 3.11–3.15. Running `uv sync` under 3.11–3.13 can fail during build
-isolation because the `alloconda` backend requires Python 3.14+. See the
+isolation because the `alloconda` backend requires Python 3.14+. The
+`[project] requires-python` field controls which Python versions can install
+your project and its wheels; when the scaffold creates `pyproject.toml` on
+current `main`, it sets `requires-python = ">=3.11"`, while older scaffolds may
+have written the CLI's Python (for example `>=3.15`). Existing `pyproject.toml`
+metadata is preserved; adjust it to the versions your project supports. See the
 [packaging guide](https://alloconda.withmatt.com/build-backend.html#python-versions-for-building-and-testing)
 for the recommended build-and-test workflow.
+
+## Current `main` versus PyPI
+
+The published PyPI release is `0.0.1a8` and predates current `main` commands and
+flags documented in this README (`new`, `sdist`, `publish`, `generate-ci`,
+`cache`, `-v`, and `--use-pypi-zig`). `alloconda --version` prints `0.0.1a8` for
+both that release and the current `main` checkout, so it does not distinguish
+them. Until a new release is published, run current `main` from the root of an
+alloconda source checkout or a pinned git revision:
+
+```bash
+uvx --from ./python/alloconda alloconda --help
+uvx --from 'git+https://github.com/mattrobenolt/alloconda@<commit>#subdirectory=python/alloconda' alloconda --help
+```
 
 ## Global Options
 
@@ -211,6 +230,13 @@ Build and install the project in editable mode via `pip install -e .` (or `uv pi
 uvx alloconda develop
 ```
 
+Editable installs do not watch files. After editing `src/root.zig` or other Zig
+sources, rerun `alloconda develop` (or `alloconda build` to rebuild the
+extension in the package directory without reinstalling), then import in a new
+Python process; an extension module already imported in a running process is not
+replaced. `develop` builds in debug mode by default; pass `--release` for an
+optimized build.
+
 Options:
 - `--release`: use `-Doptimize=fast`
 - `--debug`: use `-Doptimize=debug`
@@ -259,12 +285,27 @@ Options:
 If `--alloconda-path` is omitted, alloconda is fetched from GitHub and pinned in
 `build.zig.zon`. Fingerprint resolution and dependency fetching display an
 animated spinner on interactive terminals and single-line status messages in
-non-interactive, CI, and verbose logs.
+non-interactive, CI, and verbose logs; long-running non-interactive steps also
+emit periodic elapsed-time heartbeat lines. On a machine with a cold Zig global
+cache, the first `init` or `new` can spend about a minute warming Zig's cache
+during fingerprint resolution; repeat runs are usually about a second. This
+time is Zig cache warmup, not the generated project's build cost, and the
+initial cost depends on the host and Zig cache state. Pass `-v` to print the
+underlying commands.
 
 If `pyproject.toml` exists, the build backend stanza is added automatically.
 If it does not exist, `init`/`new` creates a basic `pyproject.toml` with
-`[project]` name/version/description/requires-python/dependencies metadata and
-the alloconda build-system and `package-dir` settings.
+`[project]` name/version/description/readme/requires-python/dependencies
+metadata and the alloconda build-system and `package-dir` settings. Both
+commands write a minimal `README.md` when one is missing; when the scaffold
+creates `pyproject.toml`, current `main` sets
+`[project] readme = "README.md"` and `requires-python = ">=3.11"`. If an
+existing `pyproject.toml` lacks a `readme` field (for example from
+`uv init --bare`), add `readme = "README.md"` before building distributions
+because `twine check --strict` and `alloconda publish` require long-description
+metadata. Existing `requires-python` metadata is preserved; adjust it to the
+versions your project supports (older scaffolds may have recorded the CLI's
+Python, for example `>=3.15`).
 For released installs, `build-system.requires` uses `alloconda` (or
 `alloconda[zig]` when no system Zig is on `PATH`) from PyPI. When `alloconda`
 is running from a source or git checkout (detected through PEP 610
@@ -313,9 +354,12 @@ missing/extra files, and unsafe paths are errors; missing hashes are warnings.
 
 `--verify` exits non-zero on validation errors. `--json` emits a single object
 for one wheel or an array for multiple wheels with sorted keys, including
-`metadata`, `wheel_tags`, `filename_tags`, `dist_info_files`, `extension_files`,
-`record_entries`, `record_verified`, `valid`, `errors`, and `warnings`.
-`inspect-lib` accepts `--module`, `--package-dir`, and `--json`.
+`extension_suffix`, `metadata`, `wheel_tags`, `filename_tags`, `dist_info_files`,
+`extension_files`, `record_entries`, `record_verified`, `valid`, `errors`, and
+`warnings`. For a wheel, `extension_suffix` is derived from the extension file
+stored in the archive, so a cross-built wheel reports its target suffix rather
+than the host suffix; `inspect-lib` reports the host suffix. `inspect-lib`
+accepts `--module`, `--package-dir`, and `--json`.
 
 ### `alloconda python fetch`
 
@@ -467,10 +511,13 @@ settings as wheel builds.
 `alloconda publish` builds wheels with `alloconda wheel-all` and an sdist with
 `alloconda sdist` (unless `--skip-build` or `--no-sdist`), verifies them with
 `twine check --strict`, and uploads with `uv publish` when available or `twine
-upload` otherwise. Use `--yes` for non-interactive uploads and pass tokens via
-`UV_PUBLISH_TOKEN` or `TWINE_USERNAME=__token__`/`TWINE_PASSWORD`; secrets are
-never printed. `alloconda generate-ci` emits a ready-to-use GitHub Actions
-workflow with pinned actions and a PyPI trusted-publishing job.
+upload` otherwise. `twine check --strict` requires README metadata: current
+scaffolds write `README.md` and, when creating `pyproject.toml`, set
+`[project] readme = "README.md"`; add the field if your existing
+`pyproject.toml` lacks it. Use `--yes` for non-interactive uploads and pass
+tokens via `UV_PUBLISH_TOKEN` or `TWINE_USERNAME=__token__`/`TWINE_PASSWORD`;
+secrets are never printed. `alloconda generate-ci` emits a ready-to-use GitHub
+Actions workflow with pinned actions and a PyPI trusted-publishing job.
 
 PyPI trusted publishing uses OIDC and works best in CI (for example the
 `pypa/gh-action-pypi-publish` job generated by `generate-ci`); API tokens are
@@ -529,9 +576,9 @@ Use `build-step` to run a specific Zig build step (e.g. `lib` runs `zig build li
 
 On the current `main` tree, the CLI resolves Zig in this order: system `zig`
 from `PATH`, an installed `ziglang` PyPI package, then
-`uvx --from ziglang python-zig`. The published PyPI release predates this
-automatic resolution and the recent binding and CLI features; run the CLI from
-a source checkout or pin a git revision to exercise current `main`.
+`uvx --from ziglang python-zig`. The published PyPI release (`0.0.1a8`)
+predates this automatic resolution and the recent binding and CLI features; see
+the version note above for running current `main`.
 
 To force the `ziglang` PyPI package, install it with:
 

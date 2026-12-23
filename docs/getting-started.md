@@ -11,10 +11,16 @@ This tutorial creates a tiny extension module that exposes `hello(name)`.
 - Network access for `zig fetch` (or pass `--alloconda-path`).
 
 These instructions describe the current `main` branch; the published PyPI
-release predates the Zig 0.17/Python 3.15 tree, its automatic `ziglang`
-resolution, and recent binding and CLI features. Until a new release is
-published, run the CLI from a source checkout or pin the git revision when
-testing current `main`.
+release (`0.0.1a8`) predates the Zig 0.17/Python 3.15 tree, its automatic
+`ziglang` resolution, `new`/`sdist`/`publish`/`generate-ci`, and recent binding
+and CLI features. Plain `uvx alloconda` resolves that older release, and
+`alloconda --version` prints `0.0.1a8` for both it and the current `main`
+checkout, so it does not distinguish them. Until a new release is published, run
+the CLI from the root of a source checkout
+(`uvx --from ./python/alloconda alloconda ...`) or pin a git revision
+(`uvx --from 'git+https://github.com/mattrobenolt/alloconda@<commit>#subdirectory=python/alloconda' alloconda ...`).
+The examples below write `uvx alloconda`; substitute the source or pinned git
+invocation when following current `main`.
 
 ## 1) Initialize a Python project (uv)
 
@@ -56,8 +62,32 @@ requirement; released installs keep the plain PyPI `alloconda` requirement.
 - `build.zig`
 - `build.zig.zon`
 - `src/root.zig`
+- `README.md` (a minimal file, when one does not already exist)
 
 The default module name is `_<project_name>` (so `_hello_alloconda` here).
+
+Current `alloconda init` and `alloconda new` write a minimal `README.md` when
+one is missing. When they create `pyproject.toml`, current `main` sets
+`[project] readme = "README.md"` and `[project] requires-python = ">=3.11"`.
+The `readme` metadata is required for `twine check --strict` and
+`alloconda publish` to pass their distribution checks. If your
+`pyproject.toml` already exists without a `readme` field (for example one
+created by `uv init --bare`) or came from an older release, add
+`readme = "README.md"` under `[project]` and keep a README file before
+publishing. Existing `requires-python` metadata is preserved; adjust it to the
+Python versions your project supports. That field controls installation and
+wheel `Requires-Python`, separate from the Python 3.14+ requirement of the
+`alloconda` CLI and build backend.
+
+Scaffolding resolves a project fingerprint and fetches the alloconda Zig
+dependency. On a machine with a cold Zig global cache, the first `alloconda
+init` or `alloconda new` can spend about a minute warming Zig's cache; repeat
+runs on the same machine usually take about a second. This time is Zig cache
+warmup, not the generated project's build cost, and the initial cost depends on
+the host and Zig cache state. Interactive terminals show a spinner during the
+long phase; non-interactive and verbose logs show status and completion lines
+plus periodic elapsed-time heartbeat lines. Pass `-v` (`uvx alloconda -v new ...`)
+to print the underlying commands.
 
 ## 3) Verify the Python package
 
@@ -98,7 +128,63 @@ uv run python -c "import hello_alloconda; print(hello_alloconda.hello('alloconda
 Open `src/root.zig` and add new functions or classes using `py.function`,
 `py.method`, and `py.Class`. The next chapters show the available patterns.
 
-## 6) Cross-compile your first wheel matrix
+After editing, rebuild and reinstall before importing the change. Editable
+installs do not watch source files:
+
+```bash
+uvx alloconda develop
+uv run python -c "import hello_alloconda; print(hello_alloconda.hello('alloconda'))"
+```
+
+`alloconda develop` rebuilds the extension (debug by default; pass `--release`
+for an optimized build), refreshes the generated stub, and reinstalls the
+editable package. `alloconda build` rebuilds the extension in the package
+directory without reinstalling; use it if the project environment already
+imports the package and you only need the updated extension. Import in a new
+Python process after rebuilding, because an extension module that was already
+imported in a running process is not replaced.
+
+## 6) Test and check types
+
+A quick smoke check in the project environment:
+
+```bash
+uv run python -c "import hello_alloconda; assert hello_alloconda.hello('alloconda') == 'alloconda'"
+```
+
+The scaffold does not include tests or configure a linter or test runner; add
+your own tests and development dependencies for the tools you prefer, such as
+`pytest` and `ruff`. A minimal test file, for example `tests/test_smoke.py`:
+
+```python
+import hello_alloconda
+
+
+def test_hello():
+    assert hello_alloconda.hello("alloconda") == "alloconda"
+```
+
+To test the packaged artifact rather than the source tree, build a wheel with
+Python 3.15, install it into a clean environment without dependencies, and run
+pytest. Adjust the install step for your project's runtime and test
+dependencies:
+
+```bash
+uvx --python 3.15 alloconda wheel
+uv venv --python 3.15 .venv-test
+uv pip install --python .venv-test/bin/python --no-deps dist/*.whl
+uv pip install --python .venv-test/bin/python pytest
+.venv-test/bin/python -m pytest
+```
+
+The generated `<module>.pyi` stub and `py.typed` marker installed by `build` and
+`develop` also let type checkers such as mypy or ty validate code that imports
+the extension. See
+[Packaging](build-backend.md#python-versions-for-building-and-testing) for the
+wheel-matrix test workflow that builds with Python 3.15 and tests each target
+Python 3.11–3.15.
+
+## 7) Cross-compile your first wheel matrix
 
 Alloconda can build a multi-platform wheel matrix from one machine. Start with a
 dry run to see the matrix:
@@ -121,6 +207,8 @@ cross-compilation and publishing chapters.
 Build wheels with Python 3.15 and Zig, then install and test each built wheel
 under its target Python 3.11–3.15. Running `uv sync` or building under Python
 3.11–3.13 can fail during build isolation because the `alloconda` build backend
-requires Python 3.14+. See
+requires Python 3.14+. Also check `[project] requires-python` in
+`pyproject.toml`: it controls which Python versions can install the project and
+its wheels, independently of the target selected with `--python-version`. See
 [Packaging](build-backend.md#python-versions-for-building-and-testing) for a
 GitHub Actions test matrix example.

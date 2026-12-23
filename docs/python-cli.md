@@ -5,8 +5,26 @@ guide assumes you run it via `uvx`. The CLI and build backend require Python
 3.14 or newer; the extensions and wheels it builds can target Python 3.11–3.15.
 Run `uv sync` and the CLI under Python 3.14+ (3.15 is recommended), and test
 built wheels with each target Python; running `uv sync` under Python 3.11–3.13
-can fail during build isolation. See [Packaging](build-backend.md) for the
-recommended build-and-test workflow.
+can fail during build isolation. `[project] requires-python` in
+`pyproject.toml` controls which Python versions can install your project and
+its wheels; a generated scaffold sets it to `>=3.11`, separate from the CLI and
+build backend's Python 3.14+ requirement. See [Packaging](build-backend.md) for
+the recommended build-and-test workflow.
+
+**Version note:** Plain `uvx alloconda` currently resolves the published PyPI
+release `0.0.1a8`, which predates `new`, `sdist`, `publish`, `generate-ci`,
+`cache`, `-v`, and `--use-pypi-zig`. `alloconda --version` prints `0.0.1a8` for
+both that release and the current `main` checkout, so it does not distinguish
+them. To follow this guide against current `main`, run the CLI from the root of
+an alloconda source checkout or a pinned git revision:
+
+```bash
+uvx --from ./python/alloconda alloconda --help
+uvx --from 'git+https://github.com/mattrobenolt/alloconda@<commit>#subdirectory=python/alloconda' alloconda --help
+```
+
+The examples below write `uvx alloconda`; substitute the source or git
+invocation above until a release includes the documented commands.
 
 ## Running via uvx
 
@@ -18,18 +36,31 @@ uvx alloconda wheel
 uvx alloconda wheel-all --python-version 3.15 --include-musllinux
 ```
 
+Until a new release is published, use the source or pinned git `--from` form
+shown above rather than plain `uvx alloconda` to run current `main`.
+
 ## Scaffold
 
 ```bash
 uvx alloconda init --name hello_alloconda
 ```
 
-`alloconda init` creates `build.zig`, `build.zig.zon`, `src/root.zig`, and a
+`alloconda init` creates `build.zig`, `build.zig.zon`, `src/root.zig`, a
+minimal `README.md` when one is missing, and a
 `python/<project_name>/__init__.py` package directory. If a `pyproject.toml`
 exists, it adds the `build-system` and `[tool.alloconda] package-dir` entries;
 if one is missing, `alloconda init` creates a basic `pyproject.toml` with
 `[project]` metadata, `requires-python`, an empty dependency list, and the
-alloconda build backend. Pass `--alloconda-path` to use a local alloconda
+alloconda build backend. Current `main` scaffolds write a minimal `README.md`
+when one is missing and, when they create `pyproject.toml`, set
+`[project] readme = "README.md"` and `requires-python = ">=3.11"`. If your
+`pyproject.toml` already exists without a `readme` field (for example one
+created by `uv init --bare`) or came from an older release, add a `README.md`
+and `readme = "README.md"` before publishing because `twine check --strict` and
+`alloconda publish` require long-description metadata. Existing
+`requires-python` metadata is preserved; older scaffolds may have recorded the
+Python that ran the CLI (for example `>=3.15`), so lower it if your project
+supports Python 3.11–3.14. Pass `--alloconda-path` to use a local alloconda
 checkout instead of fetching.
 
 To create the project directory and scaffold it in one command, use
@@ -48,7 +79,13 @@ unless `--force` is passed. Options mirror `init`: `--name`, `--module-name`,
 While resolving the project fingerprint and fetching the alloconda dependency,
 `init` and `new` show an animated spinner on interactive terminals and
 single-line status messages (with completion lines) in non-interactive, CI, and
-verbose logs.
+verbose logs; long-running non-interactive steps also emit periodic
+elapsed-time heartbeat lines. On a machine with a cold Zig global cache, the
+first `init` or `new` can spend about a minute warming Zig's cache during
+fingerprint resolution; repeat runs are usually about a second. This time is Zig
+cache warmup, not the generated project's build cost, and the initial cost
+depends on the host and Zig cache state. Pass `-v` (for example
+`uvx alloconda -v new ...`) to print the underlying commands.
 
 For a released alloconda install, the generated `[build-system] requires` is
 `alloconda` (or `alloconda[zig]` when no system Zig is on `PATH`). When
@@ -128,6 +165,53 @@ uvx alloconda develop
 ```
 
 Performs an editable install via `pip install -e .` (or `uv pip` if available).
+`develop` builds the extension (debug by default; pass `--release` for an
+optimized build), installs it into the source package directory, refreshes the
+generated stub, and reinstalls the editable package once.
+
+Editable installs do not watch files. After editing `src/root.zig` or other Zig
+sources, rerun `alloconda develop` (or `alloconda build` to rebuild the
+extension in the package directory without reinstalling), then re-import in a
+new Python process:
+
+```bash
+uvx alloconda develop
+uv run python -c "import hello_alloconda; print(hello_alloconda.hello('alloconda'))"
+```
+
+An extension module that was already imported in a running Python process is
+not replaced by a rebuild.
+
+## Testing and type checking
+
+The scaffold does not include tests or configure a linter or test runner. Add
+your own tests and development dependencies for the tools you prefer (for
+example `pytest` for tests and `ruff` for linting). A quick smoke check in the
+project environment:
+
+```bash
+uv run python -c "import hello_alloconda; assert hello_alloconda.hello('alloconda') == 'alloconda'"
+```
+
+To test the packaged artifact rather than the source tree, add tests under
+`tests/` (see the [tutorial](getting-started.md#6-test-and-check-types) for a
+minimal example), build a wheel with Python 3.15, install it into a clean
+environment without dependencies, and run pytest. Adjust the install step for
+your project's runtime and test dependencies:
+
+```bash
+uvx --python 3.15 alloconda wheel
+uv venv --python 3.15 .venv-test
+uv pip install --python .venv-test/bin/python --no-deps dist/*.whl
+uv pip install --python .venv-test/bin/python pytest
+.venv-test/bin/python -m pytest
+```
+
+`build` and `develop` install the generated `<module>.pyi` stub and a `py.typed`
+marker, so type checkers such as mypy or ty can validate a consumer against the
+generated types. See
+[Packaging](build-backend.md#python-versions-for-building-and-testing) for the
+wheel matrix and testing each target Python 3.11–3.15.
 
 ## Wheels
 
@@ -217,7 +301,11 @@ and builds an sdist with `alloconda sdist`, then verifies the files with
 `twine check --strict` (using `twine` or `uvx twine`) and uploads them with
 `uv publish` when available or `twine upload` otherwise. It respects
 `[tool.alloconda]` settings such as `python-version`, `targets`, `abi3`,
-`out-dir`, and `publish-sdist`.
+`out-dir`, and `publish-sdist`. `twine check --strict` requires
+long-description metadata, so `[project] readme` must reference an existing
+README; current scaffolds write `README.md` and set `readme = "README.md"` in
+a generated `pyproject.toml` (add it if your existing `pyproject.toml` lacks
+it).
 
 Options:
 - `--repository` / `--repository-url`: index name (for example `pypi` or
@@ -256,6 +344,13 @@ artifact, and PyPI trusted-publishing steps. Options:
 - `--publish/--no-publish`: include or omit the trusted-publishing job
 - `--force`: overwrite an existing workflow file (refused without `--force`)
 
+With `--no-publish`, the generated workflow only builds and checks
+distributions, so no PyPI trusted-publisher configuration is needed. The
+generated build steps invoke `uvx ... alloconda ...` without a `--from` pin,
+which requires a released `alloconda` version containing `wheel-all` and
+`sdist`; see the version note at the top of this guide if you are using current
+`main` before the next release.
+
 ## Inspect
 
 ```bash
@@ -284,7 +379,9 @@ emits a single JSON object for one wheel or a JSON array for multiple wheels.
 Keys include `wheel`, `extension_suffix`, `metadata`, `wheel_tags`,
 `filename_tags`, `dist_info_dir`, `dist_info_files`, `extension_files`,
 `record_entries`, `record_verified`, `valid`, `errors`, and `warnings`; keys are
-sorted for stable output.
+sorted for stable output. For a wheel, `extension_suffix` is derived from the
+extension file stored in the archive, so a cross-built wheel reports its target
+suffix rather than the host suffix; `inspect-lib` reports the host suffix.
 
 ## Python headers for cross builds
 

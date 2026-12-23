@@ -4,6 +4,21 @@ Alloconda can build, verify, and upload distributions in one step with
 `alloconda publish`, or you can build and upload the pieces manually with
 `alloconda wheel-all`/`alloconda sdist`, `twine`, and a CI workflow.
 
+**Version note:** The current PyPI release (`0.0.1a8`) predates `publish`,
+`generate-ci`, and `sdist`, and plain `uvx alloconda` resolves that older
+release. `alloconda --version` prints `0.0.1a8` for both that release and the
+current `main` checkout, so it does not distinguish them. To use the commands
+in this guide against current `main` before the next release, run the CLI from
+the root of a source checkout or a pinned git revision:
+
+```bash
+uvx --from ./python/alloconda alloconda publish --help
+uvx --from 'git+https://github.com/mattrobenolt/alloconda@<commit>#subdirectory=python/alloconda' alloconda publish --help
+```
+
+The examples below write `uvx alloconda ...`; substitute the source or pinned
+git invocation above until a release includes these commands.
+
 There are two different publishing stories in this repository:
 
 - **The `alloconda` package itself** is the pure-Python CLI and build backend
@@ -44,7 +59,15 @@ What it does:
    Builds an sdist with `alloconda sdist` as well unless `--no-sdist` or
    `publish-sdist = false` is set.
 3. Checks `*.whl` and `*.tar.gz` files in the distribution directory unless
-   `--skip-check` is passed.
+   `--skip-check` is passed. `twine check --strict` requires long-description
+   metadata from `[project] readme` (typically `readme = "README.md"` and a
+   README file in the project root). Current scaffolds write a minimal
+   `README.md` when missing and set `readme = "README.md"` in a generated
+   `pyproject.toml`; if an existing `pyproject.toml` lacks `readme` (for
+   example one from `uv init --bare`), add it before publishing. Otherwise the
+   check reports missing `long_description` /
+   `long_description_content_type` warnings and `alloconda publish` exits
+   before upload.
 4. Confirms the upload unless `--yes` is passed. In non-interactive mode
    (CI, scripts, agents), `--yes` is required; without it the command exits
    with a clear error instead of prompting indefinitely.
@@ -151,9 +174,17 @@ Options:
 - `--force`: overwrite an existing workflow file. Without `--force`, an existing
   file is left untouched and the command exits with an error.
 
-After generating, configure the PyPI trusted publisher with the workflow
-filename (for example `publish.yml`) and environment name `pypi`, or remove the
-`publish` job and upload with `alloconda publish`/tokens instead.
+The generated build steps invoke `uvx --python 3.15 alloconda ...` without a
+`--from` pin, so they require a released `alloconda` version that includes
+`wheel-all` and `sdist`. The current PyPI release (`0.0.1a8`) predates `sdist`;
+until a new release is published, edit the generated workflow to run the CLI
+from a source checkout or pinned git revision, or use your own workflow.
+
+After generating with the default publish job, configure the PyPI trusted
+publisher with the workflow filename (for example `publish.yml`) and
+environment name `pypi`, or remove the `publish` job and upload with `alloconda
+publish`/tokens instead. With `--no-publish`, the workflow only builds and
+checks distributions, so no trusted-publisher configuration is needed.
 
 ## Build and verify wheels
 
@@ -200,7 +231,11 @@ and targets under `[tool.alloconda]` in `pyproject.toml`; see
 The `alloconda` CLI and build backend require Python 3.14+ (3.15 is
 recommended), while extension wheels target Python 3.11–3.15. Build wheels with
 Python 3.15 and Zig, then install and test each built wheel under its target
-Python rather than building under Python 3.11–3.13. See [Python versions for
+Python rather than building under Python 3.11–3.13. `[project] requires-python`
+controls which Python versions can install your project and its wheels;
+generated scaffolds set it to `>=3.11` (adjust it if your project supports
+other versions, or if an older scaffold wrote the active Python, for example
+`>=3.15`). See [Python versions for
 building and testing](build-backend.md#python-versions-for-building-and-testing)
 for a GitHub Actions test matrix example.
 
@@ -210,9 +245,15 @@ Verify distribution metadata and README rendering before uploading:
 uvx twine check --strict dist/*
 ```
 
-`--strict` treats warnings as errors. Validate and test the exact files in
-`dist/` that you are about to upload: PyPI does not allow replacing a file for a
-version once it has been uploaded.
+`--strict` treats warnings as errors, including warnings for a missing long
+description. The built `METADATA` and `PKG-INFO` therefore need a README: set
+`readme = "README.md"` under `[project]` and keep the file in the project root
+(current scaffolds write the file and set `readme` when creating
+`pyproject.toml`; add both to an existing project that lacks them). Without it,
+the check fails with `long_description`/`long_description_content_type`
+warnings. Validate and test the exact files in `dist/` that you are about to
+upload: PyPI does not allow replacing a file for a version once it has been
+uploaded.
 
 ## Authentication
 
