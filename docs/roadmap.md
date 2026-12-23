@@ -72,80 +72,66 @@ complete:
   port drove many of the alloconda capabilities listed above.
 - Windows support has been removed; the toolkit targets macOS and Linux only.
 
-Alloconda remains alpha software: the API may change, and the open issues below
-capture the main remaining gaps.
+Alloconda is still alpha software: the current release is a prerelease
+(`0.0.1a9`), and the API and CLI may change until `0.1.0` ships. Open work is
+scoped in the [0.1.0 milestone](https://github.com/mattrobenolt/alloconda/milestone/4)
+rather than tracked as an undifferentiated backlog.
 
-## Milestones
+## Milestone 0.1.0
 
-GitHub milestones use these titles and group the open work below. Most of the
-work in earlier milestones has landed; the remaining open issues are listed,
-with completed items noted.
+`0.1.0` is the first non-prerelease release. The earlier `0.2: Binding core
+parity`, `0.3: Async and interop`, and `0.4: Toolkit and distribution`
+milestones are complete and closed; their landed work is summarized above,
+and remaining work is consolidated under `0.1.0`.
 
-### 0.2: Binding core parity
+### Remaining blockers
 
-Landed: allocators ([#2](https://github.com/mattrobenolt/alloconda/issues/2)),
-default arguments ([#3](https://github.com/mattrobenolt/alloconda/issues/3)),
-variadic and keyword-only arguments plus struct-based options parameters
-([#4](https://github.com/mattrobenolt/alloconda/issues/4),
-[#58](https://github.com/mattrobenolt/alloconda/issues/58)), properties
-([#5](https://github.com/mattrobenolt/alloconda/issues/5)), GIL release
-([#8](https://github.com/mattrobenolt/alloconda/issues/8)), custom exceptions
-([#24](https://github.com/mattrobenolt/alloconda/issues/24)), payload
-lifecycle/GC hooks
-([#42](https://github.com/mattrobenolt/alloconda/issues/42)), no-dict/slots
-classes ([#56](https://github.com/mattrobenolt/alloconda/issues/56)), and most
-of the conversion work in
-[#7](https://github.com/mattrobenolt/alloconda/issues/7).
-
-Open:
-
+- [#55 Split owned and borrowed object types](https://github.com/mattrobenolt/alloconda/issues/55):
+  `py.Object` and container wrappers still mix borrowed and owned references in
+  one type. `deinit()` on a borrowed wrapper is only a runtime no-op; missing
+  `incref()` calls and wrong-owner `deinit()` calls are not compile-time errors.
+- [#12 Multi-phase module init (PEP 489)](https://github.com/mattrobenolt/alloconda/issues/12):
+  modules still use single-phase initialization; multi-phase initialization and
+  subinterpreter support are not implemented. Nested submodules are plain
+  module objects created eagerly during the parent's single-phase
+  initialization, with no `__path__`, import specs, or lazy loading.
 - [#7 Richer type conversions](https://github.com/mattrobenolt/alloconda/issues/7):
   tuple, fixed array, slice, and struct/dict conversions and `py.fromPyAlloc`
   have landed. Remaining: opt-in `[]u8`/`[]const u8` ↔ `bytes` mappings (keeping
   the current `str` default) and recursive allocation for nested slices inside
-  arrays, tuples, and structs.
-- [#12 Multi-phase module init (PEP 489)](https://github.com/mattrobenolt/alloconda/issues/12):
-  investigate multi-phase module initialization for subinterpreter
-  compatibility.
-- [#55 Split owned and borrowed object types](https://github.com/mattrobenolt/alloconda/issues/55):
-  separate compile-time owned and borrowed references; `py.Object` still mixes
-  both, and `deinit()` on a borrowed wrapper is only a runtime no-op. This
-  issue is not currently assigned to a milestone.
+  arrays, tuples, and structs (currently converted field by field with
+  `py.fromPyAlloc`).
 
-### 0.3: Async and interop
+### Exit criteria
 
-Landed: buffer protocol slots
-([#39](https://github.com/mattrobenolt/alloconda/issues/39)), typed
-call-boundary IO adapters
-([#47](https://github.com/mattrobenolt/alloconda/issues/47)), nested
-submodules ([#27](https://github.com/mattrobenolt/alloconda/issues/27)),
-async protocol slots (`__await__`, `__aiter__`, `__anext__`;
-[#26](https://github.com/mattrobenolt/alloconda/issues/26)), and the pgz
-consumer proof
-([#49](https://github.com/mattrobenolt/alloconda/issues/49)): pgz's binding
-is a standalone alloconda module on pgz main with 51/51 tests passing, zero
-raw `c.Py*` calls, and benchmark parity.
+`0.1.0` ships when:
 
-Open:
+- All three blockers ([#55](https://github.com/mattrobenolt/alloconda/issues/55),
+  [#12](https://github.com/mattrobenolt/alloconda/issues/12),
+  [#7](https://github.com/mattrobenolt/alloconda/issues/7)) are closed.
+- An API stability and deprecation policy is documented, and the `alloconda`
+  package classifier is moved off `Development Status :: 3 - Alpha`.
+- The full Python 3.11–3.15 CI matrix is green.
+- ABI3 builds are verified.
+- The release workflow and a fresh new-user experience (NUX) run against the
+  released `uvx alloconda` pass.
 
-- Async support remains protocol slots only: there is no async runtime or event
-  loop integration, and `am_send` / async generators are not implemented.
+## After 0.1.0 (pre-1.0.0)
 
-### 0.4: Toolkit and distribution
+These gaps are documented but are not blockers for `0.1.0`; they will be
+scheduled after it ships, with priority guided by adoption and feedback:
 
-All issues assigned to this milestone have landed: stub generation
-([#9](https://github.com/mattrobenolt/alloconda/issues/9)), opt-in ABI3
-stable-ABI wheels ([#10](https://github.com/mattrobenolt/alloconda/issues/10)),
-publish workflow docs
-([#11](https://github.com/mattrobenolt/alloconda/issues/11)), automated PyPI
-releases from GitHub Actions
-([#14](https://github.com/mattrobenolt/alloconda/issues/14)), and removal of
-Windows support ([#15](https://github.com/mattrobenolt/alloconda/issues/15)).
-Additional toolkit work in the same area has also landed: `alloconda sdist`
-([#54](https://github.com/mattrobenolt/alloconda/issues/54)), `publish`,
-`generate-ci`, and `new`, source-checkout pinning in `init`
-([#57](https://github.com/mattrobenolt/alloconda/issues/57)), and expanded
-`inspect` wheel validation.
+- Async support beyond protocol slots: there is no async runtime or event-loop
+  integration, and `am_send` / async generators are not implemented.
+- Windows: not supported; the toolkit targets macOS and Linux (manylinux and
+  musllinux) only.
+- ABI3 limitations: stable-ABI wheels are opt-in with a Python 3.11 minimum,
+  and the documented limited-API limitations apply to direct `py.c`/`py.ffi.c`
+  use, `__del__` finalization, and pickling classes with `__del__` or inline
+  payloads. See
+  [Packaging](build-backend.md#stable-abi-abi3-wheels).
+- Adoption and feedback: adoption is early compared with PyO3 and maturin, and
+  post-0.1.0 priorities will follow consumer feedback and issues.
 
 ## Tracking and contributing
 

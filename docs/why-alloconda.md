@@ -190,8 +190,13 @@ the capabilities above into alloconda.
 
 ## Current gaps
 
-Alloconda is alpha software, and the binding API and CLI may still change. The
-notable gaps, with the relevant issues where one exists:
+Alloconda is still alpha software until `0.1.0` ships: the binding API and CLI
+may still change, and the current release is a prerelease (`0.0.1a9`). The
+remaining work is scoped in the
+[0.1.0 milestone](https://github.com/mattrobenolt/alloconda/milestone/4) rather
+than tracked as an undifferentiated backlog.
+
+### 0.1.0 release blockers
 
 - Rich type conversions ([#7](https://github.com/mattrobenolt/alloconda/issues/7)):
   tuple, fixed array, slice, and struct/dict conversions and `py.fromPyAlloc`
@@ -208,6 +213,12 @@ notable gaps, with the relevant issues where one exists:
   subinterpreter support are not implemented. Nested submodules are plain module
   objects created eagerly during the parent's single-phase initialization, with
   no `__path__`, import specs, or lazy loading.
+
+### Documented gaps after 0.1.0
+
+These are not blockers for `0.1.0`; they remain documented gaps that will be
+scheduled after it ships, prioritized by adoption and feedback:
+
 - Async support: protocol slots (`__await__`, `__aiter__`, `__anext__`)
   are implemented and asyncio integration works through normal Python calls, but
   there is no async runtime or event-loop integration, and `am_send` / async
@@ -218,8 +229,9 @@ notable gaps, with the relevant issues where one exists:
   documented limited-API limitations apply to direct `py.c`/`py.ffi.c` use,
   `__del__` finalization, and pickling classes with `__del__` or inline
   payloads. See [Packaging](build-backend.md#stable-abi-abi3-wheels).
-- Maturity: the project is alpha, the API may change, and adoption is early
-  compared with PyO3 and maturin.
+- Adoption and maturity: adoption is early compared with PyO3 and maturin, and
+  post-0.1.0 priorities will be guided by feedback from users and downstream
+  projects.
 
 Keep these gaps in mind when evaluating the project; if a missing feature is a
 blocker, open an issue or comment on the existing one with your use case.
@@ -256,10 +268,15 @@ and Linux.
 It is not yet a drop-in replacement for a mature PyO3/maturin project that
 needs Windows wheels, an async runtime integration (`am_send`, async
 generators), multi-phase initialization or subinterpreter support, or a broad
-library of automatic conversions. The owned/borrowed reference split is still
-open, ABI3 and stub generation have documented limitations, and the API is still
-alpha. The roadmap tracks the work intended to close the remaining gaps; the
-issue tracker is where the details live.
+library of automatic conversions. The three remaining
+[0.1.0 milestone](https://github.com/mattrobenolt/alloconda/milestone/4)
+blockers are the owned/borrowed reference split
+([#55](https://github.com/mattrobenolt/alloconda/issues/55)), multi-phase
+initialization ([#12](https://github.com/mattrobenolt/alloconda/issues/12)), and
+the remaining conversions ([#7](https://github.com/mattrobenolt/alloconda/issues/7));
+the API remains alpha until `0.1.0` ships. ABI3 and stub generation have
+documented limitations, and [Roadmap](roadmap.md) covers the path to `0.1.0`
+and post-0.1.0 work; the issue tracker is where the details live.
 
 ## Where to go next
 
