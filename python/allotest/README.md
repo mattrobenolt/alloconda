@@ -13,6 +13,7 @@ across Python versions and platforms.
 | File | Coverage |
 |------|----------|
 | `test_basic.py` | Function binding, argument parsing, type conversions |
+| `test_options.py` | Struct-based `options_param` keyword arguments, defaults, and errors |
 | `test_types.py` | List, Dict, Tuple, and Bytes operations |
 | `test_errors.py` | All exception types and error mapping |
 | `test_exceptions.py` | Custom exception registration, instances, and unregistered safety |

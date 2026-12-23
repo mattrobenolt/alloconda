@@ -162,6 +162,19 @@ pub const MethodOptions = struct {
     /// `.args = &.{ "a", "/", "b", "*", "c", "**kwargs" }` binds
     /// `fn(a, b, c, kwargs)` like `def f(a, /, b, *, c, **kwargs)`.
     args: ?[]const [:0]const u8 = null,
+    /// Treat the trailing Python-visible handler parameter as an options
+    /// struct. When true, the handler's last parameter (after `self`/`cls`
+    /// and `py_self` receivers) must be a named struct; its non-`comptime`
+    /// fields become keyword-only Python arguments in declaration order.
+    ///
+    /// Field types drive `fromPy` conversion, Zig field defaults supply
+    /// Python defaults, and optional fields without a default default to
+    /// `None`. `.args`, `.defaults`, signature markers, and variadic captures
+    /// continue to describe the fixed parameters before the options struct;
+    /// `**kwargs` captures keywords not matched by fixed parameters or
+    /// options fields. The options struct is built from the supplied keywords
+    /// (or field defaults) and appended to the handler arguments.
+    options_param: bool = false,
     /// Default values for trailing named parameters, excluding `self`/`cls`,
     /// `py_self`, and variadic capture parameters. The array maps to the last
     /// `defaults.len` named parameters in declaration order (including
@@ -662,7 +675,7 @@ pub fn callSlotFromSpec(
 
     const func = spec.func;
     const options = spec.options;
-    validateArgNames(func, options.args, kind, options.py_self);
+    validateArgNames(func, options.args, kind, options.py_self, options.options_param);
     validateDefaultsFor(
         func,
         options.args,
@@ -670,9 +683,18 @@ pub fn callSlotFromSpec(
         kind,
         options.py_self,
         options.name orelse "__call__",
+        options.options_param,
     );
 
-    const Wrapper = CallWrapperType(func, options.args, options.defaults, true, options.py_self, layout);
+    const Wrapper = CallWrapperType(
+        func,
+        options.args,
+        options.defaults,
+        true,
+        options.py_self,
+        options.options_param,
+        layout,
+    );
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -684,7 +706,14 @@ pub fn newSlotFromSpec(
     comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateNewSpec(Func, kind, spec, "__new__");
-    const Wrapper = NewWrapperType(spec.func, spec.options.args, spec.options.defaults, spec.options.py_self, layout);
+    const Wrapper = NewWrapperType(
+        spec.func,
+        spec.options.args,
+        spec.options.defaults,
+        spec.options.py_self,
+        spec.options.options_param,
+        layout,
+    );
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -708,7 +737,14 @@ pub fn initSlotFromSpec(
     comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateInitSpec(Func, kind, spec, "__init__");
-    const Wrapper = InitWrapperType(spec.func, spec.options.args, spec.options.defaults, spec.options.py_self, layout);
+    const Wrapper = InitWrapperType(
+        spec.func,
+        spec.options.args,
+        spec.options.defaults,
+        spec.options.py_self,
+        spec.options.options_param,
+        layout,
+    );
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -1080,15 +1116,24 @@ fn buildMethodDef(
 
     const name = options.name orelse cstr(field_name);
     const include_self = kind.includesSelf();
-    validateArgNames(func, options.args, kind, options.py_self);
-    validateDefaultsFor(func, options.args, options.defaults, kind, options.py_self, name);
+    validateArgNames(func, options.args, kind, options.py_self, options.options_param);
+    validateDefaultsFor(func, options.args, options.defaults, kind, options.py_self, name, options.options_param);
     const mode = comptime compareMethodMode(field_name);
-    const Wrapper = WrapperType(func, options.args, options.defaults, include_self, options.py_self, mode, layout);
+    const Wrapper = WrapperType(
+        func,
+        options.args,
+        options.defaults,
+        include_self,
+        options.py_self,
+        options.options_param,
+        mode,
+        layout,
+    );
 
     return .{
         .ml_name = name,
         .ml_meth = @ptrCast(&Wrapper.call),
-        .ml_flags = methodFlags(func, options.args, kind, options.py_self),
+        .ml_flags = methodFlags(func, options.args, kind, options.py_self, options.options_param),
         .ml_doc = cPtr(options.doc),
     };
 }
@@ -1099,6 +1144,7 @@ fn CallWrapperType(
     comptime defaults: ?[]const DefaultValue,
     comptime include_self: bool,
     comptime py_self: bool,
+    comptime options_param: bool,
     comptime layout: ClassLayout,
 ) type {
     return struct {
@@ -1107,6 +1153,24 @@ fn CallWrapperType(
             args: ?*c.PyObject,
             kwargs: ?*c.PyObject,
         ) callconv(.c) ?*c.PyObject {
+            if (comptime options_param) {
+                return callImplOptions(
+                    func,
+                    self,
+                    args,
+                    kwargs,
+                    arg_names,
+                    include_self,
+                    py_self,
+                    defaults,
+                    .python,
+                    layout,
+                ) catch |err| {
+                    errors.setPythonError(err);
+                    return null;
+                };
+            }
+
             if (arg_names) |names| {
                 return callImplKw(
                     func,
@@ -1144,9 +1208,35 @@ fn WrapperType(
     comptime defaults: ?[]const DefaultValue,
     comptime include_self: bool,
     comptime py_self: bool,
+    comptime options_param: bool,
     comptime mode: CallMode,
     comptime layout: ClassLayout,
 ) type {
+    if (comptime options_param) {
+        return struct {
+            fn call(
+                self: ?*c.PyObject,
+                args: ?*c.PyObject,
+                kwargs: ?*c.PyObject,
+            ) callconv(.c) ?*c.PyObject {
+                return callImplOptions(
+                    func,
+                    self,
+                    args,
+                    kwargs,
+                    arg_names,
+                    include_self,
+                    py_self,
+                    defaults,
+                    mode,
+                    layout,
+                ) catch |err| {
+                    errors.setPythonError(err);
+                    return null;
+                };
+            }
+        };
+    }
     const has_keywords = arg_names != null;
     if (has_keywords) {
         return struct {
@@ -1191,6 +1281,7 @@ fn InitWrapperType(
     comptime arg_names: ?[]const [:0]const u8,
     comptime defaults: ?[]const DefaultValue,
     comptime py_self: bool,
+    comptime options_param: bool,
     comptime layout: ClassLayout,
 ) type {
     return struct {
@@ -1199,7 +1290,23 @@ fn InitWrapperType(
             args: ?*c.PyObject,
             kwargs: ?*c.PyObject,
         ) callconv(.c) c_int {
-            const result = if (arg_names) |names|
+            const result = if (comptime options_param)
+                callImplOptions(
+                    func,
+                    self,
+                    args,
+                    kwargs,
+                    arg_names,
+                    true,
+                    py_self,
+                    defaults,
+                    .python,
+                    layout,
+                ) catch |err| {
+                    errors.setPythonError(err);
+                    return -1;
+                }
+            else if (arg_names) |names|
                 callImplKw(func, self, args, kwargs, names, true, py_self, defaults, .python, layout) catch |err| {
                     errors.setPythonError(err);
                     return -1;
@@ -1231,6 +1338,7 @@ fn NewWrapperType(
     comptime arg_names: ?[]const [:0]const u8,
     comptime defaults: ?[]const DefaultValue,
     comptime py_self: bool,
+    comptime options_param: bool,
     comptime layout: ClassLayout,
 ) type {
     return struct {
@@ -1239,6 +1347,24 @@ fn NewWrapperType(
             args: ?*c.PyObject,
             kwargs: ?*c.PyObject,
         ) callconv(.c) ?*c.PyObject {
+            if (comptime options_param) {
+                return callImplOptions(
+                    func,
+                    type_obj,
+                    args,
+                    kwargs,
+                    arg_names,
+                    true,
+                    py_self,
+                    defaults,
+                    .python,
+                    layout,
+                ) catch |err| {
+                    errors.setPythonError(err);
+                    return null;
+                };
+            }
+
             if (arg_names) |names| {
                 return callImplKw(
                     func,
@@ -1983,12 +2109,13 @@ fn methodFlags(
     comptime arg_names: ?[]const [:0]const u8,
     comptime kind: MethodKind,
     comptime py_self: bool,
+    comptime options_param: bool,
 ) c_int {
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
     const hidden = comptime receiverInfo(func, kind, py_self).hidden;
     const arg_count = fn_info.param_types.len - hidden;
-    const base = if (arg_count == 0 and arg_names == null) c.METH_NOARGS else c.METH_VARARGS;
-    var flags: c_int = if (arg_names == null) base else base | c.METH_KEYWORDS;
+    const base = if (!options_param and arg_count == 0 and arg_names == null) c.METH_NOARGS else c.METH_VARARGS;
+    var flags: c_int = if (arg_names == null and !options_param) base else base | c.METH_KEYWORDS;
     switch (kind) {
         .classmethod => flags |= c.METH_CLASS,
         .staticmethod => flags |= c.METH_STATIC,
@@ -2353,6 +2480,299 @@ fn callImplKw(
     return finishAutoResult(func, &tuple, auto_done[0..], result);
 }
 
+fn callImplOptions(
+    comptime func: anytype,
+    self_obj: ?*c.PyObject,
+    args: ?*c.PyObject,
+    kwargs: ?*c.PyObject,
+    comptime arg_names: ?[]const [:0]const u8,
+    comptime include_self: bool,
+    comptime py_self: bool,
+    comptime defaults: ?[]const DefaultValue,
+    comptime mode: CallMode,
+    comptime layout: ClassLayout,
+) PyError!?*c.PyObject {
+    const fn_info = @typeInfo(@TypeOf(func)).@"fn";
+    const all_types = comptime paramTypes(fn_info.param_types);
+    const arg_offset = comptime hiddenReceiverCount(func, include_self, py_self);
+    const visible_types = comptime argTypes(all_types, arg_offset);
+    if (comptime visible_types.len == 0) {
+        @compileError("options_param requires a trailing options struct parameter");
+    }
+    const options_type = visible_types[visible_types.len - 1];
+    const fixed_types = visible_types[0 .. visible_types.len - 1];
+    const st = @typeInfo(options_type).@"struct";
+
+    const args_obj = args;
+    const got: usize = if (args_obj) |obj| try PyTuple.size(obj) else 0;
+
+    var option_values: [st.field_names.len]?*c.PyObject = undefined;
+    inline for (&option_values) |*slot| slot.* = null;
+
+    var tuple: meta.ArgsTuple(@TypeOf(func)) = undefined;
+    try assignReceiver(func, include_self, py_self, self_obj, &tuple, layout);
+
+    if (comptime arg_names) |names| {
+        const sig = comptime parseSignature(names);
+        if (comptime sig.param_count != fixed_types.len) {
+            @compileError("arg_names must match the fixed parameter count");
+        }
+
+        const defaults_len = comptime defaultsCount(defaults);
+        const first_default = sig.named_count - defaults_len;
+        const min_args = comptime minRequiredPositional(fixed_types, sig, defaults);
+        const max_positional = sig.positional_count;
+
+        var default_objs: [defaults_len]?*c.PyObject = undefined;
+        inline for (&default_objs) |*slot| slot.* = null;
+        defer {
+            inline for (&default_objs) |*slot| {
+                if (slot.*) |obj| PyObject.decRef(obj);
+            }
+        }
+
+        var values: [sig.param_count]?*c.PyObject = undefined;
+        inline for (&values) |*slot| slot.* = null;
+        var filled: [sig.param_count]bool = undefined;
+        inline for (&filled) |*slot| slot.* = false;
+
+        if (got > max_positional and sig.varargs_entry == null) {
+            if (comptime firstKeywordOnlyNameWithOptions(sig, options_type)) |kw_name| {
+                return setKeywordOnlyPositionalError(kw_name);
+            }
+            return setArgCountError(min_args, max_positional, got);
+        }
+
+        const positional_take = @min(got, max_positional);
+        for (0..positional_take) |i| {
+            const item = try PyTuple.getItem(args_obj.?, i);
+            values[i] = item;
+            filled[i] = true;
+        }
+
+        var capture: ?*c.PyObject = null;
+        defer if (capture) |obj| PyObject.decRef(obj);
+        if (kwargs) |kw| {
+            var pos: c.Py_ssize_t = 0;
+            while (PyDict.next(kw, &pos)) |entry| {
+                const key_slice = try PyUnicode.slice(entry.key);
+                var matched = false;
+
+                inline for (sig.entries) |param| {
+                    if (comptime (param.is_param and isKeywordMatchableKind(param.kind))) {
+                        if (mem.eql(u8, key_slice, param.name)) {
+                            if (filled[param.param_index]) {
+                                return setDuplicateArgError(param.name);
+                            }
+                            values[param.param_index] = entry.value;
+                            filled[param.param_index] = true;
+                            matched = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (!matched) {
+                    inline for (st.field_names, st.field_attrs, 0..) |field_name, attrs, fi| {
+                        if (comptime !attrs.@"comptime") {
+                            if (mem.eql(u8, key_slice, field_name)) {
+                                if (option_values[fi] != null) {
+                                    return setDuplicateArgError(field_name);
+                                }
+                                option_values[fi] = entry.value;
+                                matched = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if (!matched) {
+                    inline for (sig.entries) |param| {
+                        if (comptime (param.is_param and param.kind == .positional_only)) {
+                            if (mem.eql(u8, key_slice, param.name)) {
+                                if (comptime sig.varkw_entry == null) {
+                                    return setPositionalOnlyKeywordError(param.name);
+                                }
+                                if (capture == null) capture = try PyDict.new();
+                                try PyDict.setItem(capture.?, entry.key, entry.value);
+                                matched = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if (!matched) {
+                    if (comptime sig.varkw_entry != null) {
+                        if (capture == null) capture = try PyDict.new();
+                        try PyDict.setItem(capture.?, entry.key, entry.value);
+                    } else {
+                        return setUnexpectedKeywordError(key_slice);
+                    }
+                }
+            }
+        }
+
+        var varargs_obj: ?*c.PyObject = null;
+        defer if (varargs_obj) |obj| PyObject.decRef(obj);
+
+        inline for (sig.entries) |param| {
+            if (comptime !param.is_param) continue;
+            const param_type = fixed_types[param.param_index];
+            const tuple_index = arg_offset + param.param_index;
+            switch (comptime param.kind) {
+                .positional_only, .positional_or_keyword, .keyword_only => {
+                    if (filled[param.param_index]) {
+                        tuple[tuple_index] = try fromPy(param_type, values[param.param_index].?);
+                    } else if (comptime param.named_index >= first_default) {
+                        const default_index = comptime param.named_index - first_default;
+                        const default_value = comptime defaults.?[default_index];
+                        const default_obj = try default_value.toPyObject();
+                        default_objs[default_index] = default_obj;
+                        tuple[tuple_index] = try fromPy(param_type, default_obj);
+                    } else if (comptime isOptionalType(param_type)) {
+                        tuple[tuple_index] = null;
+                    } else if (comptime param.kind == .keyword_only) {
+                        return setMissingKeywordOnlyArgError(param.name);
+                    } else {
+                        return setMissingArgError(param.name);
+                    }
+                },
+                .varargs => {
+                    const extra_count = if (got > max_positional) got - max_positional else 0;
+                    if (extra_count == 0 and comptime isOptionalType(param_type)) {
+                        tuple[tuple_index] = null;
+                    } else {
+                        varargs_obj = try PyTuple.new(extra_count);
+                        for (0..extra_count) |i| {
+                            const item = try PyTuple.getItem(args_obj.?, max_positional + i);
+                            PyObject.incRef(item);
+                            try PyTuple.setItem(varargs_obj.?, i, item);
+                        }
+                        tuple[tuple_index] = types.Tuple.borrowed(varargs_obj.?);
+                    }
+                },
+                .varkw => {
+                    if (capture) |captured| {
+                        tuple[tuple_index] = types.Dict.borrowed(captured);
+                    } else if (comptime isOptionalType(param_type)) {
+                        tuple[tuple_index] = null;
+                    } else {
+                        capture = try PyDict.new();
+                        tuple[tuple_index] = types.Dict.borrowed(capture.?);
+                    }
+                },
+            }
+        }
+
+        const options_index = arg_offset + fixed_types.len;
+        tuple[options_index] = try buildOptionsValue(options_type, option_values);
+        return callAndConvert(func, tuple, mode);
+    }
+
+    const min_args = comptime requiredArgCount(fixed_types, defaults);
+    const max_args = fixed_types.len;
+    if (got > max_args) {
+        if (comptime firstOptionFieldName(options_type)) |field_name| {
+            return setKeywordOnlyPositionalError(field_name);
+        }
+        return setArgCountError(min_args, max_args, got);
+    }
+
+    if (kwargs) |kw| {
+        var pos: c.Py_ssize_t = 0;
+        while (PyDict.next(kw, &pos)) |entry| {
+            const key_slice = try PyUnicode.slice(entry.key);
+            var matched = false;
+            inline for (st.field_names, st.field_attrs, 0..) |field_name, attrs, fi| {
+                if (comptime !attrs.@"comptime") {
+                    if (mem.eql(u8, key_slice, field_name)) {
+                        if (option_values[fi] != null) {
+                            return setDuplicateArgError(field_name);
+                        }
+                        option_values[fi] = entry.value;
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if (!matched) {
+                return setUnexpectedKeywordError(key_slice);
+            }
+        }
+    }
+
+    const defaults_len = comptime defaultsCount(defaults);
+    const first_default = max_args - defaults_len;
+    var default_objs: [defaults_len]?*c.PyObject = undefined;
+    inline for (&default_objs) |*slot| slot.* = null;
+    defer {
+        inline for (&default_objs) |*slot| {
+            if (slot.*) |obj| PyObject.decRef(obj);
+        }
+    }
+
+    inline for (fixed_types, 0..) |param_type, i| {
+        const tuple_index = arg_offset + i;
+        if (i < got) {
+            const item = try PyTuple.getItem(args_obj.?, i);
+            tuple[tuple_index] = try fromPy(param_type, item);
+        } else if (comptime hasDefault(defaults, max_args, i)) {
+            const default_value = comptime defaultForParam(defaults, max_args, i).?;
+            const default_obj = try default_value.toPyObject();
+            default_objs[i - first_default] = default_obj;
+            tuple[tuple_index] = try fromPy(param_type, default_obj);
+        } else if (comptime isOptionalType(param_type)) {
+            tuple[tuple_index] = null;
+        } else {
+            return setArgCountError(min_args, max_args, got);
+        }
+    }
+
+    const options_index = arg_offset + fixed_types.len;
+    tuple[options_index] = try buildOptionsValue(options_type, option_values);
+    return callAndConvert(func, tuple, mode);
+}
+
+fn buildOptionsValue(
+    comptime T: type,
+    values: [@typeInfo(T).@"struct".field_names.len]?*c.PyObject,
+) PyError!T {
+    const st = @typeInfo(T).@"struct";
+    var result: T = undefined;
+    var initialized: usize = 0;
+    errdefer {
+        var field_index: usize = 0;
+        inline for (st.field_names, st.field_types, st.field_attrs) |name, FT, attrs| {
+            if (comptime !attrs.@"comptime") {
+                if (field_index < initialized) {
+                    types.deinitConverted(FT, @field(result, name));
+                }
+                field_index += 1;
+            }
+        }
+    }
+    inline for (st.field_names, st.field_types, st.field_attrs, 0..) |name, FT, attrs, fi| {
+        if (comptime !attrs.@"comptime") {
+            if (values[fi]) |obj| {
+                @field(result, name) = try fromPy(FT, obj);
+            } else {
+                const default_value = comptime attrs.defaultValue(FT);
+                if (default_value) |default_field_value| {
+                    @field(result, name) = default_field_value;
+                } else if (comptime isOptionalType(FT)) {
+                    @field(result, name) = null;
+                } else {
+                    return setMissingOptionsKeywordError(name);
+                }
+            }
+            initialized += 1;
+        }
+    }
+    return result;
+}
+
 fn callAndConvert(comptime func: anytype, args_tuple: anytype, comptime mode: CallMode) ?*c.PyObject {
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
     const ret_type = fn_info.return_type orelse @compileError("method must return a value");
@@ -2648,6 +3068,33 @@ fn firstKeywordOnlyName(comptime sig: anytype) []const u8 {
     @compileError("signature has no keyword-only parameter");
 }
 
+fn firstKeywordOnlyNameWithOptions(comptime sig: anytype, comptime options_type: type) ?[]const u8 {
+    inline for (sig.entries) |entry| {
+        if (comptime (entry.is_param and entry.kind == .keyword_only)) {
+            return entry.name;
+        }
+    }
+    return firstOptionFieldName(options_type);
+}
+
+fn firstOptionFieldName(comptime T: type) ?[]const u8 {
+    const st = @typeInfo(T).@"struct";
+    inline for (st.field_names, st.field_attrs) |name, attrs| {
+        if (comptime !attrs.@"comptime") return name;
+    }
+    return null;
+}
+
+/// Count the runtime fields of an options struct (skipping `comptime` fields).
+pub fn optionsFieldCount(comptime T: type) usize {
+    const st = @typeInfo(T).@"struct";
+    var count: usize = 0;
+    inline for (st.field_attrs) |attrs| {
+        if (comptime !attrs.@"comptime") count += 1;
+    }
+    return count;
+}
+
 fn isTupleCaptureType(comptime T: type) bool {
     if (T == types.Tuple) return true;
     if (isOptionalType(T)) return @typeInfo(T).optional.child == types.Tuple;
@@ -2771,6 +3218,16 @@ fn rejectPySelf(comptime options: MethodOptions, comptime name: []const u8) void
     }
 }
 
+fn rejectOptionsParam(comptime options_param: bool, comptime name: []const u8) void {
+    if (options_param) {
+        @compileError(fmt.comptimePrint(
+            "{s} does not support options_param; use py.function, py.method, " ++
+                "__init__, __new__, or __call__",
+            .{name},
+        ));
+    }
+}
+
 fn validateUnarySpec(
     comptime Func: type,
     comptime kind: MethodKind,
@@ -2782,9 +3239,10 @@ fn validateUnarySpec(
     }
     requireInstanceMethod(kind, name);
     rejectPySelf(spec.options, name);
+    rejectOptionsParam(spec.options.options_param, name);
     const info = comptime receiverInfo(spec.func, kind, false);
     requireParamCount(Func, info.hidden, name);
-    validateArgNames(spec.func, spec.options.args, kind, false);
+    validateArgNames(spec.func, spec.options.args, kind, false, false);
     rejectSignatureFeatures(spec.options.args, name);
     rejectDefaults(spec.options.defaults, name);
 }
@@ -2800,9 +3258,10 @@ fn validateBinarySpec(
     }
     requireInstanceMethod(kind, name);
     rejectPySelf(spec.options, name);
+    rejectOptionsParam(spec.options.options_param, name);
     const info = comptime receiverInfo(spec.func, kind, false);
     requireParamCount(Func, info.hidden + 1, name);
-    validateArgNames(spec.func, spec.options.args, kind, false);
+    validateArgNames(spec.func, spec.options.args, kind, false, false);
     rejectSignatureFeatures(spec.options.args, name);
     rejectDefaults(spec.options.defaults, name);
 }
@@ -2818,9 +3277,10 @@ fn validateTernarySpec(
     }
     requireInstanceMethod(kind, name);
     rejectPySelf(spec.options, name);
+    rejectOptionsParam(spec.options.options_param, name);
     const info = comptime receiverInfo(spec.func, kind, false);
     requireParamCount(Func, info.hidden + 2, name);
-    validateArgNames(spec.func, spec.options.args, kind, false);
+    validateArgNames(spec.func, spec.options.args, kind, false, false);
     rejectSignatureFeatures(spec.options.args, name);
     rejectDefaults(spec.options.defaults, name);
 }
@@ -2838,8 +3298,16 @@ fn validateInitSpec(
     const py_self = spec.options.py_self;
     const info = comptime receiverInfo(spec.func, kind, py_self);
     requireMinParamCount(Func, info.hidden, name);
-    validateArgNames(spec.func, spec.options.args, kind, py_self);
-    validateDefaultsFor(spec.func, spec.options.args, spec.options.defaults, kind, py_self, name);
+    validateArgNames(spec.func, spec.options.args, kind, py_self, spec.options.options_param);
+    validateDefaultsFor(
+        spec.func,
+        spec.options.args,
+        spec.options.defaults,
+        kind,
+        py_self,
+        name,
+        spec.options.options_param,
+    );
 }
 
 fn validateNewSpec(
@@ -2855,8 +3323,16 @@ fn validateNewSpec(
     const py_self = spec.options.py_self;
     const info = comptime receiverInfo(spec.func, kind, py_self);
     requireMinParamCount(Func, info.hidden, name);
-    validateArgNames(spec.func, spec.options.args, kind, py_self);
-    validateDefaultsFor(spec.func, spec.options.args, spec.options.defaults, kind, py_self, name);
+    validateArgNames(spec.func, spec.options.args, kind, py_self, spec.options.options_param);
+    validateDefaultsFor(
+        spec.func,
+        spec.options.args,
+        spec.options.defaults,
+        kind,
+        py_self,
+        name,
+        spec.options.options_param,
+    );
 }
 
 fn validateCompareReturnType(comptime Func: type, comptime name: []const u8) void {
@@ -3271,15 +3747,34 @@ pub fn validateArgNames(
     comptime arg_names: ?[]const [:0]const u8,
     comptime kind: MethodKind,
     comptime py_self: bool,
+    comptime options_param: bool,
 ) void {
+    @setEvalBranchQuota(200000);
     const params = @typeInfo(@TypeOf(func)).@"fn".param_types;
     const info = comptime receiverInfo(func, kind, py_self);
-    const names = arg_names orelse return;
-
     const all_types = comptime paramTypes(params);
     const visible_types = comptime argTypes(all_types, info.hidden);
+
+    if (comptime options_param) {
+        if (comptime visible_types.len == 0) {
+            @compileError("options_param requires a trailing options struct parameter");
+        }
+        validateOptionsStruct(visible_types[visible_types.len - 1]);
+    }
+    const fixed_types = if (comptime options_param)
+        visible_types[0 .. visible_types.len - 1]
+    else
+        visible_types;
+
+    const names = arg_names orelse return;
     const sig = comptime parseSignature(names);
-    if (sig.param_count != visible_types.len) {
+    if (sig.param_count != fixed_types.len) {
+        if (comptime options_param) {
+            @compileError(
+                "arg_names must match the fixed parameter count " ++
+                    "(options_param excludes the trailing options struct)",
+            );
+        }
         @compileError("arg_names must match parameter count");
     }
 
@@ -3292,8 +3787,25 @@ pub fn validateArgNames(
         }
     }
 
+    if (comptime options_param) {
+        const options_type = visible_types[visible_types.len - 1];
+        const st = @typeInfo(options_type).@"struct";
+        inline for (st.field_names, st.field_attrs) |field_name, attrs| {
+            if (comptime !attrs.@"comptime") {
+                inline for (sig.entries) |entry| {
+                    if (comptime entry.is_param and mem.eql(u8, field_name, entry.name)) {
+                        @compileError(fmt.comptimePrint(
+                            "options field '{s}' duplicates method argument '{s}'",
+                            .{ field_name, entry.name },
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
     if (sig.varargs_entry) |idx| {
-        const param_type = visible_types[sig.entries[idx].param_index];
+        const param_type = fixed_types[sig.entries[idx].param_index];
         if (!isTupleCaptureType(param_type)) {
             @compileError(fmt.comptimePrint(
                 "variadic '*{s}' parameter must have type alloconda.Tuple or ?alloconda.Tuple, got {s}",
@@ -3302,13 +3814,146 @@ pub fn validateArgNames(
         }
     }
     if (sig.varkw_entry) |idx| {
-        const param_type = visible_types[sig.entries[idx].param_index];
+        const param_type = fixed_types[sig.entries[idx].param_index];
         if (!isDictCaptureType(param_type)) {
             @compileError(fmt.comptimePrint(
                 "variadic '**{s}' parameter must have type alloconda.Dict or ?alloconda.Dict, got {s}",
                 .{ sig.entries[idx].name, @typeName(param_type) },
             ));
         }
+    }
+}
+
+fn validateOptionsStruct(comptime T: type) void {
+    @setEvalBranchQuota(200000);
+    const info = @typeInfo(T);
+    if (info != .@"struct" or info.@"struct".is_tuple) {
+        @compileError(fmt.comptimePrint(
+            "options_param requires a trailing named struct parameter, got {s}",
+            .{@typeName(T)},
+        ));
+    }
+    const st = info.@"struct";
+    inline for (st.field_names, st.field_types, st.field_attrs) |field_name, FT, attrs| {
+        if (comptime !attrs.@"comptime") {
+            validateOptionsFieldName(field_name);
+            validateConvertibleFieldType(FT, field_name);
+            const default_value = comptime attrs.defaultValue(FT);
+            if (default_value) |value| {
+                _ = comptime stub_types.formatDefaultValue(FT, value);
+            }
+        }
+    }
+}
+
+fn validateOptionsFieldName(comptime raw_name: [:0]const u8) void {
+    const name: []const u8 = raw_name;
+    if (!isPythonIdentifier(name)) {
+        @compileError(fmt.comptimePrint(
+            "options field '{s}' is not a valid Python identifier",
+            .{name},
+        ));
+    }
+    if (isPythonKeyword(name)) {
+        @compileError(fmt.comptimePrint(
+            "options field '{s}' is a reserved Python keyword",
+            .{name},
+        ));
+    }
+}
+
+fn isPythonIdentifier(comptime name: []const u8) bool {
+    if (name.len == 0) return false;
+    const first = name[0];
+    if (!(first == '_' or isAsciiAlpha(first))) return false;
+    for (name[1..]) |ch| {
+        if (!(ch == '_' or isAsciiAlpha(ch) or isAsciiDigit(ch))) return false;
+    }
+    return true;
+}
+
+fn isAsciiAlpha(ch: u8) bool {
+    return (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z');
+}
+
+fn isAsciiDigit(ch: u8) bool {
+    return ch >= '0' and ch <= '9';
+}
+
+fn isPythonKeyword(comptime name: []const u8) bool {
+    const keywords = [_][]const u8{
+        "False",  "None",     "True",  "and",    "as",       "assert",
+        "async",  "await",    "break", "class",  "continue", "def",
+        "del",    "elif",     "else",  "except", "finally",  "for",
+        "from",   "global",   "if",    "import", "in",       "is",
+        "lambda", "nonlocal", "not",   "or",     "pass",     "raise",
+        "return", "try",      "while", "with",   "yield",
+    };
+    inline for (keywords) |keyword| {
+        if (comptime mem.eql(u8, name, keyword)) return true;
+    }
+    return false;
+}
+
+fn isSupportedFromPyWrapper(comptime T: type) bool {
+    return T == Object or
+        T == types.Bytes or
+        T == types.BytesView or
+        T == types.StrOrBytes or
+        T == types.Long or
+        T == types.Buffer or
+        T == types.List or
+        T == types.Tuple or
+        T == types.Dict or
+        T == types.Set or
+        T == types.FrozenSet or
+        T == types.ByteArray;
+}
+
+fn isUnsupportedWrapperType(comptime T: type) bool {
+    return T == types.IoReader or
+        T == types.IoWriter or
+        T == types.BufferFlags or
+        T == types.BufferView or
+        T == types.BufferRef or
+        T == types.Sequence or
+        T == types.Iterator or
+        T == types.DictIter or
+        T == types.Gil or
+        T == types.ExceptionDef;
+}
+
+fn validateConvertibleFieldType(comptime T: type, comptime field_name: []const u8) void {
+    @setEvalBranchQuota(200000);
+    if (comptime isSupportedFromPyWrapper(T)) return;
+    if (comptime T == []const u8 or T == [:0]const u8) return;
+    if (comptime T == bool) return;
+    if (comptime isUnsupportedWrapperType(T)) {
+        @compileError(fmt.comptimePrint(
+            "options field '{s}' has unsupported wrapper type {s}",
+            .{ field_name, @typeName(T) },
+        ));
+    }
+    switch (@typeInfo(T)) {
+        .optional => |opt| validateConvertibleFieldType(opt.child, field_name),
+        .int, .float => return,
+        .array => |arr| validateConvertibleFieldType(arr.child, field_name),
+        .@"struct" => |st| {
+            inline for (st.field_types, st.field_attrs) |FT, attrs| {
+                if (comptime !attrs.@"comptime") {
+                    validateConvertibleFieldType(FT, field_name);
+                }
+            }
+        },
+        .pointer => @compileError(fmt.comptimePrint(
+            "options field '{s}' has unsupported type {s}: " ++
+                "pointer/reference fields cannot be converted from Python",
+            .{ field_name, @typeName(T) },
+        )),
+        else => @compileError(fmt.comptimePrint(
+            "options field '{s}' has unsupported type {s}",
+            .{ field_name, @typeName(T) },
+        )),
     }
 }
 
@@ -3398,11 +4043,19 @@ pub fn validateDefaultsFor(
     comptime kind: MethodKind,
     comptime py_self: bool,
     comptime name: []const u8,
+    comptime options_param: bool,
 ) void {
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
     const all_types = comptime paramTypes(fn_info.param_types);
     const offset = comptime receiverInfo(func, kind, py_self).hidden;
-    const arg_type_list = comptime argTypes(all_types, offset);
+    const visible_types = comptime argTypes(all_types, offset);
+    if (comptime options_param and visible_types.len == 0) {
+        @compileError("options_param requires a trailing options struct parameter");
+    }
+    const arg_type_list = if (comptime options_param)
+        visible_types[0 .. visible_types.len - 1]
+    else
+        visible_types;
     if (arg_names) |names| {
         const sig = comptime parseSignature(names);
         validateDefaultsForSig(arg_type_list, sig, defaults, name);
@@ -3599,6 +4252,14 @@ fn setMissingKeywordOnlyArgError(name: []const u8) PyError {
     );
 }
 
+fn setMissingOptionsKeywordError(name: []const u8) PyError {
+    return errors.raiseFmt(
+        .TypeError,
+        "missing required keyword argument '{s}'",
+        .{name},
+    );
+}
+
 test "parseSignature classifies signature markers and variadics" {
     const sig = comptime parseSignature(&.{ "a", "/", "b", "*args", "c", "**kwargs" });
     try std.testing.expectEqual(@as(usize, 5), sig.param_count);
@@ -3615,6 +4276,20 @@ test "parseSignature classifies signature markers and variadics" {
     try std.testing.expectEqual(ParamKind.varkw, sig.entries[5].kind);
     try std.testing.expectEqualStrings("args", sig.entries[3].name);
     try std.testing.expectEqualStrings("kwargs", sig.entries[5].name);
+}
+
+test "options struct validation and field count" {
+    const Options = struct {
+        host: []const u8,
+        port: i64 = 5432,
+        note: ?[]const u8 = null,
+        required_note: ?[]const u8,
+    };
+    comptime validateOptionsStruct(Options);
+    try std.testing.expectEqual(@as(usize, 4), comptime optionsFieldCount(Options));
+    const Empty = struct {};
+    comptime validateOptionsStruct(Empty);
+    try std.testing.expectEqual(@as(usize, 0), comptime optionsFieldCount(Empty));
 }
 
 test "parseSignature accepts bare star and capture-only signatures" {

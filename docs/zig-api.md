@@ -155,8 +155,9 @@ Stub generation covers:
 
 - module docstrings and attributes (`withAttrs`)
 - functions and methods with docstrings, `.args` parameter names, `/` and `*`
-  markers, `*args`/`**kwargs` captures, and `.defaults` values (optional Zig
-  parameters without an explicit default render as `= None`)
+  markers, `*args`/`**kwargs` captures, `.defaults` values, and `options_param`
+  struct fields (rendered as keyword-only parameters with Zig field defaults;
+  optional Zig parameters/fields without an explicit default render as `= None`)
 - `@classmethod`, `@staticmethod`, `__new__` (rendered as `cls` returning
   `Self`), and common dunder slots
 - `py.Class`/`py.BaseClass` docstrings, methods, and properties (`@property`
@@ -319,6 +320,81 @@ Fixed-arity dunder slots (such as `__repr__`, `__getitem__`, or comparison
 slots) reject variadic captures and signature markers at compile time. When
 `.args` is omitted, the existing positional-only behavior is unchanged and
 keyword arguments are rejected.
+
+### Struct-based options parameters
+
+For bindings with many optional keyword arguments, set
+`MethodOptions.options_param = true` to treat the trailing Python-visible
+handler parameter as an options struct. The struct is the single source of
+truth for keyword names, field types, and defaults:
+
+```zig
+const ConnectOptions = struct {
+    host: []const u8,          // required keyword argument
+    port: u16 = 5432,          // default value
+    timeout: f64 = 30.0,
+    user: ?[]const u8 = null,  // optional, defaults to None
+    note: ?[]const u8,         // optional, omitted -> None
+};
+
+fn connect(target: []const u8, opts: ConnectOptions) !void {
+    _ = target;
+    _ = opts;
+}
+
+.connect = py.function(connect, .{
+    .args = &.{"target"},
+    .options_param = true,
+}),
+// Python signature:
+// def connect(target: str, *, host: str, port: int = 5432,
+//             timeout: float = 30.0, user: str | None = None,
+//             note: str | None = None) -> None
+```
+
+The trailing handler parameter must be a named (non-tuple) struct; `comptime`
+fields are skipped. Its non-`comptime` fields become **keyword-only** Python
+arguments in declaration order. The handler receives the constructed struct as
+its final argument, while any parameters before it remain ordinary fixed
+parameters described by `.args`, `.defaults`, and signature markers exactly as
+above. When `.args` is present it describes only those fixed parameters (not
+the options struct); `.defaults` likewise applies only to fixed named
+parameters.
+
+Field semantics:
+
+- Field names are passed as keywords and must be valid Python identifiers (and
+  not Python keywords).
+- Field types use the normal `fromPy` conversion rules, including nested
+  structs from dicts, tuple structs, arrays, optionals, strings, and wrapper
+  types. Pointer/reference fields (other than `[]const u8`/`[:0]const u8`),
+  non-byte slices requiring an allocator, and wrapper types unsupported by
+  `fromPy` are rejected at compile time with the field name.
+- Zig field defaults (`field: T = value`) become Python defaults and are used
+  when the keyword is omitted. Fields without a default are required unless
+  their type is optional (`?T`): omitting an optional field without an explicit
+  default passes `null` (Python `None`). Explicitly passing `None` maps to
+  `null` for any optional field, including one with a non-null default.
+- Unknown keywords are rejected with `TypeError: got unexpected keyword
+  argument '...'` unless the fixed signature has a `**kwargs` capture; in that
+  case the capture receives only keywords that matched neither fixed parameters
+  nor options fields. Fixed parameter names and options field names must not
+  duplicate each other (compile error).
+- Missing required fields raise `TypeError: missing required keyword argument
+  '...'`; passing too many positional arguments when no `*args` capture is
+  present reports the first keyword-only parameter (fixed or options field).
+  Existing duplicate-argument, positional-only, and keyword-only error rules
+  still apply to fixed parameters.
+
+`options_param` works with `py.function`, `py.method`, `py.classmethod`,
+`py.staticmethod`, `__init__`, `__new__`, and `__call__`. It composes with
+`.args` markers/variadic captures and `.defaults` for fixed parameters; when
+`.args` is omitted, fixed parameters remain positional-only and the options
+fields are still keyword-only. Fixed-arity dunder slots (such as `__repr__`,
+`__getitem__`, or comparison slots) reject `options_param` at compile time.
+Generated stubs render the options fields as keyword-only parameters after a
+`*` marker when one is needed, with annotations and defaults derived from the
+struct fields (optional fields without a default render as `= None`).
 
 ### Rich comparison bindings
 

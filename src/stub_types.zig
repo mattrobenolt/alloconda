@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const fmt = std.fmt;
+const mem = std.mem;
 
 const types = @import("types.zig");
 
@@ -91,6 +92,128 @@ inline fn tupleAnnotation(comptime T: type) []const u8 {
     }
 }
 
+/// Format a comptime Zig value as a Python literal for stub defaults.
+///
+/// Supports Python-compatible scalar defaults, optional values, strings,
+/// arrays, tuples, and named structs. Unsupported types are rejected at
+/// compile time so stub metadata cannot silently drift from runtime behavior.
+pub inline fn formatDefaultValue(comptime T: type, comptime value: T) []const u8 {
+    comptime {
+        @setEvalBranchQuota(200000);
+        if (T == bool) return if (value) "True" else "False";
+        if (T == []const u8 or T == [:0]const u8) return formatPythonString(value);
+        if (@typeInfo(T) == .optional) {
+            const Inner = @typeInfo(T).optional.child;
+            if (value) |inner| return formatDefaultValue(Inner, inner);
+            return "None";
+        }
+        return switch (@typeInfo(T)) {
+            .int, .comptime_int => fmt.comptimePrint("{d}", .{value}),
+            .float, .comptime_float => formatFloat(@floatCast(value)),
+            .array => |arr| blk: {
+                var out: []const u8 = "[";
+                for (0..arr.len) |i| {
+                    if (i > 0) out = fmt.comptimePrint("{s}, ", .{out});
+                    out = fmt.comptimePrint("{s}{s}", .{
+                        out,
+                        formatDefaultValue(arr.child, value[i]),
+                    });
+                }
+                break :blk fmt.comptimePrint("{s}]", .{out});
+            },
+            .pointer => |ptr| blk: {
+                if (ptr.size == .slice and ptr.child == u8) {
+                    break :blk formatPythonString(value);
+                }
+                if (ptr.size == .one and @typeInfo(ptr.child) == .array and
+                    @typeInfo(ptr.child).array.child == u8)
+                {
+                    break :blk formatPythonString(value[0..value.len]);
+                }
+                @compileError(fmt.comptimePrint(
+                    "unsupported default value type for Python stub: {s}",
+                    .{@typeName(T)},
+                ));
+            },
+            .@"struct" => |st| blk: {
+                if (st.is_tuple) {
+                    var out: []const u8 = "(";
+                    var count: usize = 0;
+                    for (st.field_names, 0..) |field_name, i| {
+                        if (!st.field_attrs[i].@"comptime") {
+                            if (count > 0) out = fmt.comptimePrint("{s}, ", .{out});
+                            out = fmt.comptimePrint("{s}{s}", .{
+                                out,
+                                formatDefaultValue(st.field_types[i], @field(value, field_name)),
+                            });
+                            count += 1;
+                        }
+                    }
+                    if (count == 1) break :blk fmt.comptimePrint("{s},)", .{out});
+                    break :blk fmt.comptimePrint("{s})", .{out});
+                }
+                var out: []const u8 = "{";
+                var count: usize = 0;
+                for (st.field_names, 0..) |field_name, i| {
+                    if (!st.field_attrs[i].@"comptime") {
+                        if (count > 0) out = fmt.comptimePrint("{s}, ", .{out});
+                        out = fmt.comptimePrint("{s}{s}: {s}", .{
+                            out,
+                            formatPythonString(field_name[0..field_name.len]),
+                            formatDefaultValue(st.field_types[i], @field(value, field_name)),
+                        });
+                        count += 1;
+                    }
+                }
+                break :blk fmt.comptimePrint("{s}}}", .{out});
+            },
+            .null => "None",
+            else => @compileError(fmt.comptimePrint(
+                "unsupported default value type for Python stub: {s}",
+                .{@typeName(T)},
+            )),
+        };
+    }
+}
+
+/// Format a float as a Python float literal.
+pub inline fn formatFloat(comptime value: f64) []const u8 {
+    if (std.math.isNan(value)) return "float('nan')";
+    if (std.math.isInf(value)) {
+        return if (value > 0) "float('inf')" else "float('-inf')";
+    }
+    const raw = fmt.comptimePrint("{d}", .{value});
+    if (mem.findScalar(u8, raw, '.') == null and
+        mem.findScalar(u8, raw, 'e') == null and
+        mem.findScalar(u8, raw, 'E') == null)
+    {
+        return fmt.comptimePrint("{s}.0", .{raw});
+    }
+    return raw;
+}
+
+/// Format a string as a double-quoted Python string literal.
+pub inline fn formatPythonString(comptime text: []const u8) []const u8 {
+    comptime {
+        @setEvalBranchQuota(100000);
+        var out: []const u8 = "\"";
+        for (text) |ch| {
+            out = switch (ch) {
+                '\\' => fmt.comptimePrint("{s}\\\\", .{out}),
+                '"' => fmt.comptimePrint("{s}\\\"", .{out}),
+                '\n' => fmt.comptimePrint("{s}\\n", .{out}),
+                '\r' => fmt.comptimePrint("{s}\\r", .{out}),
+                '\t' => fmt.comptimePrint("{s}\\t", .{out}),
+                else => if (ch < 0x20 or ch == 0x7f)
+                    fmt.comptimePrint("{s}\\x{X:0>2}", .{ out, ch })
+                else
+                    fmt.comptimePrint("{s}{c}", .{ out, ch }),
+            };
+        }
+        return fmt.comptimePrint("{s}\"", .{out});
+    }
+}
+
 test "annotation maps scalar and wrapper types" {
     const t = std.testing;
     try t.expectEqualStrings("None", annotation(void));
@@ -110,6 +233,28 @@ test "annotation maps scalar and wrapper types" {
     try t.expectEqualStrings("int", annotation(ErrUnion));
     try t.expectEqualStrings("str | None", annotation(?[]const u8));
     try t.expectEqualStrings("str", annotation(*const [5:0]u8));
+}
+
+test "formatDefaultValue formats scalar, optional, collection, and struct defaults" {
+    const t = std.testing;
+    try t.expectEqualStrings("True", formatDefaultValue(bool, true));
+    try t.expectEqualStrings("42", formatDefaultValue(i64, 42));
+    try t.expectEqualStrings("2.0", formatDefaultValue(f64, 2.0));
+    try t.expectEqualStrings("1.5", formatDefaultValue(f64, 1.5));
+    try t.expectEqualStrings("None", formatDefaultValue(?i64, null));
+    try t.expectEqualStrings("7", formatDefaultValue(?i64, 7));
+    try t.expectEqualStrings("\"hi\"", formatDefaultValue([]const u8, "hi"));
+    try t.expectEqualStrings("[1, 2]", formatDefaultValue([2]i64, .{ 1, 2 }));
+    const Pair = struct { i64, []const u8 };
+    try t.expectEqualStrings("(4, \"x\")", formatDefaultValue(Pair, .{ 4, "x" }));
+    const Point = struct {
+        x: i64,
+        y: i64 = 3,
+    };
+    try t.expectEqualStrings(
+        "{\"x\": 1, \"y\": 3}",
+        formatDefaultValue(Point, .{ .x = 1 }),
+    );
 }
 
 test "annotation maps composite types" {

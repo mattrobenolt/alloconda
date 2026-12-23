@@ -239,7 +239,7 @@ fn methodMeta(comptime field_name: []const u8, comptime spec: anytype) Method {
     const hidden = comptime method_mod.receiverInfo(spec.func, kind, options.py_self).hidden;
     const all_types = comptime method_mod.paramTypes(fn_info.param_types);
     const visible_types = comptime method_mod.argTypes(all_types, hidden);
-    method_mod.validateArgNames(spec.func, options.args, kind, options.py_self);
+    method_mod.validateArgNames(spec.func, options.args, kind, options.py_self, options.options_param);
     method_mod.validateDefaultsFor(
         spec.func,
         options.args,
@@ -247,9 +247,10 @@ fn methodMeta(comptime field_name: []const u8, comptime spec: anytype) Method {
         kind,
         options.py_self,
         name,
+        options.options_param,
     );
 
-    const param_count = comptime paramCount(options.args, visible_types.len);
+    const param_count = comptime paramCount(options, visible_types);
     const ParamsHolder = ParamArrayHolder(name, kind, options, spec.func, param_count);
     return .{
         .name = name,
@@ -260,9 +261,23 @@ fn methodMeta(comptime field_name: []const u8, comptime spec: anytype) Method {
     };
 }
 
-fn paramCount(comptime arg_names: ?[]const [:0]const u8, comptime visible_len: usize) usize {
-    if (arg_names) |names| return names.len;
-    return visible_len + @intFromBool(visible_len > 0);
+fn paramCount(comptime options: anytype, comptime visible_types: []const type) usize {
+    if (comptime options.options_param) {
+        const options_type = visible_types[visible_types.len - 1];
+        const opt_count = comptime method_mod.optionsFieldCount(options_type);
+        const fixed_len = visible_types.len - 1;
+        if (comptime options.args) |names| {
+            if (opt_count == 0) return names.len;
+            const sig = comptime method_mod.parseSignature(names);
+            const keyword_context = sig.keyword_only_count > 0 or sig.varargs_entry != null;
+            return names.len + opt_count + @intFromBool(!keyword_context);
+        }
+        const fixed_count = fixed_len + @intFromBool(fixed_len > 0);
+        if (opt_count == 0) return fixed_count;
+        return fixed_count + 1 + opt_count;
+    }
+    if (comptime options.args) |names| return names.len;
+    return visible_types.len + @intFromBool(visible_types.len > 0);
 }
 
 fn ParamArrayHolder(
@@ -289,6 +304,9 @@ fn buildParamArray(
     const hidden = comptime method_mod.receiverInfo(func, kind, options.py_self).hidden;
     const all_types = comptime method_mod.paramTypes(fn_info.param_types);
     const visible_types = comptime method_mod.argTypes(all_types, hidden);
+    if (comptime options.options_param) {
+        return buildOptionsParamArray(name, options, visible_types, count);
+    }
     var out: [count]Param = undefined;
     var index: usize = 0;
     const defaults = options.defaults;
@@ -360,6 +378,138 @@ fn buildParamArray(
         }
         if (visible_types.len > 0) {
             out[index] = .{ .kind = .positional_only_marker };
+            index += 1;
+        }
+    }
+    if (index != count) {
+        @compileError("alloconda stubgen: parameter metadata count mismatch");
+    }
+    return out;
+}
+
+fn buildOptionsParamArray(
+    comptime name: []const u8,
+    comptime options: anytype,
+    comptime visible_types: []const type,
+    comptime count: usize,
+) [count]Param {
+    @setEvalBranchQuota(200000);
+    const fixed_len = visible_types.len - 1;
+    const fixed_types = visible_types[0..fixed_len];
+    const options_type = visible_types[visible_types.len - 1];
+    const st = @typeInfo(options_type).@"struct";
+    const defaults = options.defaults;
+    const defaults_len: usize = if (defaults) |list| list.len else 0;
+    var out: [count]Param = undefined;
+    var index: usize = 0;
+
+    const keyword_context = if (comptime options.args) |arg_names| blk: {
+        const sig = comptime method_mod.parseSignature(arg_names);
+        const first_default = sig.named_count - defaults_len;
+        inline for (sig.entries) |entry| {
+            if (comptime entry.is_param and entry.kind == .varkw) continue;
+            if (!entry.is_param) {
+                out[index] = .{
+                    .kind = switch (entry.marker) {
+                        .positional_only => .positional_only_marker,
+                        .keyword_only => .keyword_only_marker,
+                        .none => .positional_only_marker,
+                    },
+                };
+                index += 1;
+                continue;
+            }
+            const visible_type = fixed_types[entry.param_index];
+            const is_capture = entry.kind == .varargs;
+            var default_text: ?[]const u8 = null;
+            if (entry.kind == .positional_only or
+                entry.kind == .positional_or_keyword or
+                entry.kind == .keyword_only)
+            {
+                if (defaults) |list| {
+                    if (entry.named_index >= first_default) {
+                        default_text = formatDefault(list[entry.named_index - first_default]);
+                    }
+                }
+                if (default_text == null and @typeInfo(visible_type) == .optional) {
+                    default_text = "None";
+                }
+            }
+            out[index] = .{
+                .kind = switch (entry.kind) {
+                    .positional_only => .positional_only,
+                    .positional_or_keyword => .positional_or_keyword,
+                    .keyword_only => .keyword_only,
+                    .varargs => .varargs,
+                    .varkw => .varkw,
+                },
+                .name = entry.name,
+                .annotation = if (is_capture) "Any" else stub_types.annotation(visible_type),
+                .default = default_text,
+            };
+            index += 1;
+        }
+        break :blk sig.keyword_only_count > 0 or sig.varargs_entry != null;
+    } else blk: {
+        const first_default = fixed_len - defaults_len;
+        inline for (fixed_types, 0..) |visible_type, i| {
+            var default_text: ?[]const u8 = null;
+            if (defaults) |list| {
+                if (i >= first_default) {
+                    default_text = formatDefault(list[i - first_default]);
+                }
+            }
+            if (default_text == null and @typeInfo(visible_type) == .optional) {
+                default_text = "None";
+            }
+            out[index] = .{
+                .kind = .positional_only,
+                .name = fallbackParamName(name, i),
+                .annotation = stub_types.annotation(visible_type),
+                .default = default_text,
+            };
+            index += 1;
+        }
+        if (fixed_len > 0) {
+            out[index] = .{ .kind = .positional_only_marker };
+            index += 1;
+        }
+        break :blk false;
+    };
+
+    const opt_count = comptime method_mod.optionsFieldCount(options_type);
+    if (opt_count > 0 and !keyword_context) {
+        out[index] = .{ .kind = .keyword_only_marker };
+        index += 1;
+    }
+    inline for (st.field_names, st.field_types, st.field_attrs) |field_name, FT, attrs| {
+        if (comptime !attrs.@"comptime") {
+            var default_text: ?[]const u8 = null;
+            const default_value = comptime attrs.defaultValue(FT);
+            if (default_value) |value| {
+                default_text = comptime stub_types.formatDefaultValue(FT, value);
+            } else if (comptime @typeInfo(FT) == .optional) {
+                default_text = "None";
+            }
+            out[index] = .{
+                .kind = .keyword_only,
+                .name = field_name[0..field_name.len],
+                .annotation = stub_types.annotation(FT),
+                .default = default_text,
+            };
+            index += 1;
+        }
+    }
+    if (comptime options.args) |arg_names| {
+        const sig = comptime method_mod.parseSignature(arg_names);
+        if (sig.varkw_entry) |vidx| {
+            const entry = sig.entries[vidx];
+            out[index] = .{
+                .kind = .varkw,
+                .name = entry.name,
+                .annotation = "Any",
+                .default = null,
+            };
             index += 1;
         }
     }
@@ -472,45 +622,9 @@ inline fn formatDefault(comptime value: DefaultValue) []const u8 {
         .boolean => |flag| if (flag) "True" else "False",
         .int => |number| fmt.comptimePrint("{d}", .{number}),
         .uint => |number| fmt.comptimePrint("{d}", .{number}),
-        .float => |number| formatFloat(number),
-        .string => |text| formatPythonString(text),
+        .float => |number| stub_types.formatFloat(number),
+        .string => |text| stub_types.formatPythonString(text),
     };
-}
-
-inline fn formatFloat(comptime value: f64) []const u8 {
-    if (std.math.isNan(value)) return "float('nan')";
-    if (std.math.isInf(value)) {
-        return if (value > 0) "float('inf')" else "float('-inf')";
-    }
-    const raw = fmt.comptimePrint("{d}", .{value});
-    if (mem.findScalar(u8, raw, '.') == null and
-        mem.findScalar(u8, raw, 'e') == null and
-        mem.findScalar(u8, raw, 'E') == null)
-    {
-        return fmt.comptimePrint("{s}.0", .{raw});
-    }
-    return raw;
-}
-
-inline fn formatPythonString(comptime text: []const u8) []const u8 {
-    comptime {
-        @setEvalBranchQuota(100000);
-        var out: []const u8 = "\"";
-        for (text) |ch| {
-            out = switch (ch) {
-                '\\' => fmt.comptimePrint("{s}\\\\", .{out}),
-                '"' => fmt.comptimePrint("{s}\\\"", .{out}),
-                '\n' => fmt.comptimePrint("{s}\\n", .{out}),
-                '\r' => fmt.comptimePrint("{s}\\r", .{out}),
-                '\t' => fmt.comptimePrint("{s}\\t", .{out}),
-                else => if (ch < 0x20 or ch == 0x7f)
-                    fmt.comptimePrint("{s}\\x{X:0>2}", .{ out, ch })
-                else
-                    fmt.comptimePrint("{s}{c}", .{ out, ch }),
-            };
-        }
-        return fmt.comptimePrint("{s}\"", .{out});
-    }
 }
 
 // ============================================================================

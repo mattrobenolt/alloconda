@@ -48,6 +48,34 @@ def test_generated_stub_contains_expected_signatures() -> None:
         "def full_signature(a: int, /, b: int = 1, *, c: int = 2, "
         "**kwargs: Any) -> tuple[Any, ...]:"
     ) in source
+
+    # Struct-based options parameters render as keyword-only fields.
+    assert (
+        'def options_connect(target: str, *, host: str, port: int = 5432, '
+        'timeout: float = 30.0, secure: bool = False, user: str | None = None, '
+        'note: str | None = None, label: str | None = "guest") -> tuple[Any, ...]:'
+    ) in source
+    assert (
+        "def options_mixed(a: int, /, b: int = 7, *, flag: bool = False, "
+        'mode: str = "auto", level: int | None = None) -> tuple[Any, ...]:'
+    ) in source
+    assert (
+        "def options_positional_only(arg0: int, /, *, flag: bool = False, "
+        'mode: str = "auto", level: int | None = None) -> tuple[Any, ...]:'
+    ) in source
+    assert (
+        'def options_kwargs(prefix: str, *, count: int = 1, '
+        "label: str | None = None, **kwargs: Any) -> tuple[Any, ...]:"
+    ) in source
+    assert (
+        "def options_nested(*, point: dict[str, Any], values: list[int] = [1, 2], "
+        "note: str | None = None) -> tuple[Any, ...]:"
+    ) in source
+    assert (
+        "def options_varargs(a: int, *args: Any, flag: bool = False, "
+        'mode: str = "auto", level: int | None = None) -> tuple[Any, ...]:'
+    ) in source
+    assert "def options_empty() -> int:" in source
     assert "def identity_bytes(arg0: bytes, /) -> bytes:" in source
     assert (
         "def buffer_len(arg0: bytes | bytearray | memoryview, /) -> int:"
@@ -76,6 +104,28 @@ def test_generated_stub_contains_expected_signatures() -> None:
     assert (
         "    def method(self, a: int, /, b: int = 1, *, c: int = 2, "
         "**kwargs: Any) -> tuple[Any, ...]:"
+    ) in source
+    assert "class OptionsBox:" in source
+    assert (
+        "    def __init__(self, *, value: int, label: str = \"box\", "
+        "scale: int | None = None) -> None:"
+    ) in source
+    assert (
+        "    def compute(self, *, factor: int = 1, offset: int = 0) -> int:"
+    ) in source
+    assert (
+        "    @classmethod\n    def class_connect(cls, prefix: str, *, value: int, "
+        "label: str = \"box\", scale: int | None = None) -> tuple[Any, ...]:"
+    ) in source
+    assert (
+        "    @staticmethod\n    def static_add(base: int, *, delta: int = 1, "
+        "double: bool = False) -> int:"
+    ) in source
+    assert "class OptionsNewBox:" in source
+    assert "    def __new__(cls, *, value: int, extra: int = 9) -> Self:" in source
+    assert "class OptionsCallable:" in source
+    assert (
+        "    def __call__(self, *, value: int, multiplier: int = 1) -> int:"
     ) in source
 
     # __all__ includes exported attributes, classes, exceptions, and functions.

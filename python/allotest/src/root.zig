@@ -106,6 +106,42 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
         .defaults = &.{ py.default(1), py.default(2) },
     }),
 
+    // Struct-based options parameters
+    .options_connect = py.function(optionsConnect, .{
+        .doc = "Exercise a trailing options struct with required, defaulted, and optional fields",
+        .args = &.{"target"},
+        .options_param = true,
+    }),
+    .options_mixed = py.function(optionsMixed, .{
+        .doc = "Exercise options struct with positional-only, keyword-only, and defaulted fixed args",
+        .args = &.{ "a", "/", "b" },
+        .defaults = &.{py.default(7)},
+        .options_param = true,
+    }),
+    .options_positional_only = py.function(optionsPositionalOnly, .{
+        .doc = "Exercise options struct with unnamed positional-only fixed args",
+        .options_param = true,
+    }),
+    .options_kwargs = py.function(optionsKwargs, .{
+        .doc = "Exercise options struct with **kwargs capture",
+        .args = &.{ "prefix", "**kwargs" },
+        .options_param = true,
+    }),
+    .options_nested = py.function(optionsNested, .{
+        .doc = "Exercise nested struct, array, and optional fields in an options struct",
+        .args = &.{},
+        .options_param = true,
+    }),
+    .options_varargs = py.function(optionsVarargs, .{
+        .doc = "Exercise options struct with *args capture",
+        .args = &.{ "a", "*args" },
+        .options_param = true,
+    }),
+    .options_empty = py.function(optionsEmpty, .{
+        .doc = "Exercise an empty options struct",
+        .options_param = true,
+    }),
+
     // Type conversions
     .identity_int = py.function(identityInt, .{ .doc = "Return an integer unchanged" }),
     .identity_float = py.function(identityFloat, .{ .doc = "Return a float unchanged" }),
@@ -693,6 +729,9 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .DefaultsCallable = DefaultsCallable,
     .VariadicBox = VariadicBox,
     .VariadicNewBox = VariadicNewBox,
+    .OptionsBox = OptionsBox,
+    .OptionsNewBox = OptionsNewBox,
+    .OptionsCallable = OptionsCallable,
     .NullableCompare = NullableCompare,
     .DirectPayload = DirectPayload,
     .NoPayloadReceiver = NoPayloadReceiver,
@@ -2384,6 +2423,208 @@ fn variadicNewBoxSummary(self: py.Object) !py.Tuple {
     const kwargs: py.Dict = try .fromObject(kwargs_obj);
     return py.Tuple.from(.{ args, kwargs });
 }
+
+// ============================================================================
+// Struct-based options parameters
+// ============================================================================
+
+const ConnectOptions = struct {
+    host: []const u8,
+    port: i64 = 5432,
+    timeout: f64 = 30.0,
+    secure: bool = false,
+    user: ?[]const u8 = null,
+    note: ?[]const u8,
+    label: ?[]const u8 = "guest",
+};
+
+fn optionsConnect(target: []const u8, opts: ConnectOptions) !py.Tuple {
+    return py.Tuple.from(.{
+        target,
+        opts.host,
+        opts.port,
+        opts.timeout,
+        opts.secure,
+        opts.user,
+        opts.note,
+        opts.label,
+    });
+}
+
+const FeatureOptions = struct {
+    flag: bool = false,
+    mode: []const u8 = "auto",
+    level: ?i64 = null,
+};
+
+fn optionsMixed(a: i64, b: i64, opts: FeatureOptions) !py.Tuple {
+    return py.Tuple.from(.{ a, b, opts.flag, opts.mode, opts.level });
+}
+
+fn optionsPositionalOnly(value: i64, opts: FeatureOptions) !py.Tuple {
+    return py.Tuple.from(.{ value, opts.flag, opts.mode, opts.level });
+}
+
+const KwargsOptions = struct {
+    count: i64 = 1,
+    label: ?[]const u8 = null,
+};
+
+fn optionsKwargs(prefix: []const u8, kwargs: py.Dict, opts: KwargsOptions) !py.Tuple {
+    return py.Tuple.from(.{ prefix, opts.count, opts.label, kwargs });
+}
+
+const NestedOptions = struct {
+    point: Point,
+    values: [2]i64 = .{ 1, 2 },
+    note: ?[]const u8 = null,
+};
+
+fn optionsNested(opts: NestedOptions) !py.Tuple {
+    return py.Tuple.from(.{ opts.point, opts.values, opts.note });
+}
+
+fn optionsVarargs(a: i64, args: py.Tuple, opts: FeatureOptions) !py.Tuple {
+    return py.Tuple.from(.{ a, args, opts.flag, opts.mode, opts.level });
+}
+
+const EmptyOptions = struct {};
+
+fn optionsEmpty(_: EmptyOptions) i64 {
+    return 123;
+}
+
+const BoxOptions = struct {
+    value: i64,
+    label: []const u8 = "box",
+    scale: ?i64 = null,
+};
+
+fn optionsBoxInit(self: py.Object, opts: BoxOptions) !void {
+    try self.setAttr("value", opts.value);
+    try self.setAttr("label", opts.label);
+    try self.setAttr("scale", opts.scale);
+}
+
+fn optionsBoxDescribe(self: py.Object) !py.Tuple {
+    const value_obj = try self.getAttr("value");
+    defer value_obj.deinit();
+    const label_obj = try self.getAttr("label");
+    defer label_obj.deinit();
+    const scale_obj = try self.getAttr("scale");
+    defer scale_obj.deinit();
+    return py.Tuple.from(.{
+        try value_obj.as(i64),
+        try label_obj.as([]const u8),
+        try scale_obj.as(?i64),
+    });
+}
+
+const ComputeOptions = struct {
+    factor: i64 = 1,
+    offset: i64 = 0,
+};
+
+fn optionsBoxCompute(self: py.Object, opts: ComputeOptions) !i64 {
+    const value_obj = try self.getAttr("value");
+    defer value_obj.deinit();
+    const value = try value_obj.as(i64);
+    return value * opts.factor + opts.offset;
+}
+
+fn optionsBoxClassConnect(cls: py.Object, prefix: []const u8, opts: BoxOptions) !py.Tuple {
+    const name_obj = try cls.getAttr("__name__");
+    defer name_obj.deinit();
+    const name = try name_obj.as([]const u8);
+    return py.Tuple.from(.{
+        name,
+        prefix,
+        opts.value,
+        opts.label,
+        opts.scale,
+    });
+}
+
+const DeltaOptions = struct {
+    delta: i64 = 1,
+    double: bool = false,
+};
+
+fn optionsBoxStaticAdd(base: i64, opts: DeltaOptions) i64 {
+    const delta = if (opts.double) opts.delta * 2 else opts.delta;
+    return base + delta;
+}
+
+const OptionsBox = py.Class("OptionsBox", "Class exercising struct-based options parameters.", .{
+    .__init__ = py.method(optionsBoxInit, .{
+        .doc = "Initialize from keyword-only options",
+        .options_param = true,
+    }),
+    .describe = py.method(optionsBoxDescribe, .{ .doc = "Return stored value, label, and scale" }),
+    .compute = py.method(optionsBoxCompute, .{
+        .doc = "Scale and offset the stored value with options",
+        .options_param = true,
+    }),
+    .class_connect = py.classmethod(optionsBoxClassConnect, .{
+        .doc = "Return class name, prefix, and options",
+        .args = &.{"prefix"},
+        .options_param = true,
+    }),
+    .static_add = py.staticmethod(optionsBoxStaticAdd, .{
+        .doc = "Add a base value and an options delta",
+        .args = &.{"base"},
+        .options_param = true,
+    }),
+});
+
+const NewBoxOptions = struct {
+    value: i64,
+    extra: i64 = 9,
+};
+
+fn optionsNewBoxNew(cls: py.Object, opts: NewBoxOptions) !py.Object {
+    var instance = try cls.newInstance(null, null);
+    errdefer instance.deinit();
+    try instance.setAttr("value", opts.value);
+    try instance.setAttr("extra", opts.extra);
+    return instance;
+}
+
+fn optionsNewBoxSummary(self: py.Object) !py.Tuple {
+    const value_obj = try self.getAttr("value");
+    defer value_obj.deinit();
+    const extra_obj = try self.getAttr("extra");
+    defer extra_obj.deinit();
+    return py.Tuple.from(.{ try value_obj.as(i64), try extra_obj.as(i64) });
+}
+
+const OptionsNewBox = py.Class("OptionsNewBox", "Class exercising struct-based options parameters in __new__.", .{
+    .__new__ = py.classmethod(optionsNewBoxNew, .{
+        .doc = "Allocate from keyword-only options",
+        .options_param = true,
+    }),
+    .summary = py.method(optionsNewBoxSummary, .{ .doc = "Return stored value and extra" }),
+});
+
+const CallOptions = struct {
+    value: i64,
+    multiplier: i64 = 1,
+};
+
+fn optionsCallableCall(_: py.Object, opts: CallOptions) i64 {
+    return opts.value * opts.multiplier;
+}
+
+const OptionsCallable = py.Class(
+    "OptionsCallable",
+    "Callable class exercising struct-based options parameters in __call__.",
+    .{
+        .__call__ = py.method(optionsCallableCall, .{
+            .doc = "Multiply value by multiplier from keyword-only options",
+            .options_param = true,
+        }),
+    },
+);
 
 // Rich comparison binding whose handler returns ?bool; null maps to
 // NotImplemented.

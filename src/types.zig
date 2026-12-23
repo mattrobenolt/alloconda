@@ -2932,7 +2932,7 @@ pub fn toPyNewRef(comptime T: type, value: T) PyError!*c.PyObject {
 
 /// Release resources held by a converted value after a partial conversion
 /// failure. Only used on error paths; borrowed wrappers have no-op deinit.
-fn deinitConverted(comptime T: type, value: T) void {
+pub fn deinitConverted(comptime T: type, value: T) void {
     switch (T) {
         []const u8, [:0]const u8, []u8, [:0]u8 => {},
         else => switch (@typeInfo(T)) {

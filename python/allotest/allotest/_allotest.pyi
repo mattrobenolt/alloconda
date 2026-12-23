@@ -38,6 +38,39 @@ def posonly_kwonly_no_kwargs(
     a: int, /, b: int = ..., *, c: int = ...
 ) -> tuple[int, int, int]: ...
 
+# Struct-based options parameters
+def options_connect(
+    target: str,
+    *,
+    host: str,
+    port: int = ...,
+    timeout: float = ...,
+    secure: bool = ...,
+    user: str | None = ...,
+    note: str | None = ...,
+    label: str | None = ...,
+) -> tuple[Any, ...]: ...
+def options_mixed(
+    a: int, /, b: int = ..., *, flag: bool = ..., mode: str = ..., level: int | None = ...
+) -> tuple[Any, ...]: ...
+def options_positional_only(
+    arg0: int, /, *, flag: bool = ..., mode: str = ..., level: int | None = ...
+) -> tuple[Any, ...]: ...
+def options_kwargs(
+    prefix: str, *, count: int = ..., label: str | None = ..., **kwargs: Any
+) -> tuple[Any, ...]: ...
+def options_nested(
+    *, point: dict[str, Any], values: list[int] = ..., note: str | None = ...
+) -> tuple[Any, ...]: ...
+def options_varargs(
+    a: int,
+    *args: Any,
+    flag: bool = ...,
+    mode: str = ...,
+    level: int | None = ...,
+) -> tuple[Any, ...]: ...
+def options_empty() -> int: ...
+
 # Type conversions
 def identity_int(x: int) -> int: ...
 def identity_float(x: float) -> float: ...
@@ -602,6 +635,32 @@ class VariadicNewBox:
     def __new__(cls, *args: Any, **kwargs: Any) -> Self: ...
     def summary(self) -> tuple[tuple[Any, ...], dict[str, Any]]: ...
 
+class OptionsBox:
+    value: int
+    label: str
+    scale: int | None
+    def __init__(
+        self, *, value: int, label: str = ..., scale: int | None = ...
+    ) -> None: ...
+    def describe(self) -> tuple[int, str, int | None]: ...
+    def compute(self, *, factor: int = ..., offset: int = ...) -> int: ...
+    @classmethod
+    def class_connect(
+        cls, prefix: str, *, value: int, label: str = ..., scale: int | None = ...
+    ) -> tuple[str, str, int, str, int | None]: ...
+    @staticmethod
+    def static_add(base: int, *, delta: int = ..., double: bool = ...) -> int: ...
+
+class OptionsNewBox:
+    value: int
+    extra: int
+    def __new__(cls, *, value: int, extra: int = ...) -> Self: ...
+    def summary(self) -> tuple[int, int]: ...
+
+class OptionsCallable:
+    def __init__(self) -> None: ...
+    def __call__(self, *, value: int, multiplier: int = ...) -> int: ...
+
 class NullableCompare:
     value: int
     def __init__(self, value: int) -> None: ...
@@ -755,6 +814,9 @@ __all__ = [
     "NoPayloadReceiver",
     "NullableCompare",
     "NumberBox",
+    "OptionsBox",
+    "OptionsCallable",
+    "OptionsNewBox",
     "PayloadBox",
     "PropertyBox",
     "QualifiedError",
@@ -937,6 +999,13 @@ __all__ = [
     "object_from_owned",
     "object_into_borrowed",
     "object_iter_collect",
+    "options_connect",
+    "options_empty",
+    "options_kwargs",
+    "options_mixed",
+    "options_nested",
+    "options_positional_only",
+    "options_varargs",
     "payloadbox_expect",
     "payloadbox_is_instance",
     "payloadbox_payload_from",
