@@ -108,9 +108,11 @@ or PEP 517 config settings.
 
 `zig build` writes `<module>.pyi` to `zig-out/lib/`, and `alloconda build` /
 `develop` copy it into the package directory. `wheel` and `wheel-all` copy it
-into the staged wheel. Existing hand-written `<module>.pyi` files without the
-alloconda header are preserved; generated stubs are refreshed on rebuild, and
-an empty `py.typed` marker is added whenever a generated stub is installed. See
+into the staged wheel. Nested submodules are included in the same
+`<module>.pyi` as `types.ModuleType` declarations, so no additional files are
+installed. Existing hand-written `<module>.pyi` files without the alloconda
+header are preserved; generated stubs are refreshed on rebuild, and an empty
+`py.typed` marker is added whenever a generated stub is installed. See
 [Writing modules](zig-api.md) for the supported signatures, type mappings, and
 limitations.
 

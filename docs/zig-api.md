@@ -138,9 +138,9 @@ Child modules are created eagerly while the parent module is created:
 
 `addPythonLibrary` generates a type stub for `MODULE` during `zig build` and
 installs it as `zig-out/lib/<module>.pyi`. The stub is built from the same
-comptime method, class, property, attribute, and exception metadata that drives
-module registration. `alloconda build`, `develop`, and `wheel` copy the
-generated stub into the package or wheel and add an empty `py.typed` marker
+comptime method, class, property, attribute, exception, and submodule metadata
+that drives module registration. `alloconda build`, `develop`, and `wheel` copy
+the generated stub into the package or wheel and add an empty `py.typed` marker
 when installing a generated stub; existing hand-written stubs are preserved. See
 [the build guide](build-backend.md) for packaging details.
 
@@ -164,13 +164,29 @@ Stub generation covers:
   plus a setter when a getter exists)
 - custom exceptions (`py.exception`/`withExceptions`) with their built-in base
   class
-- a sorted `__all__` list
+- nested submodules (`py.submodule`, `Module.withSubmodules`, and
+  `Submodule.withSubmodules`) recursively, including their docstrings,
+  functions, attributes, classes/properties, exceptions, and child module
+  attributes
+- a sorted `__all__` list (including child module names)
+
+Nested submodules are emitted inside the same `<module>.pyi` as synthetic
+`types.ModuleType` subclasses (for example `class _SubModule(types.ModuleType)`
+plus `sub: _SubModule`), so consumers can type-check `module.child.func(...)`,
+`from module import child`, and nested classes/exceptions without additional
+files. Child module declarations are emitted before their parent so annotation
+references resolve in declaration order.
 
 Zig types map to built-in Python annotations where possible (`int`, `float`,
 `bool`, `str`, `bytes`, `bytearray`, `bytes | bytearray | memoryview`,
 `str | bytes | bytearray | memoryview`, `list[T]`, `dict[K, V]`,
 `tuple[...]`, `set[...]`, `frozenset[...]`, named structs to `dict[str, Any]`,
 tuple structs to `tuple[...]`, `?T` to `T | None`, and `py.Object` to `Any`).
+Sequence-shaped parameters (fixed arrays and non-byte slices) render as
+`Iterable[T]` because argument conversion accepts any Python iterable, while
+return values render as `list[T]`. Standard self-returning dunder slots
+(`__enter__`, `__aenter__`, `__iter__`, `__aiter__`, and in-place operators)
+render their `py.Object` return as `Self`.
 
 Limitations:
 
@@ -178,12 +194,23 @@ Limitations:
   the stub uses `arg0`, `arg1`, ... and marks them positional-only. Provide
   `.args` for meaningful names.
 - `py.Object` maps to `Any`; methods returning `self` or custom class instances
-  typed as `py.Object` are not inferred as the class type, except `__new__`
-  which returns `Self`.
+  typed as `py.Object` are not inferred as the class type, except `__new__` and
+  the standard self-returning dunders listed above.
 - `py.buffer` specs are skipped, and raw `.withMethods([*c]const PyMethodDef)`
-  tables cannot be described.
+  tables cannot be described. Classes that define a `py.buffer` still render
+  their regular methods, properties, and docstrings, but the buffer protocol
+  itself is not declared in the stub.
 - Properties with only a setter or deleter render as attribute or `Any`
   entries.
+- Instance attributes assigned dynamically through `self.setAttr(...)` (or
+  Python `__dict__` in tests) are not part of compile-time metadata and are not
+  emitted. Hand-written stubs can add them and are preserved.
+- Nested submodules are emitted as `types.ModuleType` declarations in the same
+  `<module>.pyi`; no separate package directories or per-submodule `.pyi` files
+  are generated. Attribute access (`module.child.func(...)`) and
+  `from module import child` type-check, but a standalone
+  `import module.child` statement still requires a real package layout or a
+  hand-written package-style stub.
 - A separate `__init__.pyi` is not generated. Hand-written `__init__.pyi` files
   and hand-written `<module>.pyi` stubs are preserved.
 - The build helper loads a host-target helper library into `python3` (or

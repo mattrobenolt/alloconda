@@ -346,7 +346,7 @@ fn propertySetterAnnotation(comptime spec: anytype) []const u8 {
     if (visible_types.len == 0) {
         @compileError("property setter requires a value parameter");
     }
-    return stub_types.annotation(visible_types[0]);
+    return stub_types.paramAnnotation(visible_types[0]);
 }
 
 fn isNullOption(comptime value: anytype) bool {

@@ -75,6 +75,17 @@ pub const Class = struct {
     members: []const Member = &.{},
 };
 
+/// A nested module attached with `Module.withSubmodules`.
+pub const Submodule = struct {
+    name: []const u8,
+    doc: []const u8 = "",
+    methods: []const Method = &.{},
+    attrs: []const Attribute = &.{},
+    classes: []const Class = &.{},
+    exceptions: []const ExceptionInfo = &.{},
+    submodules: []const Submodule = &.{},
+};
+
 /// Complete metadata passed to `render`.
 pub const ModuleInfo = struct {
     doc: []const u8 = "",
@@ -82,6 +93,7 @@ pub const ModuleInfo = struct {
     attrs: []const Attribute = &.{},
     classes: []const Class = &.{},
     exceptions: []const ExceptionInfo = &.{},
+    submodules: []const Submodule = &.{},
 };
 
 // ============================================================================
@@ -351,7 +363,7 @@ fn buildParamArray(
                     .varkw => .varkw,
                 },
                 .name = entry.name,
-                .annotation = if (is_capture) "Any" else stub_types.annotation(visible_type),
+                .annotation = if (is_capture) "Any" else stub_types.paramAnnotation(visible_type),
                 .default = default_text,
             };
             index += 1;
@@ -371,7 +383,7 @@ fn buildParamArray(
             out[index] = .{
                 .kind = .positional_only,
                 .name = fallbackParamName(name, i),
-                .annotation = stub_types.annotation(visible_type),
+                .annotation = stub_types.paramAnnotation(visible_type),
                 .default = default_text,
             };
             index += 1;
@@ -529,7 +541,16 @@ fn returnAnnotation(comptime name: []const u8, comptime fn_info: anytype) []cons
     if (mem.eql(u8, name, "__new__")) return "Self";
     if (mem.eql(u8, name, "__init__") or mem.eql(u8, name, "__del__")) return "None";
     if (isCompareName(name) and (payload == bool or isOptionalBool(payload))) return "bool";
+    if (payload == types.Object and returnsSelfDunder(name)) return "Self";
     return stub_types.annotation(payload);
+}
+
+fn returnsSelfDunder(comptime name: []const u8) bool {
+    return mem.eql(u8, name, "__enter__") or
+        mem.eql(u8, name, "__aenter__") or
+        mem.eql(u8, name, "__iter__") or
+        mem.eql(u8, name, "__aiter__") or
+        isInplaceOpName(name);
 }
 
 fn isOptionalBool(comptime T: type) bool {
@@ -555,6 +576,19 @@ fn isBinaryOpName(comptime name: []const u8) bool {
         "__itruediv__", "__ifloordiv__", "__imod__",   "__imatmul__",
         "__iand__",     "__ior__",       "__ixor__",   "__ilshift__",
         "__irshift__",
+    };
+    inline for (names) |candidate| {
+        if (mem.eql(u8, name, candidate)) return true;
+    }
+    return false;
+}
+
+fn isInplaceOpName(comptime name: []const u8) bool {
+    const names = [_][]const u8{
+        "__iadd__",      "__isub__", "__imul__",    "__itruediv__",
+        "__ifloordiv__", "__imod__", "__imatmul__", "__iand__",
+        "__ior__",       "__ixor__", "__ilshift__", "__irshift__",
+        "__ipow__",
     };
     inline for (names) |candidate| {
         if (mem.eql(u8, name, candidate)) return true;
@@ -636,6 +670,8 @@ const Out = struct {
     allocator: mem.Allocator,
     uses_any: bool = false,
     uses_self: bool = false,
+    uses_iterable: bool = false,
+    uses_types: bool = false,
 
     fn append(self: *Out, text: []const u8) mem.Allocator.Error!void {
         try self.list.appendSlice(self.allocator, text);
@@ -648,9 +684,34 @@ const Out = struct {
     fn annotation(self: *Out, text: []const u8) mem.Allocator.Error!void {
         if (mem.find(u8, text, "Any") != null) self.uses_any = true;
         if (mem.find(u8, text, "Self") != null) self.uses_self = true;
+        if (mem.find(u8, text, "Iterable") != null) self.uses_iterable = true;
         try self.append(text);
     }
 };
+
+/// Return a valid synthetic `ModuleType` subclass identifier for a nested
+/// module path (for example `"sub.deep"` becomes `"_SubDeepModule"`).
+pub fn moduleClassName(allocator: mem.Allocator, path: []const u8) mem.Allocator.Error![]u8 {
+    var name: std.ArrayList(u8) = .empty;
+    errdefer name.deinit(allocator);
+    try name.append(allocator, '_');
+    var upper = true;
+    for (path) |ch| {
+        if (ch == '.' or ch == '_' or !std.ascii.isAlphanumeric(ch)) {
+            upper = true;
+            continue;
+        }
+        if (upper and std.ascii.isLower(ch)) {
+            try name.append(allocator, std.ascii.toUpper(ch));
+        } else {
+            try name.append(allocator, ch);
+        }
+        upper = false;
+    }
+    if (name.items.len == 1) try name.append(allocator, 'N');
+    try name.appendSlice(allocator, "Module");
+    return name.toOwnedSlice(allocator);
+}
 
 /// Render a complete `.pyi` stub for the given module metadata.
 pub fn render(info: ModuleInfo, allocator: mem.Allocator) mem.Allocator.Error![]u8 {
@@ -671,11 +732,26 @@ pub fn render(info: ModuleInfo, allocator: mem.Allocator) mem.Allocator.Error![]
     }
 
     for (info.exceptions) |exception| {
-        try writeException(&body, exception);
+        try beginBlock(&body);
+        try writeException(&body, "", "    ", exception);
     }
 
     for (info.classes) |class| {
-        try writeClass(&body, class);
+        try beginBlock(&body);
+        try writeClass(&body, "", "    ", "        ", class);
+    }
+
+    if (info.submodules.len > 0) {
+        try writeSubmoduleDeclarations(&body, "", info.submodules);
+        for (info.submodules) |sub| {
+            try beginBlock(&body);
+            const class_name = try moduleClassName(allocator, sub.name);
+            defer allocator.free(class_name);
+            try body.append(sub.name);
+            try body.append(": ");
+            try body.append(class_name);
+            try body.append("\n");
+        }
     }
 
     try writeAll(&body, info);
@@ -688,13 +764,17 @@ pub fn render(info: ModuleInfo, allocator: mem.Allocator) mem.Allocator.Error![]
         try writeDocstring(&out, "", info.doc);
         try out.append("\n");
     }
+    const has_imports = body.uses_types or body.uses_iterable or body.uses_any or body.uses_self;
+    if (body.uses_types) try out.append("import types\n");
+    if (body.uses_iterable) try out.append("from collections.abc import Iterable\n");
     if (body.uses_any or body.uses_self) {
         try out.append("from typing import ");
         if (body.uses_any) try out.append("Any");
         if (body.uses_any and body.uses_self) try out.append(", ");
         if (body.uses_self) try out.append("Self");
-        try out.append("\n\n");
+        try out.append("\n");
     }
+    if (has_imports) try out.append("\n");
     try out.list.appendSlice(allocator, body.list.items);
     return out.list.toOwnedSlice(allocator);
 }
@@ -716,7 +796,13 @@ fn writeDocstring(
             '\\' => try out.append("\\\\"),
             '"' => try out.append("\\\""),
             '\r' => try out.append("\\r"),
-            else => try out.appendByte(ch),
+            else => if (ch < 0x20 and ch != '\n' and ch != '\t') {
+                var buf: [8]u8 = undefined;
+                const escaped = mem.print(&buf, "\\x{X:0>2}", .{ch}) catch unreachable;
+                try out.append(escaped);
+            } else {
+                try out.appendByte(ch);
+            },
         }
     }
     try out.append("\"\"\"\n");
@@ -778,6 +864,33 @@ fn writeMethod(
     }
 
     try writeDef(out, indent, body_indent, item.name, item.params, self_param, item.returns, item.doc);
+}
+
+/// Render a module-level function inside a synthetic `ModuleType` subclass.
+///
+/// Module objects expose functions as plain attributes, so the stub models
+/// them as bound methods with a leading `self` parameter. Calling
+/// `module.func(...)` therefore balances the instance binding exactly like
+/// runtime attribute lookup.
+fn writeSubmoduleMethod(
+    out: *Out,
+    indent: []const u8,
+    body_indent: []const u8,
+    item: Method,
+) mem.Allocator.Error!void {
+    if (item.kind == .staticmethod) {
+        try out.append(indent);
+        try out.append("@staticmethod\n");
+        try writeDef(out, indent, body_indent, item.name, item.params, null, item.returns, item.doc);
+        return;
+    }
+    if (item.kind == .classmethod) {
+        try out.append(indent);
+        try out.append("@classmethod\n");
+        try writeDef(out, indent, body_indent, item.name, item.params, "cls", item.returns, item.doc);
+        return;
+    }
+    try writeDef(out, indent, body_indent, item.name, item.params, "self", item.returns, item.doc);
 }
 
 fn writeDef(
@@ -848,13 +961,19 @@ fn writeParams(
     }
 }
 
-fn writeProperty(out: *Out, prop: Property) mem.Allocator.Error!void {
+fn writeProperty(
+    out: *Out,
+    indent: []const u8,
+    body_indent: []const u8,
+    prop: Property,
+) mem.Allocator.Error!void {
     if (prop.get_annotation) |get_annotation| {
-        try out.append("    @property\n");
+        try out.append(indent);
+        try out.append("@property\n");
         try writeDef(
             out,
-            "    ",
-            "        ",
+            indent,
+            body_indent,
             prop.name,
             &.{},
             "self",
@@ -863,7 +982,8 @@ fn writeProperty(out: *Out, prop: Property) mem.Allocator.Error!void {
         );
         if (prop.set_annotation) |set_annotation| {
             try out.append("\n");
-            try out.append("    @");
+            try out.append(indent);
+            try out.append("@");
             try out.append(prop.name);
             try out.append(".setter\n");
             const setter_params = [_]Param{
@@ -875,8 +995,8 @@ fn writeProperty(out: *Out, prop: Property) mem.Allocator.Error!void {
             };
             try writeDef(
                 out,
-                "    ",
-                "        ",
+                indent,
+                body_indent,
                 prop.name,
                 &setter_params,
                 "self",
@@ -886,7 +1006,7 @@ fn writeProperty(out: *Out, prop: Property) mem.Allocator.Error!void {
         }
         return;
     }
-    try out.append("    ");
+    try out.append(indent);
     try out.append(prop.name);
     try out.append(": ");
     if (prop.set_annotation) |set_annotation| {
@@ -897,8 +1017,14 @@ fn writeProperty(out: *Out, prop: Property) mem.Allocator.Error!void {
     try out.append("\n");
 }
 
-fn writeClass(out: *Out, class: Class) mem.Allocator.Error!void {
-    try beginBlock(out);
+fn writeClass(
+    out: *Out,
+    indent: []const u8,
+    member_indent: []const u8,
+    body_indent: []const u8,
+    class: Class,
+) mem.Allocator.Error!void {
+    try out.append(indent);
     try out.append("class ");
     try out.append(class.name);
     if (class.doc.len == 0 and class.members.len == 0) {
@@ -907,22 +1033,27 @@ fn writeClass(out: *Out, class: Class) mem.Allocator.Error!void {
     }
     try out.append(":\n");
     if (class.doc.len > 0) {
-        try writeDocstring(out, "    ", class.doc);
+        try writeDocstring(out, member_indent, class.doc);
     }
     if (class.members.len > 0) {
         if (class.doc.len > 0) try out.append("\n");
         for (class.members, 0..) |member, i| {
             if (i > 0) try out.append("\n");
             switch (member) {
-                .method => |item| try writeMethod(out, "    ", "        ", item, true),
-                .property => |prop| try writeProperty(out, prop),
+                .method => |item| try writeMethod(out, member_indent, body_indent, item, true),
+                .property => |prop| try writeProperty(out, member_indent, body_indent, prop),
             }
         }
     }
 }
 
-fn writeException(out: *Out, exception: ExceptionInfo) mem.Allocator.Error!void {
-    try beginBlock(out);
+fn writeException(
+    out: *Out,
+    indent: []const u8,
+    doc_indent: []const u8,
+    exception: ExceptionInfo,
+) mem.Allocator.Error!void {
+    try out.append(indent);
     try out.append("class ");
     try out.append(exception.name);
     try out.append("(");
@@ -933,11 +1064,100 @@ fn writeException(out: *Out, exception: ExceptionInfo) mem.Allocator.Error!void 
         return;
     }
     try out.append(":\n");
-    try writeDocstring(out, "    ", exception.doc);
+    try writeDocstring(out, doc_indent, exception.doc);
+}
+
+fn writeSubmoduleDeclarations(
+    out: *Out,
+    parent_path: []const u8,
+    submodules: []const Submodule,
+) mem.Allocator.Error!void {
+    for (submodules) |sub| {
+        const path = if (parent_path.len == 0)
+            try out.allocator.dupe(u8, sub.name)
+        else
+            try out.allocator.print("{s}.{s}", .{ parent_path, sub.name });
+        defer out.allocator.free(path);
+        // Emit children before parents so annotation references resolve in
+        // declaration order.
+        try writeSubmoduleDeclarations(out, path, sub.submodules);
+        try beginBlock(out);
+        try writeSubmoduleClass(out, path, sub);
+    }
+}
+
+fn writeSubmoduleClass(
+    out: *Out,
+    path: []const u8,
+    sub: Submodule,
+) mem.Allocator.Error!void {
+    out.uses_types = true;
+    const class_name = try moduleClassName(out.allocator, path);
+    defer out.allocator.free(class_name);
+
+    const has_members = sub.attrs.len > 0 or
+        sub.classes.len > 0 or
+        sub.exceptions.len > 0 or
+        sub.methods.len > 0 or
+        sub.submodules.len > 0;
+
+    try out.append("class ");
+    try out.append(class_name);
+    try out.append("(types.ModuleType)");
+    if (sub.doc.len == 0 and !has_members) {
+        try out.append(": ...\n");
+        return;
+    }
+    try out.append(":\n");
+    if (sub.doc.len > 0) {
+        try writeDocstring(out, "    ", sub.doc);
+    }
+    if (!has_members) return;
+    if (sub.doc.len > 0) try out.append("\n");
+
+    var first = true;
+    for (sub.attrs) |attr| {
+        if (!first) try out.append("\n");
+        first = false;
+        try out.append("    ");
+        try out.append(attr.name);
+        try out.append(": ");
+        try out.annotation(attr.annotation);
+        try out.append("\n");
+    }
+    for (sub.classes) |class| {
+        if (!first) try out.append("\n");
+        first = false;
+        try writeClass(out, "    ", "        ", "            ", class);
+    }
+    for (sub.exceptions) |exception| {
+        if (!first) try out.append("\n");
+        first = false;
+        try writeException(out, "    ", "        ", exception);
+    }
+    for (sub.methods) |item| {
+        if (!first) try out.append("\n");
+        first = false;
+        try writeSubmoduleMethod(out, "    ", "        ", item);
+    }
+    for (sub.submodules) |child| {
+        if (!first) try out.append("\n");
+        first = false;
+        const child_path = try out.allocator.print("{s}.{s}", .{ path, child.name });
+        defer out.allocator.free(child_path);
+        const child_class = try moduleClassName(out.allocator, child_path);
+        defer out.allocator.free(child_class);
+        try out.append("    ");
+        try out.append(child.name);
+        try out.append(": ");
+        try out.append(child_class);
+        try out.append("\n");
+    }
 }
 
 fn writeAll(out: *Out, info: ModuleInfo) mem.Allocator.Error!void {
-    const count = info.attrs.len + info.methods.len + info.exceptions.len + info.classes.len;
+    const count = info.attrs.len + info.methods.len + info.exceptions.len +
+        info.classes.len + info.submodules.len;
     if (count == 0) return;
     var names: std.ArrayList([]const u8) = .empty;
     defer names.deinit(out.allocator);
@@ -946,6 +1166,7 @@ fn writeAll(out: *Out, info: ModuleInfo) mem.Allocator.Error!void {
     for (info.methods) |item| names.appendAssumeCapacity(item.name);
     for (info.exceptions) |exception| names.appendAssumeCapacity(exception.name);
     for (info.classes) |class| names.appendAssumeCapacity(class.name);
+    for (info.submodules) |sub| names.appendAssumeCapacity(sub.name);
 
     const items = names.items;
     // Insertion sort keeps output deterministic and matches Python's sorted().
@@ -1125,4 +1346,119 @@ test "default formatting escapes strings and floats" {
         "\"a\\\"b\\n\\\\\"",
         formatDefault(.{ .string = "a\"b\n\\" }),
     );
+}
+
+test "moduleClassName normalizes nested submodule paths" {
+    const allocator = std.testing.allocator;
+    const leaf = try moduleClassName(allocator, "sub.deep.leaf");
+    defer allocator.free(leaf);
+    try std.testing.expectEqualStrings("_SubDeepLeafModule", leaf);
+    const top = try moduleClassName(allocator, "extra");
+    defer allocator.free(top);
+    try std.testing.expectEqualStrings("_ExtraModule", top);
+    const snake = try moduleClassName(allocator, "my_sub.inner_part");
+    defer allocator.free(snake);
+    try std.testing.expectEqualStrings("_MySubInnerPartModule", snake);
+}
+
+test "render emits nested submodule module types" {
+    const sub_params = [_]Param{
+        .{ .kind = .positional_only, .name = "a", .annotation = "int" },
+        .{ .kind = .keyword_only_marker },
+        .{ .kind = .keyword_only, .name = "b", .annotation = "int", .default = "2" },
+        .{ .kind = .varkw, .name = "kwargs", .annotation = "Any" },
+    };
+    const sub_methods = [_]Method{
+        .{
+            .name = "child_add",
+            .doc = "Add in a child.",
+            .params = &sub_params,
+            .returns = "int",
+        },
+    };
+    const sub_attrs = [_]Attribute{
+        .{ .name = "CHILD_VERSION", .annotation = "str" },
+    };
+    const property_members = [_]Member{
+        .{ .property = .{
+            .name = "value",
+            .doc = "Child value.",
+            .get_annotation = "int",
+            .set_annotation = "int",
+        } },
+    };
+    const sub_classes = [_]Class{
+        .{
+            .name = "ChildBox",
+            .doc = "A child class.",
+            .members = &property_members,
+        },
+    };
+    const sub_exceptions = [_]ExceptionInfo{
+        .{ .name = "ChildError", .doc = "A child error.", .base = "ValueError" },
+    };
+    const leaf_attrs = [_]Attribute{
+        .{ .name = "LEAF_TAG", .annotation = "int" },
+    };
+    const leaf: Submodule = .{
+        .name = "leaf",
+        .doc = "Leaf module.",
+        .attrs = &leaf_attrs,
+    };
+    const leaf_submodules = [_]Submodule{leaf};
+    const deep_methods = [_]Method{
+        .{ .name = "deep_ping", .doc = "Ping.", .returns = "str" },
+    };
+    const deep: Submodule = .{
+        .name = "deep",
+        .doc = "Deep module.",
+        .methods = &deep_methods,
+        .submodules = &leaf_submodules,
+    };
+    const deep_submodules = [_]Submodule{deep};
+    const child: Submodule = .{
+        .name = "child",
+        .doc = "Child module.",
+        .methods = &sub_methods,
+        .attrs = &sub_attrs,
+        .classes = &sub_classes,
+        .exceptions = &sub_exceptions,
+        .submodules = &deep_submodules,
+    };
+    const root_submodules = [_]Submodule{child};
+    const attrs = [_]Attribute{
+        .{ .name = "VERSION", .annotation = "str" },
+    };
+
+    const stub = try render(.{
+        .doc = "Root module.",
+        .attrs = &attrs,
+        .submodules = &root_submodules,
+    }, std.testing.allocator);
+    defer std.testing.allocator.free(stub);
+
+    try std.testing.expectStringStartsWith(stub, "# Generated by alloconda. Do not edit.\n");
+    try std.testing.expect(mem.find(u8, stub, "import types\n") != null);
+    try std.testing.expect(mem.find(u8, stub, "from typing import Any") != null);
+    try std.testing.expect(mem.find(u8, stub, "class _ChildDeepLeafModule(types.ModuleType):") != null);
+    try std.testing.expect(mem.find(u8, stub, "class _ChildDeepModule(types.ModuleType):") != null);
+    try std.testing.expect(mem.find(u8, stub, "class _ChildModule(types.ModuleType):") != null);
+    try std.testing.expect(mem.find(u8, stub, "\"\"\"Child module.\"\"\"") != null);
+    try std.testing.expect(mem.find(u8, stub, "    class ChildBox:") != null);
+    try std.testing.expect(mem.find(u8, stub, "    class ChildError(ValueError):") != null);
+    try std.testing.expect(
+        mem.find(u8, stub, "    def child_add(self, a: int, *, b: int = 2, **kwargs: Any) -> int:") != null,
+    );
+    try std.testing.expect(mem.find(u8, stub, "    deep: _ChildDeepModule") != null);
+    try std.testing.expect(mem.find(u8, stub, "    leaf: _ChildDeepLeafModule") != null);
+    try std.testing.expect(mem.find(u8, stub, "child: _ChildModule") != null);
+    try std.testing.expect(mem.find(u8, stub, "    \"child\",\n") != null);
+    // Nested declarations must precede the parent annotation that references them.
+    const leaf_index = mem.find(u8, stub, "class _ChildDeepLeafModule").?;
+    const deep_index = mem.find(u8, stub, "class _ChildDeepModule").?;
+    const child_index = mem.find(u8, stub, "class _ChildModule").?;
+    const attr_index = mem.find(u8, stub, "child: _ChildModule").?;
+    try std.testing.expect(leaf_index < deep_index);
+    try std.testing.expect(deep_index < child_index);
+    try std.testing.expect(child_index < attr_index);
 }

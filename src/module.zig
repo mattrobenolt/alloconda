@@ -110,6 +110,7 @@ pub const Module = struct {
     stub_attrs: []const stubgen.Attribute = &.{},
     stub_types: []const stubgen.Class = &.{},
     stub_exceptions: []const stubgen.ExceptionInfo = &.{},
+    stub_submodules: []const stubgen.Submodule = &.{},
 
     /// Create a module definition with name and docstring.
     pub fn init(comptime name: []const u8, comptime doc: []const u8) Module {
@@ -181,9 +182,12 @@ pub const Module = struct {
 
     /// Attach nested modules created with `py.submodule`.
     pub fn withSubmodules(comptime self: Module, comptime submodules: anytype) Module {
-        const defs = comptime buildSubmoduleDefs(self.name, submodules);
+        const raw = comptime buildRawSubmoduleDefs(submodules);
+        const defs = comptime buildSubmoduleDefs(self.name, &raw);
+        const stub_defs = comptime buildSubmoduleStubInfos("", &raw);
         var next = self;
         next.submodules = &defs;
+        next.stub_submodules = stub_defs;
         return next;
     }
 
@@ -201,6 +205,7 @@ pub const Module = struct {
             .attrs = self.stub_attrs,
             .classes = self.stub_types,
             .exceptions = self.stub_exceptions,
+            .submodules = self.stub_submodules,
         }, allocator);
     }
 
@@ -279,6 +284,11 @@ pub const Submodule = struct {
     attrs: ?[]const Attribute = null,
     exceptions: ?[]const PyException = null,
     submodules: ?[]const RawSubmodule = null,
+    // Comptime stub metadata mirroring the runtime definitions above.
+    stub_methods: []const stubgen.Method = &.{},
+    stub_attrs: []const stubgen.Attribute = &.{},
+    stub_types: []const stubgen.Class = &.{},
+    stub_exceptions: []const stubgen.ExceptionInfo = &.{},
 
     /// Create a submodule definition with docstring and methods.
     pub fn init(comptime doc: [:0]const u8, comptime methods: anytype) Submodule {
@@ -296,30 +306,39 @@ pub const Submodule = struct {
     /// Build and attach methods from a struct literal.
     pub fn with(self: Submodule, comptime methods: anytype) Submodule {
         const defs = comptime moduleMethodDefs(methods);
-        return self.withMethods(&defs);
+        const stub_methods = comptime stubgen.buildMethods(methods);
+        var next = self.withMethods(&defs);
+        next.stub_methods = stub_methods;
+        return next;
     }
 
     /// Attach module-level attributes to be registered when the module is created.
     pub fn withAttrs(self: Submodule, comptime attrs: anytype) Submodule {
         const defs = comptime buildAttributeDefs(attrs);
+        const stub_attrs = comptime stubgen.buildAttrs(attrs);
         var next = self;
         next.attrs = &defs;
+        next.stub_attrs = stub_attrs;
         return next;
     }
 
     /// Attach classes to be registered when the module is created.
     pub fn withTypes(self: Submodule, comptime types: anytype) Submodule {
         const defs = comptime buildRawClassDefs(types);
+        const stub_types = comptime buildClassStubs(types);
         var next = self;
         next.types = &defs;
+        next.stub_types = &stub_types;
         return next;
     }
 
     /// Attach custom exceptions to be registered when the module is created.
     pub fn withExceptions(self: Submodule, comptime exceptions: anytype) Submodule {
         const defs = comptime buildExceptionDefs(exceptions);
+        const stub_exceptions = comptime stubgen.buildExceptions(exceptions);
         var next = self;
         next.exceptions = &defs;
+        next.stub_exceptions = stub_exceptions;
         return next;
     }
 
@@ -2250,9 +2269,8 @@ fn buildRawSubmoduleDefs(
 
 fn buildSubmoduleDefs(
     comptime module_name: []const u8,
-    comptime submodules: anytype,
-) [submoduleCount(submodules)]NestedModule {
-    const raw = comptime buildRawSubmoduleDefs(submodules);
+    comptime raw: []const RawSubmodule,
+) [raw.len]NestedModule {
     var defs: [raw.len]NestedModule = undefined;
     inline for (raw, 0..) |entry, i| {
         const field_name = entry.attr_name[0..entry.attr_name.len];
@@ -2263,6 +2281,40 @@ fn buildSubmoduleDefs(
         };
     }
     return defs;
+}
+
+fn buildSubmoduleStubInfos(
+    comptime parent_path: []const u8,
+    comptime raw: []const RawSubmodule,
+) []const stubgen.Submodule {
+    @setEvalBranchQuota(200000);
+    const Holder = struct {
+        const value: [raw.len]stubgen.Submodule = blk: {
+            var out: [raw.len]stubgen.Submodule = undefined;
+            for (raw, 0..) |entry, i| {
+                const field_name = entry.attr_name[0..entry.attr_name.len];
+                const child_path = if (parent_path.len == 0)
+                    field_name
+                else
+                    fmt.comptimePrint("{s}.{s}", .{ parent_path, field_name });
+                const sub = entry.sub;
+                out[i] = .{
+                    .name = field_name,
+                    .doc = sub.doc[0..sub.doc.len],
+                    .methods = sub.stub_methods,
+                    .attrs = sub.stub_attrs,
+                    .classes = sub.stub_types,
+                    .exceptions = sub.stub_exceptions,
+                    .submodules = if (sub.submodules) |nested|
+                        buildSubmoduleStubInfos(child_path, nested)
+                    else
+                        &.{},
+                };
+            }
+            break :blk out;
+        };
+    };
+    return &Holder.value;
 }
 
 fn submoduleCount(comptime submodules: anytype) usize {
@@ -2279,8 +2331,13 @@ fn finalizeSubmodule(comptime full_name: []const u8, comptime sub: Submodule) Mo
     if (sub.types) |types| result.types = qualifyClassDefs(full_name, types);
     result.attrs = sub.attrs;
     result.exceptions = sub.exceptions;
+    result.stub_methods = sub.stub_methods;
+    result.stub_attrs = sub.stub_attrs;
+    result.stub_types = sub.stub_types;
+    result.stub_exceptions = sub.stub_exceptions;
     if (sub.submodules) |submodules| {
         result.submodules = finalizeSubmodules(full_name, submodules);
+        result.stub_submodules = buildSubmoduleStubInfos("", submodules);
     }
     return result;
 }

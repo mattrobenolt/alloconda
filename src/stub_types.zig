@@ -12,6 +12,19 @@ const types = @import("types.zig");
 /// valid annotation (`Any`) so stub generation never fails on unsupported
 /// shapes. Error unions are unwrapped to their payload type.
 pub inline fn annotation(comptime T: type) []const u8 {
+    return annotationImpl(T, false);
+}
+
+/// Return a Python type annotation for a Zig type accepted from Python.
+///
+/// Unlike return annotations, sequence-shaped parameters (`[N]T` fixed arrays
+/// and non-byte slices) accept any Python iterable because argument conversion
+/// materializes them through `PySequence_Fast`/`fromPyAlloc`.
+pub inline fn paramAnnotation(comptime T: type) []const u8 {
+    return annotationImpl(T, true);
+}
+
+fn annotationImpl(comptime T: type, comptime is_param: bool) []const u8 {
     @setEvalBranchQuota(200000);
     if (comptime T == void or T == noreturn) return "None";
     if (comptime T == bool) return "bool";
@@ -29,7 +42,7 @@ pub inline fn annotation(comptime T: type) []const u8 {
     if (comptime T == types.Tuple) return "tuple[Any, ...]";
     if (comptime T == types.Set) return "set[Any]";
     if (comptime T == types.FrozenSet) return "frozenset[Any]";
-    if (comptime T == types.Sequence) return "list[Any]";
+    if (comptime T == types.Sequence) return if (is_param) "Iterable[Any]" else "list[Any]";
     if (comptime T == types.Iterator) return "Any";
     if (comptime T == types.DictIter) return "dict[Any, Any]";
     if (comptime T == types.IoReader or T == types.IoWriter) return "Any";
@@ -37,8 +50,8 @@ pub inline fn annotation(comptime T: type) []const u8 {
     if (comptime T == types.IoBufferedWriter or T == types.IoUnbufferedWriter) return "Any";
 
     return switch (@typeInfo(T)) {
-        .optional => |opt| fmt.comptimePrint("{s} | None", .{annotation(opt.child)}),
-        .error_union => |eu| annotation(eu.payload),
+        .optional => |opt| fmt.comptimePrint("{s} | None", .{comptime annotationImpl(opt.child, is_param)}),
+        .error_union => |eu| annotationImpl(eu.payload, is_param),
         .bool => "bool",
         .int => "int",
         .float => "float",
@@ -48,7 +61,11 @@ pub inline fn annotation(comptime T: type) []const u8 {
         .pointer => |ptr| blk: {
             if (ptr.size == .slice) {
                 if (ptr.child == u8) break :blk "str";
-                break :blk fmt.comptimePrint("list[{s}]", .{annotation(ptr.child)});
+                const inner = comptime annotationImpl(ptr.child, is_param);
+                break :blk if (is_param)
+                    fmt.comptimePrint("Iterable[{s}]", .{inner})
+                else
+                    fmt.comptimePrint("list[{s}]", .{inner});
             }
             if (ptr.size == .one) {
                 switch (@typeInfo(ptr.child)) {
@@ -58,10 +75,16 @@ pub inline fn annotation(comptime T: type) []const u8 {
             }
             break :blk "Any";
         },
-        .array => |arr| fmt.comptimePrint("list[{s}]", .{annotation(arr.child)}),
+        .array => |arr| blk: {
+            const inner = comptime annotationImpl(arr.child, is_param);
+            break :blk if (is_param)
+                fmt.comptimePrint("Iterable[{s}]", .{inner})
+            else
+                fmt.comptimePrint("list[{s}]", .{inner});
+        },
         .@"struct" => |st| blk: {
             if (st.is_tuple) {
-                break :blk tupleAnnotation(T);
+                break :blk tupleAnnotation(T, is_param);
             }
             // Named structs convert to and from Python dicts.
             break :blk "dict[str, Any]";
@@ -70,18 +93,19 @@ pub inline fn annotation(comptime T: type) []const u8 {
     };
 }
 
-inline fn tupleAnnotation(comptime T: type) []const u8 {
+inline fn tupleAnnotation(comptime T: type, comptime is_param: bool) []const u8 {
     comptime {
         const st = @typeInfo(T).@"struct";
         var out: []const u8 = "tuple[";
         var first = true;
         for (st.field_names, st.field_types, st.field_attrs) |_, FT, attrs| {
             if (!attrs.@"comptime") {
+                const item = annotationImpl(FT, is_param);
                 if (first) {
-                    out = fmt.comptimePrint("{s}{s}", .{ out, annotation(FT) });
+                    out = fmt.comptimePrint("{s}{s}", .{ out, item });
                     first = false;
                 } else {
-                    out = fmt.comptimePrint("{s}, {s}", .{ out, annotation(FT) });
+                    out = fmt.comptimePrint("{s}, {s}", .{ out, item });
                 }
             }
         }
@@ -275,4 +299,17 @@ test "annotation maps composite types" {
     const Record = struct { count: i64 };
     try t.expectEqualStrings("dict[str, Any]", annotation(Record));
     try t.expectEqualStrings("list[list[int]]", annotation([2][2]i64));
+}
+
+test "paramAnnotation widens sequence inputs to Iterable" {
+    const t = std.testing;
+    try t.expectEqualStrings("Iterable[int]", paramAnnotation([4]i64));
+    try t.expectEqualStrings("Iterable[Iterable[int]]", paramAnnotation([2][2]i64));
+    try t.expectEqualStrings("Iterable[str]", paramAnnotation([2][]const u8));
+    try t.expectEqualStrings("Iterable[Any]", paramAnnotation([2]types.Object));
+    try t.expectEqualStrings("Iterable[int] | None", paramAnnotation(?[4]i64));
+    try t.expectEqualStrings("int", paramAnnotation(i64));
+    try t.expectEqualStrings("str", paramAnnotation([]const u8));
+    const Pair = struct { i64, []const u8 };
+    try t.expectEqualStrings("tuple[int, str]", paramAnnotation(Pair));
 }
