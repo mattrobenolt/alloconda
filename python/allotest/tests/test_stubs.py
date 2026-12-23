@@ -248,6 +248,68 @@ def test_generated_stub_contains_expected_signatures() -> None:
     assert '    "VERSION",' in source
 
 
+def test_generated_stub_bytes_opt_in_annotations() -> None:
+    if not STUB_PATH.is_file():
+        pytest.skip("generated stub not present; run `alloconda build` first")
+    source = STUB_PATH.read_text()
+
+    assert "def identity_binary(arg0: bytes, /) -> bytes:" in source
+    assert (
+        "def binary_optional_echo(arg0: bytes | None = None, /) -> bytes | None:"
+    ) in source
+    assert (
+        "def binary_tuple_echo(arg0: tuple[bytes, bytes], /) "
+        "-> tuple[bytes, bytes]:"
+    ) in source
+    assert (
+        "def binary_array_echo(arg0: Iterable[bytes], /) -> list[bytes]:"
+    ) in source
+    assert (
+        "def binary_struct_echo(arg0: dict[str, Any], /) -> dict[str, Any]:"
+    ) in source
+    assert (
+        'def binary_default(data: bytes = b"fallback") -> bytes:'
+    ) in source
+    assert (
+        'def binary_options_echo(*, data: bytes, label: bytes | None = None, '
+        'mode: bytes = b"raw") -> dict[str, Any]:'
+    ) in source
+
+    tree = ast.parse(source)
+    classes = {
+        node.name: node for node in tree.body if isinstance(node, ast.ClassDef)
+    }
+    dunder = classes["BinaryDunder"]
+    contains = _method_defs(dunder, "__contains__")[0]
+    assert [arg.arg for arg in contains.args.args] == ["self", "needle"]
+    needle_arg = contains.args.args[1]
+    assert needle_arg.annotation is not None
+    assert ast.unparse(needle_arg.annotation) == "bytes"
+    assert _method_returns(contains) == "bool"
+
+    prop_box = classes["BinaryPropertyBox"]
+    value_defs = _method_defs(prop_box, "value")
+    getter = next(
+        item
+        for item in value_defs
+        if any(
+            ast.unparse(decorator) == "property" for decorator in item.decorator_list
+        )
+    )
+    setter = next(
+        item
+        for item in value_defs
+        if any(
+            ast.unparse(decorator).endswith(".setter")
+            for decorator in item.decorator_list
+        )
+    )
+    assert _method_returns(getter) == "bytes"
+    setter_value = setter.args.args[1]
+    assert setter_value.annotation is not None
+    assert ast.unparse(setter_value.annotation) == "bytes"
+
+
 def test_generated_stub_covers_nested_submodules() -> None:
     if not STUB_PATH.is_file():
         pytest.skip("generated stub not present; run `alloconda build` first")

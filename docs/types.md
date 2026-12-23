@@ -219,19 +219,60 @@ arguments and return values.
 | `py.Buffer` | buffer protocol | from Python | Must call `release()` |
 | `py.IoBufferedReader`, `py.IoUnbufferedReader` | binary reader (`readinto`) | from Python | Owning, call-scoped adapter; buffered version has an internal buffer, unbuffered forwards directly; auto-cleaned binding parameter |
 | `py.IoBufferedWriter`, `py.IoUnbufferedWriter` | binary writer (`write`) | from Python | Owning, call-scoped adapter; buffered version buffers and auto-flushes on successful return; auto-cleaned binding parameter |
-| `[]const u8` | `str` | from Python | Borrowed view into UTF-8 data |
-| `[:0]const u8` | `str` | from Python | Null-terminated borrowed view |
-| `[]const u8`, `[]u8`, `[:0]const u8`, `[:0]u8` | `str` | to Python | Creates new str object; existing string semantics preserved |
+| `[]const u8` | `str` (default) or `bytes` (opt-in) | from Python | Borrowed view; opt-in `bytes` requires a Python `bytes` object |
+| `[:0]const u8` | `str` (default) or `bytes` (opt-in) | from Python | Null-terminated borrowed view; opt-in `bytes` requires `bytes` |
+| `[]const u8`, `[]u8`, `[:0]const u8`, `[:0]u8` | `str` (default) or `bytes` (opt-in) | to Python | Creates a new `str` by default or `bytes` with `MethodOptions.bytes` / `toPyBytes` |
 | Zig tuple `struct { T1, T2, ... }` | `tuple` | both | Python tuple; length and element types must match exactly |
 | `[N]T` | `list` | both | Accepts any Python sequence of length `N`; returns a list |
 | `[]const T`, `[]T` (`T != u8`) | `list` | to Python | Creates a list; use `py.fromPyAlloc` with an allocator in the other direction |
 | named `struct { ... }` | `dict` | both | Keys are field names; missing fields use Zig defaults when present |
-| `[]const T`, `[]T` (`T != u8`) | `list` | from Python | Requires `py.fromPyAlloc` because the resulting memory must be allocated |
+| `[]const T`, `[]T` (`T != u8`) | `list` | from Python | Requires `py.fromPyAlloc`; nested slices inside arrays, tuples, and structs are allocated recursively |
 | `bool` | `bool` | both | |
 | `i8`–`i64` | `int` | both | OverflowError if out of range |
 | `u8`–`u64` | `int` | both | OverflowError if out of range |
 | `f32`, `f64` | `float` | both | |
 | `?T` | `T` or `None` | both | Optional types map to None |
+
+### Opt-in `bytes` mapping for byte slices
+
+By default `[]const u8`, `[]u8`, `[:0]const u8`, and `[:0]u8` map to Python
+`str` exactly as before. To map those byte-slice types to Python `bytes`
+instead, opt in per binding with `MethodOptions.bytes = true`:
+
+```zig
+fn echoBytes(data: []const u8) []const u8 {
+    return data;
+}
+
+const echo_bytes = py.function(echoBytes, .{ .bytes = true });
+```
+
+With `.bytes = true`, the binding converts byte slices in parameters, return
+values, byte-slice string defaults, nested tuple/array/struct fields,
+options-struct fields, and generated stub annotations as `bytes` instead of
+`str`. Python
+`bytes` inputs are required for byte-slice parameters in this mode (and `str`
+inputs raise `TypeError`); `str` remains the default when `.bytes` is omitted.
+Mutable slice parameters still require `py.fromPyAlloc`/`py.fromPyAllocBytes`
+in the handler because they cannot borrow mutable Zig memory from Python.
+
+The flag is available on functions, methods, class methods, static methods,
+`__init__`, `__new__`, `__call__`, options-parameter bindings, and fixed-arity
+dunder slots. Property handlers opt in on their `py.method` options, just like
+`.returns` (`.get = py.method(getter, .{ .bytes = true })`). The generated stub
+for the example above is `def echo_bytes(arg0: bytes, /) -> bytes: ...`.
+
+For conversions outside a binding, use the public companion helpers:
+
+- `py.fromPyBytes(T, obj)` converts a Python object with byte slices requiring
+  `bytes` instead of `str`.
+- `py.fromPyAllocBytes(T, obj, allocator)` is the allocating variant for
+  recursive slices and byte-slice copies.
+- `py.toPyBytes(T, value)` converts a Zig value with byte slices becoming
+  Python `bytes`.
+
+`py.fromPy`, `py.fromPyAlloc`, and `py.toPy` continue to use the default `str`
+mapping.
 
 ### Typed IO call-boundary adapters
 
@@ -367,10 +408,13 @@ structs, fixed arrays, non-byte slices (on return), and named structs:
   skipped. A Python `dict` (or subclass) is required; arbitrary mappings are not
   accepted.
 
-> **Existing `str` semantics are preserved.** `[]const u8`, `[]u8`,
+> **`str` remains the default.** Without opting in, `[]const u8`, `[]u8`,
 > `[:0]const u8`, and `[:0]u8` still map to/from Python `str`; they do **not**
-> become `bytes`. Use `py.Bytes`, `py.BytesView`, `py.StrOrBytes`, `py.Buffer`,
-> or `py.ByteArray` for byte-oriented data.
+> become `bytes`. Use `MethodOptions.bytes = true` on a binding (or
+> `py.fromPyBytes`/`py.fromPyAllocBytes`/`py.toPyBytes` outside a binding) for
+> the opt-in `bytes` mapping described above. Explicit byte wrappers
+> (`py.Bytes`, `py.BytesView`, `py.StrOrBytes`, `py.Buffer`, and
+> `py.ByteArray`) remain available for byte-oriented data.
 
 ```zig
 const Pair = struct { i64, []const u8 };
@@ -411,7 +455,7 @@ holding a raw `PyObject*`:
 ```zig
 fn sumValues(obj: py.Object) py.PyError!i64 {
     const values = try py.fromPyAlloc([]const i64, obj.ptr, py.memAllocator);
-    defer py.memAllocator.free(values);
+    defer py.freePyAlloc([]const i64, values, py.memAllocator);
     var total: i64 = 0;
     for (values) |value| total += value;
     return total;
@@ -420,20 +464,47 @@ fn sumValues(obj: py.Object) py.PyError!i64 {
 
 `fromPyAlloc` supports:
 
-- `[]const T` / `[]T` for any element type `T` convertible by `fromPy`: the
-  Python input must be a sequence (list, tuple, range, generator, or other
-  iterable). The returned slice is newly allocated and owned by the caller;
-  free it with the same allocator.
-- `[]const u8` / `[]u8` and `[:0]const u8` / `[:0]u8`: the input may be a
-  Python `str` or any bytes-like object (`bytes`, `bytearray`, `memoryview`),
-  and the bytes are copied into a new allocation (UTF-8 for `str`).
-- Optionals of the above (`?[]const i64`, etc.) map `None` to `null`.
-- All other types delegate to `fromPy`, so fixed arrays, tuples, structs, and
-  wrappers work unchanged.
+- `[]const T` / `[]T` for any element type `T`: the Python input must be a
+  sequence (list, tuple, range, generator, or other iterable). The returned
+  slice is newly allocated and owned by the caller. Elements are converted
+  recursively, so slices of slices, arrays of slices, tuples containing slices,
+  and structs containing slices are all allocated in one call.
+- `[]const u8` / `[]u8` and `[:0]const u8` / `[:0]u8`: by default the input
+  may be a Python `str` or any bytes-like object (`bytes`, `bytearray`,
+  `memoryview`), and the bytes are copied into a new allocation (UTF-8 for
+  `str`). `py.fromPyAllocBytes` opts into requiring Python `bytes` for
+  byte-slice fields instead.
+- Fixed arrays `[N]T`, tuple structs, named structs, and optionals of the above
+  recursively allocate any nested slices they contain; `None` maps to `null`
+  for optionals.
+- Scalars and wrapper types delegate to `fromPy`/`fromPyBytes` with the same
+  byte-slice mode.
 
-Elements of a returned slice are converted with `fromPy`, so nested slices
-inside an array, tuple, or struct are not allocated automatically; convert
-those fields or elements individually with `fromPyAlloc`.
+Every slice allocated by `fromPyAlloc`/`fromPyAllocBytes` must be released with
+`py.freePyAlloc(T, value, allocator)` using the same `T` and allocator.
+`freePyAlloc` recursively frees slices inside arrays, tuples, structs, and
+optionals and releases owned wrappers/adapters produced during conversion.
+Slice defaults used for missing struct keys are copied into allocations too, so
+the same free helper applies uniformly. If conversion fails partway through,
+already allocated nested slices are cleaned up before the error is returned.
+
+```zig
+const Config = struct {
+    name: []const u8,
+    tags: []const []const u8,
+    values: [2][]const i64,
+};
+
+fn echoConfig(obj: py.Object) py.PyError!py.OwnedObject {
+    const config = try py.fromPyAlloc(Config, obj.ptr, py.memAllocator);
+    defer py.freePyAlloc(Config, config, py.memAllocator);
+    return .{ .ptr = try py.toPy(Config, config) };
+}
+```
+
+With the opt-in byte mapping, use `py.fromPyAllocBytes` for the allocating
+conversion and `py.toPyBytes` for the return conversion; `freePyAlloc` is
+shared by both modes.
 
 ## Set, frozenset, and bytearray wrappers
 

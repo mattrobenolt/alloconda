@@ -123,6 +123,11 @@ The binding library covers the common shape of a CPython extension:
 - Method signatures with default argument values (`py.default` / `.defaults`),
   positional-only (`/`) and keyword-only (`*`) markers, `*args`/`**kwargs`
   capture, and struct-based options parameters (`options_param`).
+- Object call and inspection helpers: keyword calls (`Object.callKw` /
+  `Object.callMethodKw`), runtime type checks (`Object.isInstance`),
+  overflow-checked integer extraction (`Object.asI64Overflow` /
+  `py.Long.asI64Overflow`), and public `py.VisitProc`/`py.VisitArg`
+  traverse-hook aliases.
 - Classes with `py.Class` and subclassable `py.BaseClass`, including `__init__`,
   `__new__`, `__del__`, `__repr__`, `__str__`, `__hash__`, equality and rich
   comparisons (`__eq__` through `__ge__`, with `?bool` for `NotImplemented`),
@@ -136,12 +141,15 @@ The binding library covers the common shape of a CPython extension:
   lifecycle and GC hooks.
 - Conversions for booleans, integers, floats, optional types, strings
   (`[]const u8`), Zig tuple structs, fixed arrays, returned non-byte slices,
-  and named structs ↔ dicts, plus `py.fromPyAlloc` for allocator-owned slices.
-  Wrapper types cover `py.Object`, `py.Bytes`, `py.ByteArray`, `py.BytesView`,
-  `py.StrOrBytes`, `py.List`, `py.Dict`, `py.Tuple`, `py.Set`, `py.FrozenSet`,
-  `py.Sequence`, `py.Iterator`, `py.Buffer`, and the typed IO adapters.
-  `[]u8`/`[]const u8` keep their existing `str` mapping; use the byte wrappers
-  for byte-oriented data.
+  and named structs ↔ dicts, plus `py.fromPyAlloc` for allocator-owned slices,
+  including recursive allocation of nested slices inside arrays, tuples, and
+  structs with `py.freePyAlloc` for matching cleanup. Wrapper types cover
+  `py.Object`, `py.Bytes`, `py.ByteArray`, `py.BytesView`, `py.StrOrBytes`,
+  `py.List`, `py.Dict`, `py.Tuple`, `py.Set`, `py.FrozenSet`, `py.Sequence`,
+  `py.Iterator`, `py.Buffer`, and the typed IO adapters. `[]u8`/`[]const u8`
+  keep their existing `str` mapping by default; `MethodOptions.bytes = true`
+  (or `py.fromPyBytes`/`py.fromPyAllocBytes`/`py.toPyBytes`) opts into Python
+  `bytes` mappings for byte slices and nested fields.
 - Python memory allocators as `std.mem.Allocator` values: `py.memAllocator`,
   `py.rawAllocator`, `py.objAllocator`, and `py.domainAllocator(domain)`,
   alongside the libc-backed `py.allocator` and `py.arenaAllocator()`.
@@ -199,7 +207,7 @@ The pgz consumer proof
 pgz's binding is a standalone alloconda module on pgz main, with 51/51 tests
 passing and benchmark parity. The port drove many of the capabilities above
 into alloconda. Follow-up feedback from pgz dogfooding `0.0.1a9` identified
-remaining raw C API escapes and ergonomics gaps, now scoped as 0.1.0 blockers
+raw C API escapes and ergonomics gaps that have since landed in the 0.1.0 work
 for keyword calls, runtime type checks, overflow-checked integer extraction,
 and traverse-hook aliases
 ([#64](https://github.com/mattrobenolt/alloconda/issues/64),
@@ -216,58 +224,41 @@ ergonomics follow-ups after 0.1.0
 ## Current gaps
 
 Alloconda is still alpha software until `0.1.0` ships: the binding API and CLI
-may still change, and the current release is a prerelease (`0.0.1a9`). Remaining
-work is organized in the
-[0.1.0 milestone](https://github.com/mattrobenolt/alloconda/milestone/4) and a
-small set of documented post-0.1.0 issues rather than an undifferentiated
-backlog.
+may still change, and the current release is a prerelease (`0.0.1a9`). All
+issues assigned to the
+[0.1.0 milestone](https://github.com/mattrobenolt/alloconda/milestone/4) have
+landed; remaining release criteria are tracked in
+[Roadmap](roadmap.md#exit-criteria), and a small set of documented post-0.1.0
+issues remain rather than an undifferentiated backlog.
 
-### 0.1.0 release blockers
+### 0.1.0 release status
 
-- Rich type conversions ([#7](https://github.com/mattrobenolt/alloconda/issues/7)):
-  tuple, fixed array, slice, and struct/dict conversions and `py.fromPyAlloc`
-  have landed. Remaining: opt-in `[]u8`/`[]const u8` ↔ `bytes` mappings that
-  preserve the current `str` default, and recursive allocation for nested slices
-  inside arrays, tuples, and structs (currently converted field by field with
-  `py.fromPyAlloc`).
-- Keyword-argument call helpers ([#64](https://github.com/mattrobenolt/alloconda/issues/64)):
-  pgz had to drop to `c.PyObject_Call` to call constructors with keyword
-  arguments such as `UUID(bytes=...)` and `datetime(..., tzinfo=...)`. Add safe
-  `Object.callKw` / `Object.callMethodKw` helpers following existing ownership
-  and `PyError` conventions.
-- Runtime type checks ([#65](https://github.com/mattrobenolt/alloconda/issues/65)):
-  `Class.isInstance` covers Zig-defined classes, but checking arbitrary Python
-  runtime types (`datetime`, `date`, `time`, `timedelta`, `UUID`, `Decimal`,
-  `IPv4Address`) required a raw `c.PyObject_IsInstance` call. Add a safe
-  `Object.isInstance(py_type: Object)` helper with proper error handling.
-- Overflow-checked integer extraction ([#66](https://github.com/mattrobenolt/alloconda/issues/66)):
-  pgz dropped to `py.ffi.PyLong.asLongLongAndOverflow` to distinguish in-range
-  `i64` values from arbitrary-precision Python ints without setting or clearing
-  `OverflowError`. Add a safe wrapper or tagged result that reports overflow and
-  handles non-int inputs without leaking a Python exception.
-- Traverse-hook aliases ([#67](https://github.com/mattrobenolt/alloconda/issues/67)):
-  `c.visitproc` was the remaining reason several pgz binding modules imported
-  `py.c` for `traverse()` signatures. Re-export `py.VisitProc` and
-  `py.VisitArg` so payload traverse hooks do not need raw `py.c` imports.
-
-### 0.1.0 stabilization and documentation tasks
-
-- Supported binding forms ([#60](https://github.com/mattrobenolt/alloconda/issues/60)):
-  document the `MethodOptions` table for functions, methods, class methods,
-  static methods, `__init__`, `__new__`, `__call__`, properties, fixed-arity
-  dunders, and options parameters, including `.py_self` restrictions.
-- No-dict layout documentation ([#61](https://github.com/mattrobenolt/alloconda/issues/61)):
-  document the instance-size and `__basicsize__` expectations of
-  `.withNoDict()`/`.withSlots()` for high-volume wrapper classes, including GC
-  tracking and inline payload interactions.
-- Pinning and CI customization documentation ([#62](https://github.com/mattrobenolt/alloconda/issues/62)):
-  document pinning the CLI/backend for reproducible builds and customizing the
-  `alloconda generate-ci` Python, target, and ABI3 matrix.
-- Stubgen coexistence documentation ([#70](https://github.com/mattrobenolt/alloconda/issues/70)):
-  document how stubgen handles custom `type` aliases, `AsyncIterator`/
-  `Awaitable`, unions, and hand-authored aliases/generics, how hand-written
-  `.pyi` stubs coexist with generated ones and when they are expected, and how
-  complex async bindings can work within `py.Object`/`Any` limitations.
+All issues assigned to the
+[0.1.0 milestone](https://github.com/mattrobenolt/alloconda/milestone/4) have
+landed, including rich type conversions
+([#7](https://github.com/mattrobenolt/alloconda/issues/7)),
+keyword-call helpers
+([#64](https://github.com/mattrobenolt/alloconda/issues/64)),
+runtime `Object.isInstance`
+([#65](https://github.com/mattrobenolt/alloconda/issues/65)),
+overflow-checked integer extraction
+([#66](https://github.com/mattrobenolt/alloconda/issues/66)),
+traverse-hook aliases
+([#67](https://github.com/mattrobenolt/alloconda/issues/67)),
+multi-phase module initialization and module state
+([#12](https://github.com/mattrobenolt/alloconda/issues/12)),
+owned/borrowed wrapper types
+([#55](https://github.com/mattrobenolt/alloconda/issues/55)),
+generated stub precision
+([#59](https://github.com/mattrobenolt/alloconda/issues/59)), and the
+stabilization/documentation tasks
+([#60](https://github.com/mattrobenolt/alloconda/issues/60),
+[#61](https://github.com/mattrobenolt/alloconda/issues/61),
+[#62](https://github.com/mattrobenolt/alloconda/issues/62),
+[#70](https://github.com/mattrobenolt/alloconda/issues/70)).
+`0.1.0` remains gated on the release criteria in
+[Roadmap](roadmap.md#exit-criteria): the stability and deprecation policy, full
+Python 3.11–3.15 CI matrix, ABI3 verification, and release/NUX validation.
 
 ### Documented gaps after 0.1.0
 
@@ -285,8 +276,9 @@ scheduled after it ships, prioritized by adoption and feedback:
   process-wide; CPython 3.12+ rejects loading alloconda modules in
   subinterpreters. Nested submodules remain plain module objects created
   eagerly during the parent's exec slot, with no `__path__`, import specs, or
-  lazy loading. See
-  [#12](https://github.com/mattrobenolt/alloconda/issues/12).
+  lazy loading. These remain documented post-0.1.0 gaps from the
+  [#12](https://github.com/mattrobenolt/alloconda/issues/12)
+  module-initialization scope.
 - Windows: not supported; the CLI and wheel targets cover macOS and Linux
   (manylinux and musllinux) only.
 - ABI3: stable-ABI wheels are opt-in with a Python 3.11 minimum, and the
@@ -329,11 +321,11 @@ the latest PyO3 or maturin releases.
 | Build and packaging | maturin CLI, PEP 517 backend, wheel/sdist/publish workflows | alloconda CLI, PEP 517 backend; new/init/build/develop/wheel/wheel-all/sdist/publish/generate-ci/inspect/python fetch/cache; trusted publishing and token uploads |
 | Cross-compilation | Supported through maturin workflows and external toolchains, including Zig via `--zig` | Built into the build path with Zig targets, translated Python headers, and fetched python-build-standalone headers |
 | Argument handling | Defaults, keyword-only and positional-only parameters, and `*args`/`**kwargs` via signatures | Defaults (`py.default`/`.defaults`), `/` and `*` markers, `*args`/`**kwargs`, and struct-based options parameters |
-| Calling Python objects | Safe call, type, and extraction APIs throughout PyO3 | Keyword call helpers ([#64](https://github.com/mattrobenolt/alloconda/issues/64)), arbitrary runtime `isInstance` ([#65](https://github.com/mattrobenolt/alloconda/issues/65)), and overflow-checked integer extraction ([#66](https://github.com/mattrobenolt/alloconda/issues/66)) are 0.1.0 blockers; interned names and fast method-call helpers ([#68](https://github.com/mattrobenolt/alloconda/issues/68)) are post-0.1.0 |
-| Classes and memory | `#[pyclass]` types with Python GC integration | `py.Class`/`py.BaseClass`, inline payloads, no-dict/slots layouts (`.withNoDict()`/`.withSlots()`), lifecycle/GC hooks, buffer slots, and Python memory-domain allocators; traverse-hook aliases are a 0.1.0 blocker ([#67](https://github.com/mattrobenolt/alloconda/issues/67)), with consuming `setOwned` setters ([#69](https://github.com/mattrobenolt/alloconda/issues/69)) and a higher-level visitor ([#71](https://github.com/mattrobenolt/alloconda/issues/71)) after 0.1.0 |
-| Automatic type conversions | Broad built-in conversions plus ecosystem crates | Primitives, strings, optionals, tuples, fixed arrays, returned slices, struct↔dict, `py.fromPyAlloc`, and explicit wrappers for common Python objects; opt-in byte mappings and recursive slice allocation remain in [#7](https://github.com/mattrobenolt/alloconda/issues/7) |
+| Calling Python objects | Safe call, type, and extraction APIs throughout PyO3 | Keyword call helpers (`Object.callKw`/`callMethodKw`, [#64](https://github.com/mattrobenolt/alloconda/issues/64)), arbitrary runtime `isInstance` ([#65](https://github.com/mattrobenolt/alloconda/issues/65)), and overflow-checked integer extraction ([#66](https://github.com/mattrobenolt/alloconda/issues/66)); interned names and fast method-call helpers ([#68](https://github.com/mattrobenolt/alloconda/issues/68)) are post-0.1.0 |
+| Classes and memory | `#[pyclass]` types with Python GC integration | `py.Class`/`py.BaseClass`, inline payloads, no-dict/slots layouts (`.withNoDict()`/`.withSlots()`), lifecycle/GC hooks, buffer slots, Python memory-domain allocators, and traverse-hook aliases (`py.VisitProc`/`py.VisitArg`, [#67](https://github.com/mattrobenolt/alloconda/issues/67)); consuming `setOwned` setters ([#69](https://github.com/mattrobenolt/alloconda/issues/69)) and a higher-level visitor ([#71](https://github.com/mattrobenolt/alloconda/issues/71)) are after 0.1.0 |
+| Automatic type conversions | Broad built-in conversions plus ecosystem crates | Primitives, strings, optionals, tuples, fixed arrays, returned slices, struct↔dict, `py.fromPyAlloc` with recursive nested-slice allocation and `py.freePyAlloc`, opt-in `[]u8`/`[]const u8` ↔ `bytes` mappings, and explicit wrappers for common Python objects |
 | Buffer and IO interop | Buffer inputs via `PyBuffer` and stream handling through Python APIs | `py.Buffer`/`py.BytesView`/`py.StrOrBytes` inputs, `py.buffer` export slots, manual `py.IoReader`/`py.IoWriter`, and typed call-boundary IO adapters |
-| Submodules | Supported through PyO3 module APIs | PEP 489 multi-phase modules (`PyModuleDef_Init` + `Py_mod_exec`), opt-in module state/cleanup (`.withState`), and `py.submodule`/`.withSubmodules` eagerly creating plain module objects during exec; subinterpreter support is not claimed (CPython 3.12+ rejects imports), and lazy loading/`__path__` are not implemented ([#12](https://github.com/mattrobenolt/alloconda/issues/12)) |
+| Submodules | Supported through PyO3 module APIs | PEP 489 multi-phase modules (`PyModuleDef_Init` + `Py_mod_exec`), opt-in module state/cleanup (`.withState`), and `py.submodule`/`.withSubmodules` eagerly creating plain module objects during exec; subinterpreter support is not claimed (CPython 3.12+ rejects imports), and lazy loading/`__path__` remain post-0.1.0 gaps |
 | Async/await | Available through PyO3 async integrations | Protocol slots only; no async runtime, `am_send`, or async generators |
 | Stable ABI (`abi3`) | Supported via PyO3's `abi3` feature | Opt-in ABI3 wheels (`--abi3`/`abi3 = true`) with a Python 3.11 minimum and documented limited-API caveats |
 | Stub generation | Available through ecosystem tooling | Generated `.pyi` from module/class metadata, including nested submodules, installed with `py.typed`; hand-written stubs preserved; `MethodOptions.returns` and built-in dunder annotations cover `py.Object` returns and properties, and hand-authored aliases/generics/union coexistence docs in [#70](https://github.com/mattrobenolt/alloconda/issues/70) |
@@ -351,31 +343,21 @@ and Linux.
 It is not yet a drop-in replacement for a mature PyO3/maturin project that
 needs Windows wheels, an async runtime integration (`am_send`, async
 generators), subinterpreter support, or a broad library of automatic
-conversions. The owned/borrowed reference split
-([#55](https://github.com/mattrobenolt/alloconda/issues/55)) and PEP 489
+conversions. Owned/borrowed wrapper types
+([#55](https://github.com/mattrobenolt/alloconda/issues/55)), PEP 489
 multi-phase initialization with opt-in module state/cleanup
-([#12](https://github.com/mattrobenolt/alloconda/issues/12)) have landed;
-subinterpreter support and lazy/`__path__` submodules remain documented
-post-0.1.0 gaps. The
-[0.1.0 milestone](https://github.com/mattrobenolt/alloconda/milestone/4)
-release blockers are the remaining conversions
-([#7](https://github.com/mattrobenolt/alloconda/issues/7)),
-keyword-call helpers ([#64](https://github.com/mattrobenolt/alloconda/issues/64)),
-runtime `Object.isInstance`
-([#65](https://github.com/mattrobenolt/alloconda/issues/65)),
-overflow-checked integer extraction
-([#66](https://github.com/mattrobenolt/alloconda/issues/66)), and traverse-hook
-aliases ([#67](https://github.com/mattrobenolt/alloconda/issues/67)), alongside
-stabilization and documentation tasks
-([#60](https://github.com/mattrobenolt/alloconda/issues/60),
-[#61](https://github.com/mattrobenolt/alloconda/issues/61),
-[#62](https://github.com/mattrobenolt/alloconda/issues/62),
-[#70](https://github.com/mattrobenolt/alloconda/issues/70)). The API remains
-alpha until `0.1.0` ships. ABI3 and stub generation have documented
-limitations, and [Roadmap](roadmap.md) covers the path to `0.1.0` and
-post-0.1.0 work (such as default literals, interned names, consuming container
-setters, and a higher-level traverse visitor); the issue tracker is where the
-details live.
+([#12](https://github.com/mattrobenolt/alloconda/issues/12)), richer
+conversions ([#7](https://github.com/mattrobenolt/alloconda/issues/7)), and
+the remaining 0.1.0 issue work have landed; subinterpreter support and
+lazy/`__path__` submodules remain documented post-0.1.0 gaps. All issues
+assigned to the
+[0.1.0 milestone](https://github.com/mattrobenolt/alloconda/milestone/4) have
+landed, with release validation tracked under
+[Roadmap](roadmap.md#exit-criteria). The API remains alpha until `0.1.0`
+ships. ABI3 and stub generation have documented limitations, and
+[Roadmap](roadmap.md) covers post-0.1.0 work (such as default literals,
+interned names, consuming container setters, and a higher-level traverse
+visitor); the issue tracker is where the details live.
 
 ## Where to go next
 

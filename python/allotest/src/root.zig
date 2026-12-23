@@ -820,6 +820,60 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .module_state_fail_next_init = py.function(moduleStateFailNextInit, .{
         .doc = "Make the next module state init fail with partial state",
     }),
+
+    // Opt-in byte-slice conversions and recursive fromPyAlloc
+    .identity_binary = py.function(identityBinary, .{
+        .doc = "Return a byte slice unchanged using the opt-in bytes mapping",
+        .bytes = true,
+    }),
+    .binary_optional_echo = py.function(binaryOptionalEcho, .{
+        .doc = "Echo an optional sentinel byte slice using the opt-in bytes mapping",
+        .bytes = true,
+    }),
+    .binary_tuple_echo = py.function(binaryTupleEcho, .{
+        .doc = "Round-trip a tuple of byte slices using the opt-in bytes mapping",
+        .bytes = true,
+    }),
+    .binary_array_echo = py.function(binaryArrayEcho, .{
+        .doc = "Reverse a fixed array of byte slices using the opt-in bytes mapping",
+        .bytes = true,
+    }),
+    .binary_struct_echo = py.function(binaryStructEcho, .{
+        .doc = "Round-trip a nested struct with byte-slice fields using the opt-in bytes mapping",
+        .bytes = true,
+    }),
+    .binary_default = py.function(binaryDefault, .{
+        .doc = "Return a byte-slice default value using the opt-in bytes mapping",
+        .args = &.{"data"},
+        .defaults = &.{py.default("fallback")},
+        .bytes = true,
+    }),
+    .binary_options_echo = py.function(binaryOptionsEcho, .{
+        .doc = "Round-trip options fields with the opt-in bytes mapping",
+        .options_param = true,
+        .bytes = true,
+    }),
+    .bytes_helper_from_py = py.function(bytesHelperFromPy, .{
+        .doc = "Convert Python bytes through py.fromPyBytes",
+    }),
+    .bytes_helper_to_py = py.function(bytesHelperToPy, .{
+        .doc = "Round-trip Python bytes through py.fromPyBytes and py.toPyBytes",
+    }),
+    .bytes_helper_alloc = py.function(bytesHelperAlloc, .{
+        .doc = "Copy Python bytes through py.fromPyAllocBytes and py.toPyBytes",
+    }),
+    .bytes_helper_alloc_struct = py.function(bytesHelperAllocStruct, .{
+        .doc = "Copy nested bytes struct fields through py.fromPyAllocBytes and py.toPyBytes",
+    }),
+    .recursive_alloc_slice_sum = py.function(recursiveAllocSliceSum, .{
+        .doc = "Sum a list of lists via recursive py.fromPyAlloc",
+    }),
+    .recursive_alloc_pair_echo = py.function(recursiveAllocPairEcho, .{
+        .doc = "Round-trip a tuple containing a slice via py.fromPyAlloc",
+    }),
+    .recursive_alloc_config_echo = py.function(recursiveAllocConfigEcho, .{
+        .doc = "Round-trip a nested struct containing slices, arrays, and tuples via py.fromPyAlloc",
+    }),
 }).withAttrs(.{
     .VERSION = module_version,
     .DEFAULT_SIZE = default_size,
@@ -871,6 +925,8 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .NoDictBox = NoDictBox,
     .DictBox = DictBox,
     .NoDictPlain = NoDictPlain,
+    .BinaryDunder = BinaryDunder,
+    .BinaryPropertyBox = BinaryPropertyBox,
 }).withExceptions(.{
     .MyError = my_error,
     .QualifiedError = qualified_error,
@@ -4892,6 +4948,140 @@ fn tupleLiteral() !py.OwnedTuple {
 
 fn frozensetMixed() !py.OwnedFrozenSet {
     return py.FrozenSet.from(.{ 4, "five", true });
+}
+
+// ============================================================================
+// Opt-in bytes mappings and recursive allocation
+// ============================================================================
+
+const BytesTuple = struct { []const u8, []const u8 };
+
+const BytesStruct = struct {
+    name: []const u8,
+    label: ?[]const u8 = null,
+    tags: [2][]const u8 = .{ "a", "b" },
+};
+
+const BytesOptions = struct {
+    data: []const u8,
+    label: ?[]const u8 = null,
+    mode: []const u8 = "raw",
+};
+
+fn identityBinary(value: []const u8) []const u8 {
+    return value;
+}
+
+fn binaryOptionalEcho(value: ?[:0]const u8) ?[:0]const u8 {
+    return value;
+}
+
+fn binaryTupleEcho(pair: BytesTuple) BytesTuple {
+    return .{ pair[0], pair[1] };
+}
+
+fn binaryArrayEcho(values: [2][]const u8) [2][]const u8 {
+    return .{ values[1], values[0] };
+}
+
+fn binaryStructEcho(value: BytesStruct) BytesStruct {
+    return value;
+}
+
+fn binaryDefault(data: []const u8) []const u8 {
+    return data;
+}
+
+fn binaryOptionsEcho(opts: BytesOptions) BytesOptions {
+    return opts;
+}
+
+fn bytesHelperFromPy(obj: py.Object) !py.OwnedBytes {
+    const data = try py.fromPyBytes([]const u8, obj.ptr);
+    return py.Bytes.fromSlice(data);
+}
+
+fn bytesHelperToPy(obj: py.Object) !py.OwnedObject {
+    const data = try py.fromPyBytes([]const u8, obj.ptr);
+    return .{ .ptr = try py.toPyBytes([]const u8, data) };
+}
+
+fn bytesHelperAlloc(obj: py.Object) !py.OwnedObject {
+    const data = try py.fromPyAllocBytes([]const u8, obj.ptr, py.memAllocator);
+    defer py.freePyAlloc([]const u8, data, py.memAllocator);
+    return .{ .ptr = try py.toPyBytes([]const u8, data) };
+}
+
+fn bytesHelperAllocStruct(obj: py.Object) !py.OwnedObject {
+    const value = try py.fromPyAllocBytes(BytesOptions, obj.ptr, py.memAllocator);
+    defer py.freePyAlloc(BytesOptions, value, py.memAllocator);
+    return .{ .ptr = try py.toPyBytes(BytesOptions, value) };
+}
+
+const BinaryDunder = py.Class("BinaryDunder", "Class exercising the opt-in bytes mapping on a fixed-arity dunder.", .{
+    .__contains__ = py.method(binaryDunderContains, .{
+        .doc = "Return true when the bytes input has length 3",
+        .args = &.{"needle"},
+        .bytes = true,
+    }),
+});
+
+fn binaryDunderContains(_: py.Object, needle: []const u8) bool {
+    return needle.len == 3;
+}
+
+const binary_property_value: []const u8 = "value";
+
+const BinaryPropertyBox = py.Class(
+    "BinaryPropertyBox",
+    "Class exercising the opt-in bytes mapping on property handlers.",
+    .{
+        .value = py.property(.{
+            .doc = "Bytes property backed by a static value.",
+            .get = py.method(binaryPropertyGet, .{ .bytes = true }),
+            .set = py.method(binaryPropertySet, .{ .bytes = true }),
+        }),
+    },
+);
+
+fn binaryPropertyGet(_: py.Object) []const u8 {
+    return binary_property_value;
+}
+
+fn binaryPropertySet(_: py.Object, value: []const u8) void {
+    _ = value;
+}
+
+const NestedAllocPair = struct { []const i64, []const u8 };
+
+const NestedAllocConfig = struct {
+    name: []const u8,
+    tags: []const []const u8,
+    matrix: [2][]const i64,
+    pair: NestedAllocPair,
+    note: ?[]const u8 = null,
+};
+
+fn recursiveAllocSliceSum(obj: py.Object) !i64 {
+    const rows = try py.fromPyAlloc([][]const i64, obj.ptr, py.memAllocator);
+    defer py.freePyAlloc([][]const i64, rows, py.memAllocator);
+    var total: i64 = 0;
+    for (rows) |row| {
+        for (row) |value| total += value;
+    }
+    return total;
+}
+
+fn recursiveAllocPairEcho(obj: py.Object) !py.OwnedObject {
+    const pair = try py.fromPyAlloc(NestedAllocPair, obj.ptr, py.memAllocator);
+    defer py.freePyAlloc(NestedAllocPair, pair, py.memAllocator);
+    return .{ .ptr = try py.toPy(NestedAllocPair, pair) };
+}
+
+fn recursiveAllocConfigEcho(obj: py.Object) !py.OwnedObject {
+    const config = try py.fromPyAlloc(NestedAllocConfig, obj.ptr, py.memAllocator);
+    defer py.freePyAlloc(NestedAllocConfig, config, py.memAllocator);
+    return .{ .ptr = try py.toPy(NestedAllocConfig, config) };
 }
 
 // ============================================================================

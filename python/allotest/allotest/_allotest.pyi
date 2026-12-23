@@ -406,6 +406,24 @@ def slice_struct_return() -> dict[str, Any]: ...
 def point_object() -> dict[str, Any]: ...
 def dict_to_point_sum(obj: dict[str, Any]) -> int: ...
 
+# Opt-in bytes mappings and recursive allocation
+def identity_binary(value: bytes) -> bytes: ...
+def binary_optional_echo(value: bytes | None) -> bytes | None: ...
+def binary_tuple_echo(value: tuple[bytes, bytes]) -> tuple[bytes, bytes]: ...
+def binary_array_echo(values: Iterable[bytes]) -> list[bytes]: ...
+def binary_struct_echo(value: dict[str, Any]) -> dict[str, Any]: ...
+def binary_default(data: bytes = ...) -> bytes: ...
+def binary_options_echo(*, data: bytes, label: bytes | None = ..., mode: bytes = ...) -> dict[str, Any]: ...
+def bytes_helper_from_py(obj: bytes) -> bytes: ...
+def bytes_helper_to_py(obj: bytes) -> bytes: ...
+def bytes_helper_alloc(obj: bytes) -> bytes: ...
+def bytes_helper_alloc_struct(obj: dict[str, Any]) -> dict[str, Any]: ...
+def recursive_alloc_slice_sum(obj: Iterable[Iterable[int]]) -> int: ...
+def recursive_alloc_pair_echo(
+    obj: tuple[Iterable[int], str | bytes | bytearray | memoryview],
+) -> tuple[list[int], str]: ...
+def recursive_alloc_config_echo(obj: dict[str, Any]) -> dict[str, Any]: ...
+
 # Module attributes
 VERSION: str
 DEFAULT_SIZE: int
@@ -523,6 +541,14 @@ class StubPrecisionBox:
     def __init__(self) -> None: ...
     def count(self) -> int: ...
     def token(self) -> StubPrecisionBox: ...
+
+class BinaryDunder:
+    def __init__(self) -> None: ...
+    def __contains__(self, needle: bytes) -> bool: ...
+
+class BinaryPropertyBox:
+    value: bytes
+    def __init__(self) -> None: ...
 
 class SubscriptBox:
     def __init__(self) -> None: ...
@@ -838,6 +864,8 @@ __all__ = [
     "AttrSetBox",
     "AwaitableValue",
     "BaseAdder",
+    "BinaryDunder",
+    "BinaryPropertyBox",
     "BufferBytes",
     "BufferMatrix",
     "CallableAdder",
@@ -895,6 +923,12 @@ __all__ = [
     "baseadder_expect",
     "baseadder_expect_exact",
     "baseadder_is_instance",
+    "binary_array_echo",
+    "binary_default",
+    "binary_optional_echo",
+    "binary_options_echo",
+    "binary_struct_echo",
+    "binary_tuple_echo",
     "borrowed_item_incref",
     "buffer_describe",
     "buffer_len",
@@ -914,6 +948,10 @@ __all__ = [
     "bytearray_sum",
     "bytearray_to_object_ref",
     "bytes_create",
+    "bytes_helper_alloc",
+    "bytes_helper_alloc_struct",
+    "bytes_helper_from_py",
+    "bytes_helper_to_py",
     "bytes_into_borrowed",
     "bytes_into_owned",
     "bytes_len",
@@ -972,6 +1010,7 @@ __all__ = [
     "gil_release_probe",
     "gil_restore_then_deinit",
     "gil_sleep_ms",
+    "identity_binary",
     "identity_bool",
     "identity_bytes",
     "identity_float",
@@ -1116,6 +1155,9 @@ __all__ = [
     "raise_unregistered_error",
     "raise_value_error",
     "raise_zero_division",
+    "recursive_alloc_config_echo",
+    "recursive_alloc_pair_echo",
+    "recursive_alloc_slice_sum",
     "reset_buffer_counts",
     "reset_del_count",
     "reset_direct_del_count",

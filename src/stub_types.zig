@@ -29,9 +29,16 @@ pub inline fn explicitReturnAnnotation(comptime text: []const u8) []const u8 {
 ///
 /// Types that alloconda cannot convert in a given direction still produce a
 /// valid annotation (`Any`) so stub generation never fails on unsupported
-/// shapes. Error unions are unwrapped to their payload type.
+/// shapes. Error unions are unwrapped to their payload type. Byte slices
+/// default to `str`; `annotationWithBytes` selects the opt-in `bytes` mapping.
 pub inline fn annotation(comptime T: type) []const u8 {
-    return annotationImpl(T, false);
+    return annotationImpl(T, false, false);
+}
+
+/// Return a Python type annotation for a Zig type, with byte-slice mappings
+/// selecting `bytes` when `bytes` is true and `str` otherwise.
+pub inline fn annotationWithBytes(comptime T: type, comptime bytes: bool) []const u8 {
+    return annotationImpl(T, false, bytes);
 }
 
 /// Return a Python type annotation for a Zig type accepted from Python.
@@ -40,10 +47,17 @@ pub inline fn annotation(comptime T: type) []const u8 {
 /// and non-byte slices) accept any Python iterable because argument conversion
 /// materializes them through `PySequence_Fast`/`fromPyAlloc`.
 pub inline fn paramAnnotation(comptime T: type) []const u8 {
-    return annotationImpl(T, true);
+    return annotationImpl(T, true, false);
 }
 
-fn annotationImpl(comptime T: type, comptime is_param: bool) []const u8 {
+/// Return a Python type annotation for a Zig type accepted from Python, with
+/// byte-slice mappings selecting `bytes` when `bytes` is true and `str`
+/// otherwise.
+pub inline fn paramAnnotationWithBytes(comptime T: type, comptime bytes: bool) []const u8 {
+    return annotationImpl(T, true, bytes);
+}
+
+fn annotationImpl(comptime T: type, comptime is_param: bool, comptime bytes: bool) []const u8 {
     @setEvalBranchQuota(200000);
     if (comptime T == void or T == noreturn) return "None";
     if (comptime T == bool) return "bool";
@@ -69,8 +83,8 @@ fn annotationImpl(comptime T: type, comptime is_param: bool) []const u8 {
     if (comptime T == types.IoBufferedWriter or T == types.IoUnbufferedWriter) return "Any";
 
     return switch (@typeInfo(T)) {
-        .optional => |opt| fmt.comptimePrint("{s} | None", .{comptime annotationImpl(opt.child, is_param)}),
-        .error_union => |eu| annotationImpl(eu.payload, is_param),
+        .optional => |opt| fmt.comptimePrint("{s} | None", .{comptime annotationImpl(opt.child, is_param, bytes)}),
+        .error_union => |eu| annotationImpl(eu.payload, is_param, bytes),
         .bool => "bool",
         .int => "int",
         .float => "float",
@@ -79,8 +93,8 @@ fn annotationImpl(comptime T: type, comptime is_param: bool) []const u8 {
         .null => "None",
         .pointer => |ptr| blk: {
             if (ptr.size == .slice) {
-                if (ptr.child == u8) break :blk "str";
-                const inner = comptime annotationImpl(ptr.child, is_param);
+                if (ptr.child == u8) break :blk if (bytes) "bytes" else "str";
+                const inner = comptime annotationImpl(ptr.child, is_param, bytes);
                 break :blk if (is_param)
                     fmt.comptimePrint("Iterable[{s}]", .{inner})
                 else
@@ -88,14 +102,14 @@ fn annotationImpl(comptime T: type, comptime is_param: bool) []const u8 {
             }
             if (ptr.size == .one) {
                 switch (@typeInfo(ptr.child)) {
-                    .array => |arr| if (arr.child == u8) break :blk "str",
+                    .array => |arr| if (arr.child == u8) break :blk if (bytes) "bytes" else "str",
                     else => {},
                 }
             }
             break :blk "Any";
         },
         .array => |arr| blk: {
-            const inner = comptime annotationImpl(arr.child, is_param);
+            const inner = comptime annotationImpl(arr.child, is_param, bytes);
             break :blk if (is_param)
                 fmt.comptimePrint("Iterable[{s}]", .{inner})
             else
@@ -103,7 +117,7 @@ fn annotationImpl(comptime T: type, comptime is_param: bool) []const u8 {
         },
         .@"struct" => |st| blk: {
             if (st.is_tuple) {
-                break :blk tupleAnnotation(T, is_param);
+                break :blk tupleAnnotation(T, is_param, bytes);
             }
             // Named structs convert to and from Python dicts.
             break :blk "dict[str, Any]";
@@ -112,14 +126,14 @@ fn annotationImpl(comptime T: type, comptime is_param: bool) []const u8 {
     };
 }
 
-inline fn tupleAnnotation(comptime T: type, comptime is_param: bool) []const u8 {
+inline fn tupleAnnotation(comptime T: type, comptime is_param: bool, comptime bytes: bool) []const u8 {
     comptime {
         const st = @typeInfo(T).@"struct";
         var out: []const u8 = "tuple[";
         var first = true;
         for (st.field_names, st.field_types, st.field_attrs) |_, FT, attrs| {
             if (!attrs.@"comptime") {
-                const item = annotationImpl(FT, is_param);
+                const item = annotationImpl(FT, is_param, bytes);
                 if (first) {
                     out = fmt.comptimePrint("{s}{s}", .{ out, item });
                     first = false;
@@ -141,13 +155,25 @@ inline fn tupleAnnotation(comptime T: type, comptime is_param: bool) []const u8 
 /// arrays, tuples, and named structs. Unsupported types are rejected at
 /// compile time so stub metadata cannot silently drift from runtime behavior.
 pub inline fn formatDefaultValue(comptime T: type, comptime value: T) []const u8 {
+    return formatDefaultValueWithBytes(T, value, false);
+}
+
+/// Format a default value with byte slices rendered as `b"..."` when `bytes`
+/// is true (matching the opt-in bytes mapping) and as `"..."` otherwise.
+pub inline fn formatDefaultValueWithBytes(
+    comptime T: type,
+    comptime value: T,
+    comptime bytes: bool,
+) []const u8 {
     comptime {
         @setEvalBranchQuota(200000);
         if (T == bool) return if (value) "True" else "False";
-        if (T == []const u8 or T == [:0]const u8) return formatPythonString(value);
+        if (T == []const u8 or T == [:0]const u8) {
+            return if (bytes) formatPythonBytes(value) else formatPythonString(value);
+        }
         if (@typeInfo(T) == .optional) {
             const Inner = @typeInfo(T).optional.child;
-            if (value) |inner| return formatDefaultValue(Inner, inner);
+            if (value) |inner| return formatDefaultValueWithBytes(Inner, inner, bytes);
             return "None";
         }
         return switch (@typeInfo(T)) {
@@ -159,19 +185,20 @@ pub inline fn formatDefaultValue(comptime T: type, comptime value: T) []const u8
                     if (i > 0) out = fmt.comptimePrint("{s}, ", .{out});
                     out = fmt.comptimePrint("{s}{s}", .{
                         out,
-                        formatDefaultValue(arr.child, value[i]),
+                        formatDefaultValueWithBytes(arr.child, value[i], bytes),
                     });
                 }
                 break :blk fmt.comptimePrint("{s}]", .{out});
             },
             .pointer => |ptr| blk: {
                 if (ptr.size == .slice and ptr.child == u8) {
-                    break :blk formatPythonString(value);
+                    break :blk if (bytes) formatPythonBytes(value) else formatPythonString(value);
                 }
                 if (ptr.size == .one and @typeInfo(ptr.child) == .array and
                     @typeInfo(ptr.child).array.child == u8)
                 {
-                    break :blk formatPythonString(value[0..value.len]);
+                    const data: []const u8 = value[0..value.len];
+                    break :blk if (bytes) formatPythonBytes(data) else formatPythonString(data);
                 }
                 @compileError(fmt.comptimePrint(
                     "unsupported default value type for Python stub: {s}",
@@ -187,7 +214,7 @@ pub inline fn formatDefaultValue(comptime T: type, comptime value: T) []const u8
                             if (count > 0) out = fmt.comptimePrint("{s}, ", .{out});
                             out = fmt.comptimePrint("{s}{s}", .{
                                 out,
-                                formatDefaultValue(st.field_types[i], @field(value, field_name)),
+                                formatDefaultValueWithBytes(st.field_types[i], @field(value, field_name), bytes),
                             });
                             count += 1;
                         }
@@ -203,7 +230,7 @@ pub inline fn formatDefaultValue(comptime T: type, comptime value: T) []const u8
                         out = fmt.comptimePrint("{s}{s}: {s}", .{
                             out,
                             formatPythonString(field_name[0..field_name.len]),
-                            formatDefaultValue(st.field_types[i], @field(value, field_name)),
+                            formatDefaultValueWithBytes(st.field_types[i], @field(value, field_name), bytes),
                         });
                         count += 1;
                     }
@@ -233,6 +260,28 @@ pub inline fn formatFloat(comptime value: f64) []const u8 {
         return fmt.comptimePrint("{s}.0", .{raw});
     }
     return raw;
+}
+
+/// Format bytes as a double-quoted Python bytes literal.
+pub inline fn formatPythonBytes(comptime data: []const u8) []const u8 {
+    comptime {
+        @setEvalBranchQuota(100000);
+        var out: []const u8 = "b\"";
+        for (data) |ch| {
+            out = switch (ch) {
+                '\\' => fmt.comptimePrint("{s}\\\\", .{out}),
+                '"' => fmt.comptimePrint("{s}\\\"", .{out}),
+                '\n' => fmt.comptimePrint("{s}\\n", .{out}),
+                '\r' => fmt.comptimePrint("{s}\\r", .{out}),
+                '\t' => fmt.comptimePrint("{s}\\t", .{out}),
+                else => if (ch < 0x20 or ch >= 0x7f)
+                    fmt.comptimePrint("{s}\\x{X:0>2}", .{ out, ch })
+                else
+                    fmt.comptimePrint("{s}{c}", .{ out, ch }),
+            };
+        }
+        return fmt.comptimePrint("{s}\"", .{out});
+    }
 }
 
 /// Format a string as a double-quoted Python string literal.
@@ -323,6 +372,33 @@ test "annotation maps composite types" {
     const Record = struct { count: i64 };
     try t.expectEqualStrings("dict[str, Any]", annotation(Record));
     try t.expectEqualStrings("list[list[int]]", annotation([2][2]i64));
+}
+
+test "bytes annotations and defaults switch byte slices to bytes" {
+    const t = std.testing;
+    try t.expectEqualStrings("bytes", annotationWithBytes([]const u8, true));
+    try t.expectEqualStrings("str", annotationWithBytes([]const u8, false));
+    try t.expectEqualStrings(
+        "bytes | None",
+        paramAnnotationWithBytes(?[:0]const u8, true),
+    );
+    const Pair = struct { []const u8, []const u8 };
+    try t.expectEqualStrings(
+        "tuple[bytes, bytes]",
+        annotationWithBytes(Pair, true),
+    );
+    try t.expectEqualStrings(
+        "Iterable[bytes]",
+        paramAnnotationWithBytes([2][]const u8, true),
+    );
+    try t.expectEqualStrings(
+        "b\"hi\\x00\\xFF\"",
+        formatDefaultValueWithBytes([]const u8, "hi\x00\xff", true),
+    );
+    try t.expectEqualStrings(
+        "\"hi\"",
+        formatDefaultValueWithBytes([]const u8, "hi", false),
+    );
 }
 
 test "paramAnnotation widens sequence inputs to Iterable" {

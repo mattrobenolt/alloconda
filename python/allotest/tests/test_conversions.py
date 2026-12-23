@@ -272,3 +272,191 @@ class TestStructConversions:
         result = allotest.slice_struct_return()
         assert result == {"items": [4, 5, 6], "label": "view"}
         assert isinstance(result, dict)
+
+
+class TestBytesMappingConversions:
+    """Test the opt-in MethodOptions.bytes mapping."""
+
+    def test_default_str_rejects_bytes(self) -> None:
+        assert allotest.identity_str("hello") == "hello"
+        with pytest.raises(TypeError):
+            allotest.identity_str(b"hello")  # ty: ignore[invalid-argument-type]
+
+    def test_identity_binary(self) -> None:
+        assert allotest.identity_binary(b"hello") == b"hello"
+        assert allotest.identity_binary(b"") == b""
+        assert allotest.identity_binary(b"\x00\xff") == b"\x00\xff"
+        with pytest.raises(TypeError, match="expected bytes"):
+            allotest.identity_binary("hello")  # ty: ignore[invalid-argument-type]
+
+    def test_binary_optional_and_sentinel(self) -> None:
+        assert allotest.binary_optional_echo(None) is None
+        assert allotest.binary_optional_echo(b"abc") == b"abc"
+        assert allotest.binary_optional_echo(b"") == b""
+        with pytest.raises(TypeError, match="expected bytes"):
+            allotest.binary_optional_echo("abc")  # ty: ignore[invalid-argument-type]
+
+    def test_binary_tuple(self) -> None:
+        result = allotest.binary_tuple_echo((b"a", b"b"))
+        assert result == (b"a", b"b")
+        assert isinstance(result, tuple)
+        with pytest.raises(TypeError, match="expected bytes"):
+            allotest.binary_tuple_echo(("a", "b"))  # ty: ignore[invalid-argument-type]
+
+    def test_binary_array(self) -> None:
+        assert allotest.binary_array_echo([b"a", b"b"]) == [b"b", b"a"]
+        assert allotest.binary_array_echo((b"a", b"b")) == [b"b", b"a"]
+        with pytest.raises(TypeError, match="expected bytes"):
+            allotest.binary_array_echo(["a", "b"])  # ty: ignore[invalid-argument-type]
+        with pytest.raises(TypeError, match="expected sequence of length 2, got 1"):
+            allotest.binary_array_echo([b"a"])
+
+    def test_binary_struct(self) -> None:
+        result = allotest.binary_struct_echo(
+            {"name": b"cfg", "label": b"tag", "tags": [b"a", b"b"]}
+        )
+        assert result == {"name": b"cfg", "label": b"tag", "tags": [b"a", b"b"]}
+        defaults = allotest.binary_struct_echo({"name": b"cfg"})
+        assert defaults == {"name": b"cfg", "label": None, "tags": [b"a", b"b"]}
+        with pytest.raises(TypeError, match="expected bytes"):
+            allotest.binary_struct_echo({"name": "cfg"})
+        with pytest.raises(TypeError, match="expected bytes"):
+            allotest.binary_struct_echo({"name": b"cfg", "tags": ["a", "b"]})
+
+    def test_binary_default(self) -> None:
+        assert allotest.binary_default() == b"fallback"
+        assert allotest.binary_default(b"x") == b"x"
+        with pytest.raises(TypeError, match="expected bytes"):
+            allotest.binary_default("x")  # ty: ignore[invalid-argument-type]
+
+    def test_binary_options(self) -> None:
+        assert allotest.binary_options_echo(data=b"abc") == {
+            "data": b"abc",
+            "label": None,
+            "mode": b"raw",
+        }
+        assert allotest.binary_options_echo(
+            data=b"abc", label=b"tag", mode=b"custom"
+        ) == {
+            "data": b"abc",
+            "label": b"tag",
+            "mode": b"custom",
+        }
+        with pytest.raises(TypeError, match="expected bytes"):
+            allotest.binary_options_echo(data="abc")  # ty: ignore[invalid-argument-type]
+        with pytest.raises(TypeError):
+            allotest.binary_options_echo(data=b"abc", label="tag")  # ty: ignore[invalid-argument-type]
+        with pytest.raises(TypeError):
+            allotest.binary_options_echo(data=b"abc", mode="raw")  # ty: ignore[invalid-argument-type]
+
+    def test_standalone_bytes_helpers(self) -> None:
+        assert allotest.bytes_helper_from_py(b"abc") == b"abc"
+        assert allotest.bytes_helper_to_py(b"abc") == b"abc"
+        assert allotest.bytes_helper_alloc(b"abc") == b"abc"
+        for func in (
+            allotest.bytes_helper_from_py,
+            allotest.bytes_helper_to_py,
+            allotest.bytes_helper_alloc,
+        ):
+            with pytest.raises(TypeError, match="expected bytes"):
+                func("abc")  # ty: ignore[invalid-argument-type]
+
+    def test_standalone_alloc_bytes_struct(self) -> None:
+        assert allotest.bytes_helper_alloc_struct({"data": b"x", "label": b"y"}) == {
+            "data": b"x",
+            "label": b"y",
+            "mode": b"raw",
+        }
+        with pytest.raises(TypeError, match="expected bytes"):
+            allotest.bytes_helper_alloc_struct({"data": "x"})
+
+    def test_dunder_bytes_mapping(self) -> None:
+        box = allotest.BinaryDunder()
+        assert (b"abc" in box) is True
+        assert (b"abcd" in box) is False
+        with pytest.raises(TypeError, match="expected bytes"):
+            _ = "abc" in box  # ty: ignore[unsupported-operator]
+
+    def test_property_bytes_mapping(self) -> None:
+        box = allotest.BinaryPropertyBox()
+        assert box.value == b"value"
+        box.value = b"new"
+        assert box.value == b"value"
+        with pytest.raises(TypeError, match="expected bytes"):
+            box.value = "new"
+
+
+class TestRecursiveAllocation:
+    """Test recursive slice allocation in py.fromPyAlloc and freePyAlloc."""
+
+    def test_slice_of_slices_sum(self) -> None:
+        assert allotest.recursive_alloc_slice_sum([[1, 2], [3]]) == 6
+        assert allotest.recursive_alloc_slice_sum(((1, 2), (3,))) == 6
+        assert allotest.recursive_alloc_slice_sum([]) == 0
+        assert allotest.recursive_alloc_slice_sum([[], [1]]) == 1
+        with pytest.raises(TypeError, match="expected a sequence"):
+            allotest.recursive_alloc_slice_sum(42)  # ty: ignore[invalid-argument-type]
+        with pytest.raises(TypeError):
+            allotest.recursive_alloc_slice_sum([[1, 2], [3, "bad"]])  # ty: ignore[invalid-argument-type]
+        # Cleanup after a nested failure leaves allocator state usable.
+        assert allotest.recursive_alloc_slice_sum([[1], [2]]) == 3
+
+    def test_tuple_with_slice(self) -> None:
+        assert allotest.recursive_alloc_pair_echo(([1, 2, 3], "label")) == (
+            [1, 2, 3],
+            "label",
+        )
+        assert allotest.recursive_alloc_pair_echo(([], "")) == ([], "")
+        with pytest.raises(TypeError, match="expected tuple of length 2, got 1"):
+            allotest.recursive_alloc_pair_echo((1,))  # ty: ignore[invalid-argument-type]
+        with pytest.raises(TypeError):
+            allotest.recursive_alloc_pair_echo((["bad"], "label"))  # ty: ignore[invalid-argument-type]
+        # Default fromPyAlloc byte-slice copying accepts bytes-like inputs.
+        assert allotest.recursive_alloc_pair_echo(([1], b"bytes")) == (
+            [1],
+            "bytes",
+        )
+
+    def test_nested_struct_config(self) -> None:
+        source = {
+            "name": "cfg",
+            "tags": ["a", "b"],
+            "matrix": [[1, 2], [3, 4]],
+            "pair": ([5, 6], "tag"),
+        }
+        assert allotest.recursive_alloc_config_echo(source) == {
+            "name": "cfg",
+            "tags": ["a", "b"],
+            "matrix": [[1, 2], [3, 4]],
+            "pair": ([5, 6], "tag"),
+            "note": None,
+        }
+        assert allotest.recursive_alloc_config_echo({**source, "note": "hello"}) == {
+            "name": "cfg",
+            "tags": ["a", "b"],
+            "matrix": [[1, 2], [3, 4]],
+            "pair": ([5, 6], "tag"),
+            "note": "hello",
+        }
+        # Default fromPyAlloc byte-slice handling copies from bytes-like inputs.
+        assert allotest.recursive_alloc_config_echo(
+            {**source, "name": bytearray(b"cfg")}
+        )["name"] == "cfg"
+
+    def test_nested_struct_errors_cleanup(self) -> None:
+        source = {
+            "name": "cfg",
+            "tags": ["a"],
+            "matrix": [[1, 2], [3, 4]],
+            "pair": ([5], "tag"),
+        }
+        with pytest.raises(TypeError, match="missing dict key 'matrix'"):
+            allotest.recursive_alloc_config_echo({k: v for k, v in source.items() if k != "matrix"})
+        with pytest.raises(TypeError):
+            allotest.recursive_alloc_config_echo({**source, "matrix": [[1], [2, "bad"]]})
+        bytes_like = allotest.recursive_alloc_config_echo(
+            {**source, "pair": ([1], b"bytes")}
+        )
+        assert bytes_like["pair"] == ([1], "bytes")
+        # Successful conversion still works after partial nested failures.
+        assert allotest.recursive_alloc_config_echo(source)["matrix"] == [[1, 2], [3, 4]]

@@ -42,13 +42,21 @@ complete:
   [#58](https://github.com/mattrobenolt/alloconda/issues/58)), buffer protocol
   slots ([#39](https://github.com/mattrobenolt/alloconda/issues/39)), no-dict
   and slots-only classes ([#56](https://github.com/mattrobenolt/alloconda/issues/56)),
-  richer conversions and wrappers (most of
-  [#7](https://github.com/mattrobenolt/alloconda/issues/7)), compile-time
-  owned/borrowed wrapper types
+  richer conversions and wrappers
+  ([#7](https://github.com/mattrobenolt/alloconda/issues/7)), including opt-in
+  `[]u8`/`[]const u8` ↔ `bytes` mappings and recursive nested-slice allocation
+  with `py.freePyAlloc`, compile-time owned/borrowed wrapper types
   ([#55](https://github.com/mattrobenolt/alloconda/issues/55)), PEP 489
   multi-phase module initialization with per-module state/cleanup
-  ([#12](https://github.com/mattrobenolt/alloconda/issues/12)), typed IO
-  adapters ([#47](https://github.com/mattrobenolt/alloconda/issues/47)),
+  ([#12](https://github.com/mattrobenolt/alloconda/issues/12)),
+  keyword-call helpers
+  ([#64](https://github.com/mattrobenolt/alloconda/issues/64)), runtime
+  `Object.isInstance`
+  ([#65](https://github.com/mattrobenolt/alloconda/issues/65)),
+  overflow-checked integer extraction
+  ([#66](https://github.com/mattrobenolt/alloconda/issues/66)), traverse-hook
+  aliases ([#67](https://github.com/mattrobenolt/alloconda/issues/67)), typed
+  IO adapters ([#47](https://github.com/mattrobenolt/alloconda/issues/47)),
   generated stub precision
   ([#59](https://github.com/mattrobenolt/alloconda/issues/59)), and nested
   submodules ([#27](https://github.com/mattrobenolt/alloconda/issues/27)) have
@@ -70,19 +78,27 @@ complete:
   source-checkout pinning in `init`
   ([#57](https://github.com/mattrobenolt/alloconda/issues/57)), and the
   `publish`/`generate-ci`/`new` CLI commands have landed.
+- Documentation covers supported `MethodOptions` binding forms and `.py_self`
+  restrictions ([#60](https://github.com/mattrobenolt/alloconda/issues/60)),
+  no-dict/slots layout and `__basicsize__` expectations
+  ([#61](https://github.com/mattrobenolt/alloconda/issues/61)), release
+  pinning and `generate-ci` matrix customization
+  ([#62](https://github.com/mattrobenolt/alloconda/issues/62)), and stubgen
+  coexistence with hand-authored aliases and generics
+  ([#70](https://github.com/mattrobenolt/alloconda/issues/70)).
 - `ziglang` PyPI resolution and a `uvx` fallback make it possible to build
   without a system Zig install.
 - The pgz consumer proof ([#49](https://github.com/mattrobenolt/alloconda/issues/49))
   is complete: pgz's binding is now a standalone alloconda module on pgz main,
   with 51/51 tests passing and benchmark parity. The port drove many of the
   alloconda capabilities listed above. Follow-up feedback from pgz dogfooding
-  `0.0.1a9` identified remaining raw C API escapes and ergonomics gaps that are
-  now tracked in the `0.1.0` milestone
+  `0.0.1a9` identified raw C API escapes and ergonomics gaps that have since
+  landed in the `0.1.0` work
   ([#64](https://github.com/mattrobenolt/alloconda/issues/64),
   [#65](https://github.com/mattrobenolt/alloconda/issues/65),
   [#66](https://github.com/mattrobenolt/alloconda/issues/66),
   [#67](https://github.com/mattrobenolt/alloconda/issues/67),
-  [#70](https://github.com/mattrobenolt/alloconda/issues/70)) and as
+  [#70](https://github.com/mattrobenolt/alloconda/issues/70)), leaving
   post-0.1.0 issues
   ([#68](https://github.com/mattrobenolt/alloconda/issues/68),
   [#69](https://github.com/mattrobenolt/alloconda/issues/69),
@@ -90,72 +106,60 @@ complete:
 - Windows support has been removed; the toolkit targets macOS and Linux only.
 
 Alloconda is still alpha software: the current release is a prerelease
-(`0.0.1a9`), and the API and CLI may change until `0.1.0` ships. Open work is
-organized in the [0.1.0 milestone](https://github.com/mattrobenolt/alloconda/milestone/4)
-and a small set of documented post-0.1.0 issues rather than an undifferentiated
-backlog.
+(`0.0.1a9`), and the API and CLI may change until `0.1.0` ships. All issues
+assigned to the [0.1.0 milestone](https://github.com/mattrobenolt/alloconda/milestone/4)
+have landed; remaining release criteria are listed under
+[Exit criteria](#exit-criteria), with a small set of documented post-0.1.0
+issues rather than an undifferentiated backlog.
 
 ## Milestone 0.1.0
 
 `0.1.0` is the first non-prerelease release. The earlier `0.2: Binding core
 parity`, `0.3: Async and interop`, and `0.4: Toolkit and distribution`
-milestones are complete and closed; their landed work is summarized above,
-and remaining work is consolidated under `0.1.0`.
+milestones are complete and closed; their landed work is summarized above.
+All issues assigned to the `0.1.0` milestone have landed, and the remaining
+release criteria are listed under [Exit criteria](#exit-criteria).
 
-### Release blockers
+### Landed 0.1.0 issues
 
-- [#7 Richer type conversions](https://github.com/mattrobenolt/alloconda/issues/7):
-  tuple, fixed array, slice, and struct/dict conversions and `py.fromPyAlloc`
-  have landed. Remaining: opt-in `[]u8`/`[]const u8` ↔ `bytes` mappings (keeping
-  the current `str` default) and recursive allocation for nested slices inside
-  arrays, tuples, and structs (currently converted field by field with
-  `py.fromPyAlloc`).
-- [#64 Add keyword-argument call helpers for `Object` methods](https://github.com/mattrobenolt/alloconda/issues/64):
-  pgz had to drop to `c.PyObject_Call` for constructors called with keyword
-  arguments such as `UUID(bytes=...)` and `datetime(..., tzinfo=...)`. Add safe
-  keyword-call wrappers such as `Object.callKw` and `Object.callMethodKw` that
-  follow the existing call, ownership, and `PyError` conventions so no raw
-  CPython escape is needed.
-- [#65 Expose `Object.isInstance` for stdlib and runtime Python types](https://github.com/mattrobenolt/alloconda/issues/65):
-  `Class.isInstance` covers Zig-defined classes, but checking arbitrary runtime
-  types (`datetime`, `date`, `time`, `timedelta`, `UUID`, `Decimal`,
-  `IPv4Address`, and others) required a raw `c.PyObject_IsInstance` call. Add a
-  safe `Object.isInstance(py_type: Object)` helper with proper error handling
-  while keeping `Class.isInstance` available.
-- [#66 Add overflow-checked integer extraction](https://github.com/mattrobenolt/alloconda/issues/66):
-  pgz dropped to `py.ffi.PyLong.asLongLongAndOverflow` to distinguish in-range
-  `i64` values from arbitrary-precision Python ints without setting or clearing
-  `OverflowError`. Add a safe wrapper or tagged result that reports overflow and
-  handles non-int inputs without leaking a Python exception.
-- [#67 Re-export `VisitProc` and `VisitArg` for traverse hooks](https://github.com/mattrobenolt/alloconda/issues/67):
-  `c.visitproc` was the remaining reason several pgz binding modules imported
-  `py.c` for `traverse()` signatures. Re-export `py.VisitProc` and
-  `py.VisitArg` aliases so payload traverse hooks do not need raw `py.c`
-  imports.
+All issues assigned to the `0.1.0` milestone have landed:
 
-### Stabilization and documentation tasks
-
-- [#60 Document supported `MethodOptions` binding forms and `py_self` restrictions](https://github.com/mattrobenolt/alloconda/issues/60):
-  document a supported-binding-forms table covering functions, methods, class
-  methods, static methods, `__init__`, `__new__`, `__call__`, properties,
-  fixed-arity dunders, and options parameters, and explicitly call out
-  restrictions such as `.py_self` not being available on properties or
-  fixed-arity dunders.
-- [#61 Document `withNoDict` instance-size and `__basicsize__` expectations](https://github.com/mattrobenolt/alloconda/issues/61):
-  document the memory-layout win for high-volume wrapper classes, including
-  how the no-dict layout interacts with GC tracking and inline payloads, and
-  describe `__basicsize__` expectations and supported Python behavior.
-- [#62 Document release pinning and `generate-ci` matrix customization](https://github.com/mattrobenolt/alloconda/issues/62):
-  document when and how to pin the `alloconda` CLI and build backend (for
-  example `uvx alloconda==0.0.1a9`) for reproducible CI builds, and document
-  how projects customize the generated GitHub Actions workflow's Python and
-  target matrix, including ABI3 and cross targets.
-- [#70 Document stubgen behavior with hand-authored aliases and generics](https://github.com/mattrobenolt/alloconda/issues/70):
-  document how stub generation handles custom `type` aliases,
-  `AsyncIterator`/`Awaitable`, union types, and hand-authored type
-  aliases/generics, how hand-written `.pyi` stubs coexist with generated ones
-  and when they are expected, and how to work within `py.Object`/`Any`
-  limitations so complex async bindings do not abandon stubgen.
+- Owned and borrowed wrapper types
+  ([#55](https://github.com/mattrobenolt/alloconda/issues/55)): compile-time
+  split between borrowed `py.Object` aliases and owning `py.Owned*` wrappers.
+- Generated stub precision
+  ([#59](https://github.com/mattrobenolt/alloconda/issues/59)):
+  `MethodOptions.returns`, dunder annotation rules, and hand-written stub
+  escape hatches.
+- PEP 489 multi-phase module initialization and module state
+  ([#12](https://github.com/mattrobenolt/alloconda/issues/12)):
+  `PyModuleDef_Init`/`Py_mod_exec`, `Module.withState`, `.module_state`, and
+  `py.moduleState` with lifecycle and GC cleanup hooks.
+- Richer type conversions
+  ([#7](https://github.com/mattrobenolt/alloconda/issues/7)): tuple, fixed
+  array, slice, and struct/dict conversions, `py.fromPyAlloc` with recursive
+  nested-slice allocation and `py.freePyAlloc`, and opt-in
+  `[]u8`/`[]const u8` ↔ `bytes` mappings via `MethodOptions.bytes`,
+  `py.fromPyBytes`, `py.fromPyAllocBytes`, and `py.toPyBytes`.
+- Keyword-argument call helpers
+  ([#64](https://github.com/mattrobenolt/alloconda/issues/64)):
+  `Object.callKw` and `Object.callMethodKw`.
+- Runtime type checks
+  ([#65](https://github.com/mattrobenolt/alloconda/issues/65)):
+  `Object.isInstance(py_type)`.
+- Overflow-checked integer extraction
+  ([#66](https://github.com/mattrobenolt/alloconda/issues/66)):
+  `Object.asI64Overflow()` and `py.Long.asI64Overflow(obj)`.
+- Traverse-hook aliases
+  ([#67](https://github.com/mattrobenolt/alloconda/issues/67)):
+  `py.VisitProc` and `py.VisitArg`.
+- Stabilization and documentation tasks
+  ([#60](https://github.com/mattrobenolt/alloconda/issues/60),
+  [#61](https://github.com/mattrobenolt/alloconda/issues/61),
+  [#62](https://github.com/mattrobenolt/alloconda/issues/62),
+  [#70](https://github.com/mattrobenolt/alloconda/issues/70)): supported
+  binding forms and `py_self` restrictions, no-dict layout guidance, pinning
+  and `generate-ci` customization, and stubgen coexistence are documented.
 
 ### Exit criteria
 
@@ -163,16 +167,18 @@ and remaining work is consolidated under `0.1.0`.
 
 - All issues assigned to the
   [`0.1.0` milestone](https://github.com/mattrobenolt/alloconda/milestone/4)
-  are closed, including the remaining release blockers
+  are closed
   ([#7](https://github.com/mattrobenolt/alloconda/issues/7),
+  [#12](https://github.com/mattrobenolt/alloconda/issues/12),
+  [#55](https://github.com/mattrobenolt/alloconda/issues/55),
+  [#59](https://github.com/mattrobenolt/alloconda/issues/59),
+  [#60](https://github.com/mattrobenolt/alloconda/issues/60),
+  [#61](https://github.com/mattrobenolt/alloconda/issues/61),
+  [#62](https://github.com/mattrobenolt/alloconda/issues/62),
   [#64](https://github.com/mattrobenolt/alloconda/issues/64),
   [#65](https://github.com/mattrobenolt/alloconda/issues/65),
   [#66](https://github.com/mattrobenolt/alloconda/issues/66),
-  [#67](https://github.com/mattrobenolt/alloconda/issues/67)) and the
-  stabilization and documentation tasks
-  ([#60](https://github.com/mattrobenolt/alloconda/issues/60),
-  [#61](https://github.com/mattrobenolt/alloconda/issues/61),
-  [#62](https://github.com/mattrobenolt/alloconda/issues/62),
+  [#67](https://github.com/mattrobenolt/alloconda/issues/67),
   [#70](https://github.com/mattrobenolt/alloconda/issues/70)).
 - The pgz feedback escape hatches are addressed: keyword calls, runtime type
   checks, overflow-checked integer extraction, and traverse-hook signatures are
@@ -198,8 +204,9 @@ scheduled after it ships, with priority guided by adoption and feedback:
   does not emit a `Py_mod_multiple_interpreters` slot because static
   class/exception/module caches remain process-wide; CPython 3.12+ rejects
   subinterpreter imports. Nested submodules remain eager plain module objects
-  with no `__path__`, import specs, or lazy loading. See
-  [#12](https://github.com/mattrobenolt/alloconda/issues/12).
+  with no `__path__`, import specs, or lazy loading. These remain documented
+  post-0.1.0 gaps from the [#12](https://github.com/mattrobenolt/alloconda/issues/12)
+  module-initialization scope.
 - Windows: not supported; the toolkit targets macOS and Linux (manylinux and
   musllinux) only.
 - ABI3 limitations: stable-ABI wheels are opt-in with a Python 3.11 minimum,

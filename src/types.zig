@@ -3023,12 +3023,46 @@ pub fn unwrapOptional(type_obj: anytype) PyError!?OwnedObject {
     return null;
 }
 
+/// How byte slices (`[]u8`, `[]const u8`, and their sentinel variants) convert
+/// to and from Python. `str` is the default; `bytes` is opted into per binding
+/// with `MethodOptions.bytes = true` or through the `*Bytes` helpers.
+pub const ByteMode = enum { str, bytes };
+
+pub fn conversionMode(comptime bytes: bool) ByteMode {
+    return if (bytes) .bytes else .str;
+}
+
+fn isByteSliceType(comptime T: type) bool {
+    const info = @typeInfo(T);
+    if (info != .pointer) return false;
+    return info.pointer.size == .slice and info.pointer.child == u8;
+}
+
+fn isSentinelSliceType(comptime T: type) bool {
+    const info = @typeInfo(T);
+    if (info != .pointer) return false;
+    return info.pointer.sentinel_ptr != null;
+}
+
 /// Convert a Python object to a Zig value.
 ///
 /// Supports wrapper types, scalars, optionals, Zig tuple structs (from Python
 /// tuples), fixed arrays (from Python sequences), and named structs (from
 /// Python dicts). Slices require an allocator; use `fromPyAlloc` for those.
+/// Byte slices map to Python `str` by default; use `fromPyBytes` or the mode
+/// helpers for the opt-in `bytes` mapping.
 pub fn fromPy(comptime T: type, obj: ?*c.PyObject) PyError!T {
+    return fromPyMode(T, obj, .str);
+}
+
+/// Convert a Python object to a Zig value using the opt-in `bytes` mapping for
+/// byte slices (`[]const u8`, `[:0]const u8`).
+pub fn fromPyBytes(comptime T: type, obj: ?*c.PyObject) PyError!T {
+    return fromPyMode(T, obj, .bytes);
+}
+
+/// Convert a Python object to a Zig value with an explicit byte-slice mode.
+pub fn fromPyMode(comptime T: type, obj: ?*c.PyObject, comptime mode: ByteMode) PyError!T {
     // Non-optional types require a valid object.
     const ptr = obj orelse {
         if (comptime isOptionalType(T)) return @as(T, null);
@@ -3039,7 +3073,7 @@ pub fn fromPy(comptime T: type, obj: ?*c.PyObject) PyError!T {
     if (comptime isOptionalType(T)) {
         if (checkNone(ptr)) return @as(T, null);
         const Child = @typeInfo(T).optional.child;
-        const value = try fromPy(Child, ptr);
+        const value = try fromPyMode(Child, ptr, mode);
         return @as(T, value);
     }
 
@@ -3071,11 +3105,22 @@ pub fn fromPy(comptime T: type, obj: ?*c.PyObject) PyError!T {
         Long => try Long.fromObject(ptr),
         // BigInt/Int disabled for now; revisit once allocator boundary is explicit.
         Buffer => try Buffer.fromObject(ptr),
-        // String slices
-        []const u8 => try Object.borrowed(ptr).unicodeSlice(),
-        [:0]const u8 => {
+        // String slices; sentinel variants use Python's trailing NUL.
+        []const u8 => blk: {
+            if (comptime mode == .bytes) {
+                if (!checkBytes(ptr)) return raise(.TypeError, "expected bytes");
+                break :blk try PyBytes.slice(ptr);
+            }
+            break :blk try Object.borrowed(ptr).unicodeSlice();
+        },
+        [:0]const u8 => blk: {
+            if (comptime mode == .bytes) {
+                if (!checkBytes(ptr)) return raise(.TypeError, "expected bytes");
+                const slice = try PyBytes.slice(ptr);
+                break :blk slice[0..slice.len :0];
+            }
             const slice = try Object.borrowed(ptr).unicodeSlice();
-            return slice[0..slice.len :0];
+            break :blk slice[0..slice.len :0];
         },
         // Boolean
         bool => try Object.borrowed(ptr).isTrue(),
@@ -3095,11 +3140,11 @@ pub fn fromPy(comptime T: type, obj: ?*c.PyObject) PyError!T {
                 return @floatCast(try PyFloat.asDouble(ptr));
             },
             .array => |arr| {
-                return try arrayFromPy(arr.child, arr.len, ptr);
+                return try arrayFromPyMode(arr.child, arr.len, ptr, mode);
             },
             .@"struct" => |st| {
-                if (st.is_tuple) return try tupleFromPy(T, ptr);
-                return try structFromPy(T, ptr);
+                if (st.is_tuple) return try tupleFromPyMode(T, ptr, mode);
+                return try structFromPyMode(T, ptr, mode);
             },
             .pointer => |ptr_info| {
                 if (ptr_info.size == .slice) {
@@ -3124,14 +3169,31 @@ pub fn fromPy(comptime T: type, obj: ?*c.PyObject) PyError!T {
 
 /// Convert a Python object into a Zig value, allocating slices when needed.
 ///
-/// This is the allocator-aware companion to `fromPy`. For `[]T`/`[]const T`
-/// where `T != u8` it materializes a Python sequence (list, tuple, or other
-/// iterable) into a freshly allocated slice; the caller owns the slice and
-/// must free it with `allocator.free`. For `[]u8`/`[]const u8` (and their
-/// sentinel-terminated forms) it copies from a Python `str` or bytes-like
-/// object (bytes, bytearray, memoryview). All other types delegate to
-/// `fromPy`.
+/// This is the allocator-aware companion to `fromPy`. Slices are allocated
+/// recursively, including slices of slices and slices nested in fixed arrays,
+/// tuple structs, named structs, and optionals. The caller owns the result and
+/// must release it with `freePyAlloc(T, value, allocator)`.
+///
+/// Byte slices (`[]u8`, `[]const u8`, and sentinel forms) copy from a Python
+/// `str` or bytes-like object (bytes, bytearray, memoryview) by default, and
+/// copy from a Python `bytes` object with `fromPyAllocBytes`.
 pub fn fromPyAlloc(comptime T: type, obj: ?*c.PyObject, allocator: Allocator) PyError!T {
+    return fromPyAllocMode(T, obj, allocator, .str);
+}
+
+/// Convert a Python object into a Zig value using the opt-in `bytes` mapping
+/// for byte slices. See `fromPyAlloc` for allocation and freeing rules.
+pub fn fromPyAllocBytes(comptime T: type, obj: ?*c.PyObject, allocator: Allocator) PyError!T {
+    return fromPyAllocMode(T, obj, allocator, .bytes);
+}
+
+/// Convert a Python object into a Zig value with an explicit byte-slice mode.
+pub fn fromPyAllocMode(
+    comptime T: type,
+    obj: ?*c.PyObject,
+    allocator: Allocator,
+    comptime mode: ByteMode,
+) PyError!T {
     const ptr = obj orelse {
         if (comptime isOptionalType(T)) return @as(T, null);
         return raise(.TypeError, "missing argument");
@@ -3140,16 +3202,12 @@ pub fn fromPyAlloc(comptime T: type, obj: ?*c.PyObject, allocator: Allocator) Py
     if (comptime isOptionalType(T)) {
         if (checkNone(ptr)) return @as(T, null);
         const Child = @typeInfo(T).optional.child;
-        const value = try fromPyAlloc(Child, ptr, allocator);
+        const value = try fromPyAllocMode(Child, ptr, allocator, mode);
         return @as(T, value);
     }
 
-    if (comptime T == []const u8 or T == []u8) {
-        const value = try copyBytesFromPy(T, ptr, allocator);
-        return value;
-    }
-    if (comptime T == [:0]const u8 or T == [:0]u8) {
-        const value = try copySentinelBytesFromPy(T, ptr, allocator);
+    if (comptime isByteSliceType(T)) {
+        const value = try copyBytesFromPyMode(T, ptr, allocator, mode);
         return value;
     }
 
@@ -3167,10 +3225,66 @@ pub fn fromPyAlloc(comptime T: type, obj: ?*c.PyObject, allocator: Allocator) Py
                     .{@typeName(T)},
                 ));
             }
-            break :blk try sliceFromPyAlloc(T, ptr_info.child, ptr, allocator);
+            break :blk try sliceFromPyAllocMode(T, ptr_info.child, ptr, allocator, mode);
         },
-        else => try fromPy(T, ptr),
+        .array => |arr| try arrayFromPyAllocMode(arr.child, arr.len, ptr, allocator, mode),
+        .@"struct" => |st| {
+            if (st.is_tuple) return try tupleFromPyAllocMode(T, ptr, allocator, mode);
+            return try structFromPyAllocMode(T, ptr, allocator, mode);
+        },
+        else => try fromPyMode(T, ptr, mode),
     };
+}
+
+/// Recursively free slices allocated by `fromPyAlloc`/`fromPyAllocBytes` and
+/// release owned wrappers or adapters produced during conversion.
+///
+/// Pass the same `T` and allocator used for conversion. Null optionals and
+/// scalar fields are no-ops. Byte slices are freed without visiting elements.
+pub fn freePyAlloc(comptime T: type, value: T, allocator: Allocator) void {
+    cleanupAlloc(T, value, allocator);
+}
+
+fn cleanupAlloc(comptime T: type, value: T, allocator: Allocator) void {
+    if (comptime isOptionalType(T)) {
+        if (value) |inner| cleanupAlloc(@typeInfo(T).optional.child, inner, allocator);
+        return;
+    }
+    if (comptime isByteSliceType(T)) {
+        allocator.free(value);
+        return;
+    }
+    switch (@typeInfo(T)) {
+        .pointer => |ptr_info| {
+            if (comptime ptr_info.size == .slice) {
+                for (value) |item| cleanupAlloc(ptr_info.child, item, allocator);
+                allocator.free(value);
+                return;
+            }
+            deinitConverted(T, value);
+        },
+        .array => |arr| {
+            for (value) |item| cleanupAlloc(arr.child, item, allocator);
+        },
+        .@"struct" => |st| {
+            if (comptime @hasDecl(T, "is_owned")) {
+                deinitConverted(T, value);
+                return;
+            }
+            if (st.is_tuple) {
+                inline for (st.field_names, st.field_types, st.field_attrs) |name, FT, attrs| {
+                    if (comptime !attrs.@"comptime") cleanupAlloc(FT, @field(value, name), allocator);
+                }
+            } else if (@hasDecl(T, "deinit") or @hasDecl(T, "release")) {
+                deinitConverted(T, value);
+            } else {
+                inline for (st.field_names, st.field_types, st.field_attrs) |name, FT, attrs| {
+                    if (comptime !attrs.@"comptime") cleanupAlloc(FT, @field(value, name), allocator);
+                }
+            }
+        },
+        else => deinitConverted(T, value),
+    }
 }
 
 /// Convert a Zig value to a Python object for returning it to Python.
@@ -3181,14 +3295,25 @@ pub fn fromPyAlloc(comptime T: type, obj: ?*c.PyObject, allocator: Allocator) Py
 ///
 /// Zig tuple structs become Python tuples, fixed arrays and non-byte slices
 /// become Python lists, and named structs become Python dicts. Byte slices
-/// (`[]const u8`, `[]u8`, and sentinel variants) keep their existing `str`
-/// mapping.
+/// (`[]const u8`, `[]u8`, and sentinel variants) keep their default `str`
+/// mapping; use `toPyBytes` or the mode helpers for the opt-in `bytes` mapping.
 pub fn toPy(comptime T: type, value: T) PyError!*c.PyObject {
+    return toPyMode(T, value, .str);
+}
+
+/// Convert a Zig value to Python using the opt-in `bytes` mapping for byte
+/// slices and nested byte-slice fields.
+pub fn toPyBytes(comptime T: type, value: T) PyError!*c.PyObject {
+    return toPyMode(T, value, .bytes);
+}
+
+/// Convert a Zig value to Python with an explicit byte-slice mode.
+pub fn toPyMode(comptime T: type, value: T, comptime mode: ByteMode) PyError!*c.PyObject {
     // Handle optional: null -> None, otherwise unwrap.
     if (comptime isOptionalType(T)) {
         if (value) |v| {
             const Child = @typeInfo(T).optional.child;
-            return toPy(Child, v);
+            return toPyMode(Child, v, mode);
         }
         PyObject.incRef(ffi.pyNone());
         return ffi.pyNone();
@@ -3217,8 +3342,11 @@ pub fn toPy(comptime T: type, value: T) PyError!*c.PyObject {
         FrozenSet,
         Long,
         => value.toPyObject(),
-        // String slices keep their existing str semantics.
-        []const u8, [:0]const u8, []u8, [:0]u8 => PyUnicode.fromSlice(value),
+        // Byte slices default to str; opt-in mode maps them to bytes.
+        []const u8, [:0]const u8, []u8, [:0]u8 => switch (mode) {
+            .str => PyUnicode.fromSlice(value),
+            .bytes => PyBytes.fromSlice(value),
+        },
         // Boolean.
         bool => PyBool.fromBool(value),
         // Numeric, pointer, array, tuple, and struct types.
@@ -3237,15 +3365,23 @@ pub fn toPy(comptime T: type, value: T) PyError!*c.PyObject {
                 if (ptr.size == .one) {
                     const child = @typeInfo(ptr.child);
                     if (child == .array and child.array.child == u8) {
-                        return PyUnicode.fromSlice(value);
+                        return switch (mode) {
+                            .str => PyUnicode.fromSlice(value),
+                            .bytes => PyBytes.fromSlice(value),
+                        };
                     }
                     @compileError(fmt.comptimePrint(
                         "unsupported pointer type: {s}",
                         .{@typeName(T)},
                     ));
                 } else if (ptr.size == .slice) {
-                    if (ptr.child == u8) return PyUnicode.fromSlice(value);
-                    const list: OwnedList = try .fromSlice(ptr.child, value);
+                    if (ptr.child == u8) {
+                        return switch (mode) {
+                            .str => PyUnicode.fromSlice(value),
+                            .bytes => PyBytes.fromSlice(value),
+                        };
+                    }
+                    const list: OwnedList = try listFromSliceMode(ptr.child, value, mode);
                     return list.toPyObject();
                 } else {
                     @compileError(fmt.comptimePrint(
@@ -3255,15 +3391,15 @@ pub fn toPy(comptime T: type, value: T) PyError!*c.PyObject {
                 }
             },
             .array => |arr| {
-                const list: OwnedList = try .fromSlice(arr.child, value[0..]);
+                const list: OwnedList = try listFromSliceMode(arr.child, value[0..], mode);
                 return list.toPyObject();
             },
             .@"struct" => |st| {
                 if (st.is_tuple) {
-                    const tuple: OwnedTuple = try .from(value);
+                    const tuple: OwnedTuple = try tupleFromStructMode(T, value, mode);
                     return tuple.toPyObject();
                 }
-                return try structToPy(T, value);
+                return try structToPyMode(T, value, mode);
             },
             else => @compileError(fmt.comptimePrint(
                 "unsupported return type: {s}",
@@ -3308,12 +3444,16 @@ pub fn wrapperPtr(value: anytype) *c.PyObject {
 /// This is intended for helpers that hand a temporary reference to CPython
 /// APIs that steal it (such as `PyList_SetItem`).
 pub fn toPyNewRef(comptime T: type, value: T) PyError!*c.PyObject {
+    return toPyNewRefMode(T, value, .str);
+}
+
+fn toPyNewRefMode(comptime T: type, value: T, comptime mode: ByteMode) PyError!*c.PyObject {
     // Handle optional: null -> None, otherwise unwrap recursively so optional
     // owned wrappers also get a fresh reference.
     if (comptime isOptionalType(T)) {
         if (value) |v| {
             const Child = @typeInfo(T).optional.child;
-            return toPyNewRef(Child, v);
+            return toPyNewRefMode(Child, v, mode);
         }
         PyObject.incRef(ffi.pyNone());
         return ffi.pyNone();
@@ -3346,7 +3486,7 @@ pub fn toPyNewRef(comptime T: type, value: T) PyError!*c.PyObject {
             PyObject.incRef(ptr);
             break :blk ptr;
         },
-        else => toPy(T, value),
+        else => toPyMode(T, value, mode),
     };
 }
 
@@ -3387,7 +3527,7 @@ pub fn deinitConverted(comptime T: type, value: T) void {
     }
 }
 
-fn tupleFromPy(comptime T: type, ptr: *c.PyObject) PyError!T {
+fn tupleFromPyMode(comptime T: type, ptr: *c.PyObject, comptime mode: ByteMode) PyError!T {
     if (!checkTuple(ptr)) return raise(.TypeError, "expected tuple");
     const st = @typeInfo(T).@"struct";
     const size = try PyTuple.size(ptr);
@@ -3404,13 +3544,18 @@ fn tupleFromPy(comptime T: type, ptr: *c.PyObject) PyError!T {
     }
     inline for (st.field_names, st.field_types, 0..) |name, FT, i| {
         const item = try PyTuple.getItem(ptr, i);
-        @field(result, name) = try fromPy(FT, item);
+        @field(result, name) = try fromPyMode(FT, item, mode);
         initialized = i + 1;
     }
     return result;
 }
 
-fn arrayFromPy(comptime Elem: type, comptime N: usize, ptr: *c.PyObject) PyError![N]Elem {
+fn arrayFromPyMode(
+    comptime Elem: type,
+    comptime N: usize,
+    ptr: *c.PyObject,
+    comptime mode: ByteMode,
+) PyError![N]Elem {
     var seq: Sequence = try .fast(ptr, "expected a sequence");
     defer seq.deinit();
     const size = try seq.len();
@@ -3426,13 +3571,13 @@ fn arrayFromPy(comptime Elem: type, comptime N: usize, ptr: *c.PyObject) PyError
     for (0..N) |i| {
         const item = try seq.get(i);
         defer item.deinit();
-        result[i] = try fromPy(Elem, item.ptr);
+        result[i] = try fromPyMode(Elem, item.ptr, mode);
         initialized = i + 1;
     }
     return result;
 }
 
-fn structFromPy(comptime T: type, ptr: *c.PyObject) PyError!T {
+fn structFromPyMode(comptime T: type, ptr: *c.PyObject, comptime mode: ByteMode) PyError!T {
     if (!checkDict(ptr)) return raise(.TypeError, "expected dict");
     const dict: Dict = try .fromObject(ptr);
     const st = @typeInfo(T).@"struct";
@@ -3452,7 +3597,7 @@ fn structFromPy(comptime T: type, ptr: *c.PyObject) PyError!T {
         if (comptime !attrs.@"comptime") {
             const item = try dict.getItem(name);
             if (item) |value_obj| {
-                @field(result, name) = try fromPy(FT, value_obj.ptr);
+                @field(result, name) = try fromPyMode(FT, value_obj.ptr, mode);
             } else {
                 const default_value = comptime attrs.defaultValue(FT);
                 if (default_value) |default| {
@@ -3467,53 +3612,280 @@ fn structFromPy(comptime T: type, ptr: *c.PyObject) PyError!T {
     return result;
 }
 
-fn structToPy(comptime T: type, value: T) PyError!*c.PyObject {
+fn structToPyMode(comptime T: type, value: T, comptime mode: ByteMode) PyError!*c.PyObject {
     const st = @typeInfo(T).@"struct";
     var dict: OwnedDict = try .init();
     errdefer dict.deinit();
     inline for (st.field_names, st.field_attrs) |name, attrs| {
         if (comptime !attrs.@"comptime") {
-            try dict.setItem(name, @field(value, name));
+            try dictSetItemMode(dict.obj.ptr, name, @field(value, name), mode);
         }
     }
     return dict.toPyObject();
 }
 
-fn copyBytesFromPy(comptime T: type, ptr: *c.PyObject, allocator: Allocator) PyError!T {
+fn dictSetItemMode(
+    dict: *c.PyObject,
+    comptime key: []const u8,
+    value: anytype,
+    comptime mode: ByteMode,
+) PyError!void {
+    // Struct keys always stay Python str; only values follow byte mode.
+    const key_obj = try PyUnicode.fromSlice(key);
+    defer PyObject.decRef(key_obj);
+    const value_obj = try toPyNewRefMode(@TypeOf(value), value, mode);
+    defer PyObject.decRef(value_obj);
+    try PyDict.setItem(dict, key_obj, value_obj);
+}
+
+fn listFromSliceMode(comptime Elem: type, values: []const Elem, comptime mode: ByteMode) PyError!OwnedList {
+    var list: OwnedList = try .init(values.len);
+    errdefer list.deinit();
+    for (values, 0..) |value, i| {
+        const item = try toPyNewRefMode(Elem, value, mode);
+        try PyList.setItem(list.obj.ptr, i, item);
+    }
+    return list;
+}
+
+fn tupleFromStructMode(comptime T: type, value: T, comptime mode: ByteMode) PyError!OwnedTuple {
+    const st = @typeInfo(T).@"struct";
+    const tuple_obj = try PyTuple.new(st.field_names.len);
+    errdefer PyObject.decRef(tuple_obj);
+    inline for (st.field_names, st.field_types, 0..) |name, FT, i| {
+        const item = try toPyNewRefMode(FT, @field(value, name), mode);
+        // PyTuple_SetItem steals the reference, including on error.
+        try PyTuple.setItem(tuple_obj, i, item);
+    }
+    return .{ .obj = .{ .ptr = tuple_obj } };
+}
+
+fn copyBytesFromPyMode(
+    comptime T: type,
+    ptr: *c.PyObject,
+    allocator: Allocator,
+    comptime mode: ByteMode,
+) PyError!T {
+    if (comptime mode == .bytes) {
+        if (!checkBytes(ptr)) return raise(.TypeError, "expected bytes");
+        const data = try PyBytes.slice(ptr);
+        const value = try duplicateBytes(T, data, allocator);
+        return value;
+    }
     var input: StrOrBytes = try .fromObject(ptr);
     defer input.deinit();
     const data = try input.slice();
-    const buffer = allocator.alloc(u8, data.len) catch return raise(.MemoryError, "out of memory");
+    const value = try duplicateBytes(T, data, allocator);
+    return value;
+}
+
+fn duplicateBytes(comptime T: type, data: []const u8, allocator: Allocator) PyError!T {
+    const buffer = if (comptime isSentinelSliceType(T))
+        allocator.allocSentinel(u8, data.len, 0) catch return raise(.MemoryError, "out of memory")
+    else
+        allocator.alloc(u8, data.len) catch return raise(.MemoryError, "out of memory");
     if (data.len != 0) @memcpy(buffer[0..data.len], data);
     return @as(T, buffer);
 }
 
-fn copySentinelBytesFromPy(comptime T: type, ptr: *c.PyObject, allocator: Allocator) PyError!T {
-    var input: StrOrBytes = try .fromObject(ptr);
-    defer input.deinit();
-    const data = try input.slice();
-    const buffer = allocator.allocSentinel(u8, data.len, 0) catch return raise(.MemoryError, "out of memory");
-    if (data.len != 0) @memcpy(buffer[0..data.len], data);
-    return @as(T, buffer);
-}
-
-fn sliceFromPyAlloc(comptime T: type, comptime Elem: type, ptr: *c.PyObject, allocator: Allocator) PyError!T {
+fn sliceFromPyAllocMode(
+    comptime T: type,
+    comptime Elem: type,
+    ptr: *c.PyObject,
+    allocator: Allocator,
+    comptime mode: ByteMode,
+) PyError!T {
     var seq: Sequence = try .fast(ptr, "expected a sequence");
     defer seq.deinit();
     const size = try seq.len();
     const buffer = allocator.alloc(Elem, size) catch return raise(.MemoryError, "out of memory");
     var initialized: usize = 0;
     errdefer {
-        for (buffer[0..initialized]) |item| deinitConverted(Elem, item);
+        for (buffer[0..initialized]) |item| cleanupAlloc(Elem, item, allocator);
         allocator.free(buffer);
     }
     for (0..size) |i| {
         const item = try seq.get(i);
         defer item.deinit();
-        buffer[i] = try fromPy(Elem, item.ptr);
+        buffer[i] = try fromPyAllocMode(Elem, item.ptr, allocator, mode);
         initialized = i + 1;
     }
     return @as(T, buffer);
+}
+
+fn arrayFromPyAllocMode(
+    comptime Elem: type,
+    comptime N: usize,
+    ptr: *c.PyObject,
+    allocator: Allocator,
+    comptime mode: ByteMode,
+) PyError![N]Elem {
+    var seq: Sequence = try .fast(ptr, "expected a sequence");
+    defer seq.deinit();
+    const size = try seq.len();
+    if (size != N) {
+        return raiseFmt(.TypeError, "expected sequence of length {d}, got {d}", .{ N, size });
+    }
+
+    var result: [N]Elem = undefined;
+    var initialized: usize = 0;
+    errdefer {
+        for (result[0..initialized]) |item| cleanupAlloc(Elem, item, allocator);
+    }
+    for (0..N) |i| {
+        const item = try seq.get(i);
+        defer item.deinit();
+        result[i] = try fromPyAllocMode(Elem, item.ptr, allocator, mode);
+        initialized = i + 1;
+    }
+    return result;
+}
+
+fn tupleFromPyAllocMode(
+    comptime T: type,
+    ptr: *c.PyObject,
+    allocator: Allocator,
+    comptime mode: ByteMode,
+) PyError!T {
+    if (!checkTuple(ptr)) return raise(.TypeError, "expected tuple");
+    const st = @typeInfo(T).@"struct";
+    const size = try PyTuple.size(ptr);
+    if (size != st.field_names.len) {
+        return raiseFmt(.TypeError, "expected tuple of length {d}, got {d}", .{ st.field_names.len, size });
+    }
+
+    var result: T = undefined;
+    var initialized: usize = 0;
+    errdefer {
+        inline for (st.field_names, st.field_types, 0..) |name, FT, i| {
+            if (i < initialized) cleanupAlloc(FT, @field(result, name), allocator);
+        }
+    }
+    inline for (st.field_names, st.field_types, 0..) |name, FT, i| {
+        const item = try PyTuple.getItem(ptr, i);
+        @field(result, name) = try fromPyAllocMode(FT, item, allocator, mode);
+        initialized = i + 1;
+    }
+    return result;
+}
+
+fn allocDefaultValue(comptime T: type, value: T, allocator: Allocator) PyError!T {
+    if (comptime isOptionalType(T)) {
+        if (value) |inner| {
+            const Child = @typeInfo(T).optional.child;
+            const copied = try allocDefaultValue(Child, inner, allocator);
+            return @as(T, copied);
+        }
+        return @as(T, null);
+    }
+    if (comptime isByteSliceType(T)) {
+        const copied = try duplicateBytes(T, value, allocator);
+        return copied;
+    }
+    return switch (@typeInfo(T)) {
+        .pointer => |ptr_info| blk: {
+            if (comptime ptr_info.size != .slice) break :blk value;
+            const buffer = allocator.alloc(ptr_info.child, value.len) catch
+                return raise(.MemoryError, "out of memory");
+            var initialized: usize = 0;
+            errdefer {
+                for (buffer[0..initialized]) |item| cleanupAlloc(ptr_info.child, item, allocator);
+                allocator.free(buffer);
+            }
+            for (value, 0..) |item, i| {
+                buffer[i] = try allocDefaultValue(ptr_info.child, item, allocator);
+                initialized = i + 1;
+            }
+            break :blk @as(T, buffer);
+        },
+        .array => |arr| blk: {
+            var result: T = undefined;
+            var initialized: usize = 0;
+            errdefer {
+                for (result[0..initialized]) |item| cleanupAlloc(arr.child, item, allocator);
+            }
+            for (value, 0..) |item, i| {
+                result[i] = try allocDefaultValue(arr.child, item, allocator);
+                initialized = i + 1;
+            }
+            break :blk result;
+        },
+        .@"struct" => |st| blk: {
+            if (comptime @hasDecl(T, "is_owned")) break :blk value;
+            if (!st.is_tuple and (@hasDecl(T, "deinit") or @hasDecl(T, "release"))) break :blk value;
+            var result: T = undefined;
+            var initialized: usize = 0;
+            errdefer {
+                if (st.is_tuple) {
+                    inline for (st.field_names, st.field_types, 0..) |name, FT, i| {
+                        if (i < initialized) cleanupAlloc(FT, @field(result, name), allocator);
+                    }
+                } else {
+                    var index: usize = 0;
+                    inline for (st.field_names, st.field_types, st.field_attrs) |name, FT, attrs| {
+                        if (comptime !attrs.@"comptime") {
+                            if (index < initialized) cleanupAlloc(FT, @field(result, name), allocator);
+                            index += 1;
+                        }
+                    }
+                }
+            }
+            inline for (st.field_names, st.field_types, st.field_attrs, 0..) |name, FT, attrs, i| {
+                if (st.is_tuple) {
+                    @field(result, name) = try allocDefaultValue(FT, @field(value, name), allocator);
+                    initialized = i + 1;
+                } else if (comptime !attrs.@"comptime") {
+                    @field(result, name) = try allocDefaultValue(FT, @field(value, name), allocator);
+                    initialized += 1;
+                } else {
+                    @field(result, name) = @field(value, name);
+                }
+            }
+            break :blk result;
+        },
+        .@"union", .@"enum", .error_set, .@"fn", .@"opaque" => value,
+        else => value,
+    };
+}
+
+fn structFromPyAllocMode(
+    comptime T: type,
+    ptr: *c.PyObject,
+    allocator: Allocator,
+    comptime mode: ByteMode,
+) PyError!T {
+    if (!checkDict(ptr)) return raise(.TypeError, "expected dict");
+    const dict: Dict = try .fromObject(ptr);
+    const st = @typeInfo(T).@"struct";
+
+    var result: T = undefined;
+    var initialized: usize = 0;
+    errdefer {
+        var index: usize = 0;
+        inline for (st.field_names, st.field_types, st.field_attrs) |name, FT, attrs| {
+            if (comptime !attrs.@"comptime") {
+                if (index < initialized) cleanupAlloc(FT, @field(result, name), allocator);
+                index += 1;
+            }
+        }
+    }
+    inline for (st.field_names, st.field_types, st.field_attrs) |name, FT, attrs| {
+        if (comptime !attrs.@"comptime") {
+            const item = try dict.getItem(name);
+            if (item) |value_obj| {
+                @field(result, name) = try fromPyAllocMode(FT, value_obj.ptr, allocator, mode);
+            } else {
+                const default_value = comptime attrs.defaultValue(FT);
+                if (default_value) |default| {
+                    @field(result, name) = try allocDefaultValue(FT, default, allocator);
+                } else {
+                    return raiseFmt(.TypeError, "missing dict key '{s}'", .{name});
+                }
+            }
+            initialized += 1;
+        }
+    }
+    return result;
 }
 
 fn iterateToSlice(comptime T: type, obj: *c.PyObject, allocator: Allocator) PyError![]T {
@@ -3759,6 +4131,34 @@ test "deinitConverted releases owned wrappers and no-ops borrowed wrappers" {
 
 fn borrowPtr(obj: Object) *c.PyObject {
     return obj.ptr;
+}
+
+test "freePyAlloc frees nested slices recursively" {
+    const allocator = std.testing.allocator;
+    const Nested = struct {
+        name: [:0]u8,
+        rows: [][]i64,
+        pair: struct { i64, []u8 },
+        note: ?[]u8,
+    };
+
+    const name = try allocator.allocSentinel(u8, 3, 0);
+    @memcpy(name, "cfg");
+    const rows = try allocator.alloc([]i64, 2);
+    rows[0] = try allocator.dupe(i64, &.{ 1, 2 });
+    rows[1] = try allocator.dupe(i64, &.{3});
+    const label = try allocator.dupe(u8, "tag");
+    const note = try allocator.dupe(u8, "note");
+
+    const value: Nested = .{
+        .name = name,
+        .rows = rows,
+        .pair = .{ 7, label },
+        .note = note,
+    };
+    freePyAlloc(Nested, value, allocator);
+    freePyAlloc(?[]u8, null, allocator);
+    freePyAlloc(?[]u8, try allocator.dupe(u8, "x"), allocator);
 }
 
 test "asObject normalizes borrowed, owned, and raw pointers" {

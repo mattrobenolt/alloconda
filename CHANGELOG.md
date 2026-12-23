@@ -20,6 +20,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   get fresh state, nested submodules remain eager plain module objects, and
   subinterpreter support is not claimed (no `Py_mod_multiple_interpreters`
   slot; CPython 3.12+ rejects subinterpreter imports).
+- Opt-in `bytes` mapping for byte slices
+  ([#7](https://github.com/mattrobenolt/alloconda/issues/7)):
+  `MethodOptions.bytes = true` switches `[]u8`/`[]const u8` (and sentinel
+  variants) to and from Python `bytes` instead of the default `str` for a
+  binding, including parameters, return values, byte-slice string defaults,
+  nested tuple/array/struct and options-struct fields, fixed-arity dunder slots,
+  property handlers, and generated stub annotations. Existing `str` behavior
+  remains the default. Public `py.fromPyBytes`, `py.fromPyAllocBytes`, and
+  `py.toPyBytes` helpers provide the same opt-in mode outside method bindings.
+- Recursive nested-slice allocation for `py.fromPyAlloc`
+  ([#7](https://github.com/mattrobenolt/alloconda/issues/7)): slices inside
+  slices, fixed arrays, tuple structs, named structs, and optionals are
+  allocated recursively with error-path cleanup, and the new public
+  `py.freePyAlloc(T, value, allocator)` recursively frees allocated slices and
+  releases owned wrappers/adapters created during conversion. Default byte-slice
+  copying from `str`/bytes-like inputs is preserved; `py.fromPyAllocBytes`
+  requires Python `bytes` for byte-slice fields.
+- Keyword-call, runtime type-check, overflow-extraction, and traverse-hook
+  helpers ([#64](https://github.com/mattrobenolt/alloconda/issues/64),
+  [#65](https://github.com/mattrobenolt/alloconda/issues/65),
+  [#66](https://github.com/mattrobenolt/alloconda/issues/66),
+  [#67](https://github.com/mattrobenolt/alloconda/issues/67)):
+  `Object.callKw(args, kwargs)` and `Object.callMethodKw(name, args, kwargs)`
+  call Python objects and methods with positional and keyword arguments;
+  `Object.isInstance(py_type)` checks arbitrary runtime Python types; and
+  `Object.asI64Overflow()` / `py.Long.asI64Overflow(obj)` expose
+  overflow-checked integer extraction as `py.LongOverflow`. `py.VisitProc` and
+  `py.VisitArg` are public aliases for payload/module-state traverse hooks.
+- Documentation for supported `MethodOptions` binding forms and `py_self`
+  restrictions, no-dict/slots layout expectations, CLI/backend pinning and
+  `generate-ci` matrix customization, and stubgen coexistence with
+  hand-authored aliases and generics
+  ([#60](https://github.com/mattrobenolt/alloconda/issues/60),
+  [#61](https://github.com/mattrobenolt/alloconda/issues/61),
+  [#62](https://github.com/mattrobenolt/alloconda/issues/62),
+  [#70](https://github.com/mattrobenolt/alloconda/issues/70)).
 - Generated stub precision for `py.Object` returns and built-in dunders
   ([#59](https://github.com/mattrobenolt/alloconda/issues/59)):
   `MethodOptions.returns` emits an explicit Python return annotation verbatim

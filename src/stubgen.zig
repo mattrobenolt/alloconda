@@ -277,7 +277,7 @@ fn methodMeta(comptime field_name: []const u8, comptime spec: anytype) Method {
         .kind = kind,
         .doc = optSlice(options.doc),
         .params = &ParamsHolder.value,
-        .returns = returnAnnotation(name, fn_info, options.returns),
+        .returns = returnAnnotation(name, fn_info, options.returns, options.bytes),
     };
 }
 
@@ -355,7 +355,11 @@ fn buildParamArray(
             {
                 if (defaults) |list| {
                     if (entry.named_index >= first_default) {
-                        default_text = formatDefault(list[entry.named_index - first_default]);
+                        default_text = formatDefaultWithBytes(
+                            visible_type,
+                            list[entry.named_index - first_default],
+                            options.bytes,
+                        );
                     }
                 }
                 if (default_text == null and @typeInfo(visible_type) == .optional) {
@@ -371,7 +375,10 @@ fn buildParamArray(
                     .varkw => .varkw,
                 },
                 .name = entry.name,
-                .annotation = if (is_capture) "Any" else stub_types.paramAnnotation(visible_type),
+                .annotation = if (is_capture)
+                    "Any"
+                else
+                    stub_types.paramAnnotationWithBytes(visible_type, options.bytes),
                 .default = default_text,
             };
             index += 1;
@@ -382,7 +389,7 @@ fn buildParamArray(
             var default_text: ?[]const u8 = null;
             if (defaults) |list| {
                 if (i >= first_default) {
-                    default_text = formatDefault(list[i - first_default]);
+                    default_text = formatDefaultWithBytes(visible_type, list[i - first_default], options.bytes);
                 }
             }
             if (default_text == null and @typeInfo(visible_type) == .optional) {
@@ -391,7 +398,7 @@ fn buildParamArray(
             out[index] = .{
                 .kind = .positional_only,
                 .name = fallbackParamName(name, i),
-                .annotation = stub_types.paramAnnotation(visible_type),
+                .annotation = stub_types.paramAnnotationWithBytes(visible_type, options.bytes),
                 .default = default_text,
             };
             index += 1;
@@ -448,7 +455,11 @@ fn buildOptionsParamArray(
             {
                 if (defaults) |list| {
                     if (entry.named_index >= first_default) {
-                        default_text = formatDefault(list[entry.named_index - first_default]);
+                        default_text = formatDefaultWithBytes(
+                            visible_type,
+                            list[entry.named_index - first_default],
+                            options.bytes,
+                        );
                     }
                 }
                 if (default_text == null and @typeInfo(visible_type) == .optional) {
@@ -464,7 +475,10 @@ fn buildOptionsParamArray(
                     .varkw => .varkw,
                 },
                 .name = entry.name,
-                .annotation = if (is_capture) "Any" else stub_types.paramAnnotation(visible_type),
+                .annotation = if (is_capture)
+                    "Any"
+                else
+                    stub_types.paramAnnotationWithBytes(visible_type, options.bytes),
                 .default = default_text,
             };
             index += 1;
@@ -476,7 +490,7 @@ fn buildOptionsParamArray(
             var default_text: ?[]const u8 = null;
             if (defaults) |list| {
                 if (i >= first_default) {
-                    default_text = formatDefault(list[i - first_default]);
+                    default_text = formatDefaultWithBytes(visible_type, list[i - first_default], options.bytes);
                 }
             }
             if (default_text == null and @typeInfo(visible_type) == .optional) {
@@ -485,7 +499,7 @@ fn buildOptionsParamArray(
             out[index] = .{
                 .kind = .positional_only,
                 .name = fallbackParamName(name, i),
-                .annotation = stub_types.paramAnnotation(visible_type),
+                .annotation = stub_types.paramAnnotationWithBytes(visible_type, options.bytes),
                 .default = default_text,
             };
             index += 1;
@@ -507,14 +521,14 @@ fn buildOptionsParamArray(
             var default_text: ?[]const u8 = null;
             const default_value = comptime attrs.defaultValue(FT);
             if (default_value) |value| {
-                default_text = comptime stub_types.formatDefaultValue(FT, value);
+                default_text = comptime stub_types.formatDefaultValueWithBytes(FT, value, options.bytes);
             } else if (comptime @typeInfo(FT) == .optional) {
                 default_text = "None";
             }
             out[index] = .{
                 .kind = .keyword_only,
                 .name = field_name[0..field_name.len],
-                .annotation = stub_types.paramAnnotation(FT),
+                .annotation = stub_types.paramAnnotationWithBytes(FT, options.bytes),
                 .default = default_text,
             };
             index += 1;
@@ -543,6 +557,7 @@ fn returnAnnotation(
     comptime name: []const u8,
     comptime fn_info: anytype,
     comptime override: ?[]const u8,
+    comptime bytes: bool,
 ) []const u8 {
     if (override) |annotation| {
         return stub_types.explicitReturnAnnotation(annotation);
@@ -558,7 +573,7 @@ fn returnAnnotation(
     if (isCompareName(name) and (payload == bool or isOptionalBool(payload))) return "bool";
     if ((payload == types.Object or payload == types.OwnedObject) and returnsStringDunder(name)) return "str";
     if ((payload == types.Object or payload == types.OwnedObject) and returnsSelfDunder(name)) return "Self";
-    return stub_types.annotation(payload);
+    return stub_types.annotationWithBytes(payload, bytes);
 }
 
 fn returnsStringDunder(comptime name: []const u8) bool {
@@ -678,6 +693,32 @@ inline fn formatDefault(comptime value: DefaultValue) []const u8 {
         .uint => |number| fmt.comptimePrint("{d}", .{number}),
         .float => |number| stub_types.formatFloat(number),
         .string => |text| stub_types.formatPythonString(text),
+    };
+}
+
+fn defaultBytesMode(comptime T: type, comptime bytes: bool) bool {
+    if (!bytes) return false;
+    if (comptime @typeInfo(T) == .optional) {
+        return defaultBytesMode(@typeInfo(T).optional.child, bytes);
+    }
+    return T == []const u8 or T == [:0]const u8;
+}
+
+inline fn formatDefaultWithBytes(
+    comptime T: type,
+    comptime value: DefaultValue,
+    comptime bytes: bool,
+) []const u8 {
+    return switch (value) {
+        .none => "None",
+        .boolean => |flag| if (flag) "True" else "False",
+        .int => |number| fmt.comptimePrint("{d}", .{number}),
+        .uint => |number| fmt.comptimePrint("{d}", .{number}),
+        .float => |number| stub_types.formatFloat(number),
+        .string => |text| if (defaultBytesMode(T, bytes))
+            stub_types.formatPythonBytes(text)
+        else
+            stub_types.formatPythonString(text),
     };
 }
 

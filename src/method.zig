@@ -12,6 +12,7 @@ const ClassLayout = ffi.ClassLayout;
 const cPtr = ffi.cPtr;
 const cstr = ffi.cstr;
 const PyBool = ffi.PyBool;
+const PyBytes = ffi.PyBytes;
 const PyDict = ffi.PyDict;
 const PyErr = ffi.PyErr;
 const PyFloat = ffi.PyFloat;
@@ -65,15 +66,16 @@ pub const DefaultValue = union(enum) {
     float: f64,
     string: []const u8,
 
-    /// Materialize this default as a new Python reference.
-    fn toPyObject(self: DefaultValue) PyError!*c.PyObject {
+    /// Materialize this default as a new Python reference. String defaults
+    /// materialize as `bytes` when the binding opts into `.bytes = true`.
+    fn toPyObject(self: DefaultValue, comptime bytes: bool) PyError!*c.PyObject {
         return switch (self) {
             .none => pyNoneOwned(),
             .boolean => |value| PyBool.fromBool(value),
             .int => |value| PyLong.fromLongLong(value),
             .uint => |value| PyLong.fromUnsignedLongLong(value),
             .float => |value| PyFloat.fromDouble(value),
-            .string => |value| PyUnicode.fromSlice(value),
+            .string => |value| if (bytes) PyBytes.fromSlice(value) else PyUnicode.fromSlice(value),
         };
     }
 };
@@ -190,6 +192,15 @@ pub const MethodOptions = struct {
     /// `defaults.len` named parameters in declaration order (including
     /// positional-only and keyword-only parameters).
     defaults: ?[]const DefaultValue = null,
+    /// Opt into mapping byte slices (`[]u8`, `[]const u8`, and sentinel
+    /// variants) to and from Python `bytes` for this binding instead of the
+    /// default `str` mapping.
+    ///
+    /// Applies to parameters, return values, nested tuple/array/struct
+    /// fields, options-struct fields, string defaults for byte-slice
+    /// parameters, and generated stub annotations for the binding. Defaults to
+    /// `false`, which preserves the existing `str` behavior.
+    bytes: bool = false,
     /// Inject the Python `self` object as a hidden second parameter. Only
     /// valid for instance methods whose first parameter is a `*Payload`
     /// receiver: `fn(self: *Payload, py_self: py.Object, ...)`. The hidden
@@ -354,7 +365,7 @@ fn propertyGetterAnnotation(comptime spec: anytype) []const u8 {
     const fn_info = @typeInfo(Func).@"fn";
     const ret_type = fn_info.return_type orelse
         @compileError("property getter must return a value");
-    return stub_types.annotation(ret_type);
+    return stub_types.annotationWithBytes(ret_type, spec.options.bytes);
 }
 
 fn propertySetterAnnotation(comptime spec: anytype) []const u8 {
@@ -367,7 +378,7 @@ fn propertySetterAnnotation(comptime spec: anytype) []const u8 {
     if (visible_types.len == 0) {
         @compileError("property setter requires a value parameter");
     }
-    return stub_types.paramAnnotation(visible_types[0]);
+    return stub_types.paramAnnotationWithBytes(visible_types[0], spec.options.bytes);
 }
 
 fn isNullOption(comptime value: anytype) bool {
@@ -392,7 +403,7 @@ fn propertyGetterFromSpec(
 
     const Wrapper = struct {
         fn call(self: ?*c.PyObject, _: ?*anyopaque) callconv(.c) ?*c.PyObject {
-            return callSlotUnary(spec.func, self, layout) catch |err| {
+            return callSlotUnary(spec.func, self, layout, spec.options.bytes) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -428,7 +439,7 @@ fn propertySetterFromSpecs(comptime Specs: type, comptime layout: ClassLayout) c
         ) callconv(.c) c_int {
             if (value == null) {
                 if (comptime has_del) {
-                    const result = callSlotUnary(Specs.del.func, self, layout) catch |err| {
+                    const result = callSlotUnary(Specs.del.func, self, layout, Specs.del.options.bytes) catch |err| {
                         errors.setPythonError(err);
                         return -1;
                     };
@@ -440,7 +451,13 @@ fn propertySetterFromSpecs(comptime Specs: type, comptime layout: ClassLayout) c
             }
 
             if (comptime has_set) {
-                const result = callSlotBinary(Specs.set.func, self, value, layout) catch |err| {
+                const result = callSlotBinary(
+                    Specs.set.func,
+                    self,
+                    value,
+                    layout,
+                    Specs.set.options.bytes,
+                ) catch |err| {
                     errors.setPythonError(err);
                     return -1;
                 };
@@ -717,6 +734,7 @@ pub fn callSlotFromSpec(
         options.py_self,
         options.options_param,
         layout,
+        options.bytes,
     );
     return @ptrCast(@constCast(&Wrapper.call));
 }
@@ -736,6 +754,7 @@ pub fn newSlotFromSpec(
         spec.options.py_self,
         spec.options.options_param,
         layout,
+        spec.options.bytes,
     );
     return @ptrCast(@constCast(&Wrapper.call));
 }
@@ -748,7 +767,7 @@ pub fn delSlotFromSpec(
     comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateUnarySpec(Func, kind, spec, "__del__");
-    const Wrapper = DelWrapperType(spec.func, layout);
+    const Wrapper = DelWrapperType(spec.func, layout, spec.options.bytes);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -767,6 +786,7 @@ pub fn initSlotFromSpec(
         spec.options.py_self,
         spec.options.options_param,
         layout,
+        spec.options.bytes,
     );
     return @ptrCast(@constCast(&Wrapper.call));
 }
@@ -798,7 +818,7 @@ pub fn descrGetSlotFromSpec(
     comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateTernarySpec(Func, kind, spec, name);
-    const Wrapper = DescrGetWrapperType(spec.func, layout);
+    const Wrapper = DescrGetWrapperType(spec.func, layout, spec.options.bytes);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -820,7 +840,7 @@ pub fn unarySlotFromSpec(
     comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateUnarySpec(Func, kind, spec, name);
-    const Wrapper = UnaryWrapperType(spec.func, layout);
+    const Wrapper = UnaryWrapperType(spec.func, layout, spec.options.bytes);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -833,7 +853,7 @@ pub fn binarySlotFromSpec(
     comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateBinarySpec(Func, kind, spec, name);
-    const Wrapper = BinaryWrapperType(spec.func, layout);
+    const Wrapper = BinaryWrapperType(spec.func, layout, spec.options.bytes);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -846,7 +866,7 @@ pub fn lenSlotFromSpec(
     comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateUnarySpec(Func, kind, spec, name);
-    const Wrapper = LenWrapperType(spec.func, layout);
+    const Wrapper = LenWrapperType(spec.func, layout, spec.options.bytes);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -859,7 +879,7 @@ pub fn hashSlotFromSpec(
     comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateUnarySpec(Func, kind, spec, name);
-    const Wrapper = HashWrapperType(spec.func, layout);
+    const Wrapper = HashWrapperType(spec.func, layout, spec.options.bytes);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -872,7 +892,7 @@ pub fn boolSlotFromSpec(
     comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateUnarySpec(Func, kind, spec, name);
-    const Wrapper = BoolWrapperType(spec.func, layout);
+    const Wrapper = BoolWrapperType(spec.func, layout, spec.options.bytes);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -885,7 +905,7 @@ pub fn boolBinarySlotFromSpec(
     comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateBinarySpec(Func, kind, spec, name);
-    const Wrapper = BoolBinaryWrapperType(spec.func, layout);
+    const Wrapper = BoolBinaryWrapperType(spec.func, layout, spec.options.bytes);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -898,7 +918,7 @@ pub fn powSlotFromSpec(
     comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateTernarySpec(Func, kind, spec, name);
-    const Wrapper = PowWrapperType(spec.func, layout);
+    const Wrapper = PowWrapperType(spec.func, layout, spec.options.bytes);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -911,7 +931,7 @@ pub fn seqItemSlotFromSpec(
     comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateBinarySpec(Func, kind, spec, name);
-    const Wrapper = SeqItemWrapperType(spec.func, layout);
+    const Wrapper = SeqItemWrapperType(spec.func, layout, spec.options.bytes);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -924,7 +944,7 @@ pub fn seqRepeatSlotFromSpec(
     comptime layout: ClassLayout,
 ) ?*anyopaque {
     validateBinarySpec(Func, kind, spec, name);
-    const Wrapper = SeqRepeatWrapperType(spec.func, layout);
+    const Wrapper = SeqRepeatWrapperType(spec.func, layout, spec.options.bytes);
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -1161,6 +1181,7 @@ fn buildMethodDef(
         options.options_param,
         mode,
         layout,
+        options.bytes,
     );
 
     return .{
@@ -1179,6 +1200,7 @@ fn CallWrapperType(
     comptime py_self: bool,
     comptime options_param: bool,
     comptime layout: ClassLayout,
+    comptime bytes: bool,
 ) type {
     return struct {
         fn call(
@@ -1199,6 +1221,7 @@ fn CallWrapperType(
                     defaults,
                     .python,
                     layout,
+                    bytes,
                 ) catch |err| {
                     errors.setPythonError(err);
                     return null;
@@ -1218,6 +1241,7 @@ fn CallWrapperType(
                     defaults,
                     .python,
                     layout,
+                    bytes,
                 ) catch |err| {
                     errors.setPythonError(err);
                     return null;
@@ -1229,7 +1253,18 @@ fn CallWrapperType(
                 return null;
             };
 
-            return callImpl(func, self, args, include_self, py_self, false, defaults, .python, layout) catch |err| {
+            return callImpl(
+                func,
+                self,
+                args,
+                include_self,
+                py_self,
+                false,
+                defaults,
+                .python,
+                layout,
+                bytes,
+            ) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -1247,6 +1282,7 @@ fn WrapperType(
     comptime options_param: bool,
     comptime mode: CallMode,
     comptime layout: ClassLayout,
+    comptime bytes: bool,
 ) type {
     if (comptime options_param) {
         return struct {
@@ -1267,6 +1303,7 @@ fn WrapperType(
                     defaults,
                     mode,
                     layout,
+                    bytes,
                 ) catch |err| {
                     errors.setPythonError(err);
                     return null;
@@ -1294,6 +1331,7 @@ fn WrapperType(
                     defaults,
                     mode,
                     layout,
+                    bytes,
                 ) catch |err| {
                     errors.setPythonError(err);
                     return null;
@@ -1306,7 +1344,18 @@ fn WrapperType(
             self: ?*c.PyObject,
             args: ?*c.PyObject,
         ) callconv(.c) ?*c.PyObject {
-            return callImpl(func, self, args, include_self, py_self, module_state, defaults, mode, layout) catch |err| {
+            return callImpl(
+                func,
+                self,
+                args,
+                include_self,
+                py_self,
+                module_state,
+                defaults,
+                mode,
+                layout,
+                bytes,
+            ) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -1321,6 +1370,7 @@ fn InitWrapperType(
     comptime py_self: bool,
     comptime options_param: bool,
     comptime layout: ClassLayout,
+    comptime bytes: bool,
 ) type {
     return struct {
         fn call(
@@ -1341,6 +1391,7 @@ fn InitWrapperType(
                     defaults,
                     .python,
                     layout,
+                    bytes,
                 ) catch |err| {
                     errors.setPythonError(err);
                     return -1;
@@ -1358,6 +1409,7 @@ fn InitWrapperType(
                     defaults,
                     .python,
                     layout,
+                    bytes,
                 ) catch |err| {
                     errors.setPythonError(err);
                     return -1;
@@ -1367,7 +1419,18 @@ fn InitWrapperType(
                     errors.setPythonError(err);
                     return -1;
                 };
-                break :blk callImpl(func, self, args, true, py_self, false, defaults, .python, layout) catch |err| {
+                break :blk callImpl(
+                    func,
+                    self,
+                    args,
+                    true,
+                    py_self,
+                    false,
+                    defaults,
+                    .python,
+                    layout,
+                    bytes,
+                ) catch |err| {
                     errors.setPythonError(err);
                     return -1;
                 };
@@ -1391,6 +1454,7 @@ fn NewWrapperType(
     comptime py_self: bool,
     comptime options_param: bool,
     comptime layout: ClassLayout,
+    comptime bytes: bool,
 ) type {
     return struct {
         fn call(
@@ -1411,6 +1475,7 @@ fn NewWrapperType(
                     defaults,
                     .python,
                     layout,
+                    bytes,
                 ) catch |err| {
                     errors.setPythonError(err);
                     return null;
@@ -1430,6 +1495,7 @@ fn NewWrapperType(
                     defaults,
                     .python,
                     layout,
+                    bytes,
                 ) catch |err| {
                     errors.setPythonError(err);
                     return null;
@@ -1441,7 +1507,7 @@ fn NewWrapperType(
                 return null;
             };
 
-            return callImpl(func, type_obj, args, true, py_self, false, defaults, .python, layout) catch |err| {
+            return callImpl(func, type_obj, args, true, py_self, false, defaults, .python, layout, bytes) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -1485,8 +1551,9 @@ fn callSlotUnary(
     comptime func: anytype,
     self_obj: ?*c.PyObject,
     comptime layout: ClassLayout,
+    comptime bytes: bool,
 ) PyError!?*c.PyObject {
-    return callImpl(func, self_obj, null, true, false, false, null, .python, layout);
+    return callImpl(func, self_obj, null, true, false, false, null, .python, layout, bytes);
 }
 
 /// Call a binary slot (self, arg) by packing args into a tuple and dispatching.
@@ -1496,10 +1563,11 @@ fn callSlotBinary(
     self_obj: ?*c.PyObject,
     arg0: ?*c.PyObject,
     comptime layout: ClassLayout,
+    comptime bytes: bool,
 ) PyError!?*c.PyObject {
     const args_obj = try tupleFromArgs(1, .{arg0});
     defer PyObject.decRef(args_obj);
-    return callImpl(func, self_obj, args_obj, true, false, false, null, .python, layout);
+    return callImpl(func, self_obj, args_obj, true, false, false, null, .python, layout, bytes);
 }
 
 /// Call a ternary slot (self, arg0, arg1) using a positional tuple.
@@ -1510,10 +1578,11 @@ fn callSlotTernary(
     arg0: ?*c.PyObject,
     arg1: ?*c.PyObject,
     comptime layout: ClassLayout,
+    comptime bytes: bool,
 ) PyError!?*c.PyObject {
     const args_obj = try tupleFromArgs(2, .{ arg0, arg1 });
     defer PyObject.decRef(args_obj);
-    return callImpl(func, self_obj, args_obj, true, false, false, null, .python, layout);
+    return callImpl(func, self_obj, args_obj, true, false, false, null, .python, layout, bytes);
 }
 
 /// Call an index-based slot where Python passes a Py_ssize_t index.
@@ -1523,6 +1592,7 @@ fn callSlotBinaryIndex(
     self_obj: ?*c.PyObject,
     index: c.Py_ssize_t,
     comptime layout: ClassLayout,
+    comptime bytes: bool,
 ) PyError!?*c.PyObject {
     var index_obj: ?*c.PyObject = try PyLong.fromLongLong(index);
     errdefer if (index_obj) |obj| PyObject.decRef(obj);
@@ -1533,7 +1603,7 @@ fn callSlotBinaryIndex(
     try PyTuple.setItem(args_obj, 0, index_obj.?);
     index_obj = null;
 
-    return callImpl(func, self_obj, args_obj, true, false, false, null, .python, layout);
+    return callImpl(func, self_obj, args_obj, true, false, false, null, .python, layout, bytes);
 }
 
 fn tupleFromIndexValue(
@@ -1558,10 +1628,10 @@ fn tupleFromIndexValue(
     return tuple;
 }
 
-fn UnaryWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
+fn UnaryWrapperType(comptime func: anytype, comptime layout: ClassLayout, comptime bytes: bool) type {
     return struct {
         fn call(self: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-            return callSlotUnary(func, self, layout) catch |err| {
+            return callSlotUnary(func, self, layout, bytes) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -1569,10 +1639,10 @@ fn UnaryWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
     };
 }
 
-fn BinaryWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
+fn BinaryWrapperType(comptime func: anytype, comptime layout: ClassLayout, comptime bytes: bool) type {
     return struct {
         fn call(self: ?*c.PyObject, arg: ?*c.PyObject) callconv(.c) ?*c.PyObject {
-            return callSlotBinary(func, self, arg, layout) catch |err| {
+            return callSlotBinary(func, self, arg, layout, bytes) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -1580,10 +1650,10 @@ fn BinaryWrapperType(comptime func: anytype, comptime layout: ClassLayout) type 
     };
 }
 
-fn LenWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
+fn LenWrapperType(comptime func: anytype, comptime layout: ClassLayout, comptime bytes: bool) type {
     return struct {
         fn call(self: ?*c.PyObject) callconv(.c) c.Py_ssize_t {
-            const result = callSlotUnary(func, self, layout) catch |err| {
+            const result = callSlotUnary(func, self, layout, bytes) catch |err| {
                 errors.setPythonError(err);
                 return -1;
             };
@@ -1601,10 +1671,10 @@ fn LenWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
     };
 }
 
-fn HashWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
+fn HashWrapperType(comptime func: anytype, comptime layout: ClassLayout, comptime bytes: bool) type {
     return struct {
         fn call(self: ?*c.PyObject) callconv(.c) c.Py_hash_t {
-            const result = callSlotUnary(func, self, layout) catch |err| {
+            const result = callSlotUnary(func, self, layout, bytes) catch |err| {
                 errors.setPythonError(err);
                 return -1;
             };
@@ -1620,10 +1690,10 @@ fn HashWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
     };
 }
 
-fn BoolWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
+fn BoolWrapperType(comptime func: anytype, comptime layout: ClassLayout, comptime bytes: bool) type {
     return struct {
         fn call(self: ?*c.PyObject) callconv(.c) c_int {
-            const result = callSlotUnary(func, self, layout) catch |err| {
+            const result = callSlotUnary(func, self, layout, bytes) catch |err| {
                 errors.setPythonError(err);
                 return -1;
             };
@@ -1639,10 +1709,10 @@ fn BoolWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
     };
 }
 
-fn BoolBinaryWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
+fn BoolBinaryWrapperType(comptime func: anytype, comptime layout: ClassLayout, comptime bytes: bool) type {
     return struct {
         fn call(self: ?*c.PyObject, arg: ?*c.PyObject) callconv(.c) c_int {
-            const result = callSlotBinary(func, self, arg, layout) catch |err| {
+            const result = callSlotBinary(func, self, arg, layout, bytes) catch |err| {
                 errors.setPythonError(err);
                 return -1;
             };
@@ -1658,10 +1728,10 @@ fn BoolBinaryWrapperType(comptime func: anytype, comptime layout: ClassLayout) t
     };
 }
 
-fn DelWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
+fn DelWrapperType(comptime func: anytype, comptime layout: ClassLayout, comptime bytes: bool) type {
     return struct {
         fn call(self: ?*c.PyObject) callconv(.c) void {
-            const result = callSlotUnary(func, self, layout) catch |err| {
+            const result = callSlotUnary(func, self, layout, bytes) catch |err| {
                 errors.setPythonError(err);
                 if (errors.errorOccurred()) {
                     PyErr.writeUnraisable(self orelse ffi.pyNone());
@@ -1676,10 +1746,10 @@ fn DelWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
     };
 }
 
-fn SeqItemWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
+fn SeqItemWrapperType(comptime func: anytype, comptime layout: ClassLayout, comptime bytes: bool) type {
     return struct {
         fn call(self: ?*c.PyObject, index: c.Py_ssize_t) callconv(.c) ?*c.PyObject {
-            return callSlotBinaryIndex(func, self, index, layout) catch |err| {
+            return callSlotBinaryIndex(func, self, index, layout, bytes) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -1687,10 +1757,10 @@ fn SeqItemWrapperType(comptime func: anytype, comptime layout: ClassLayout) type
     };
 }
 
-fn SeqRepeatWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
+fn SeqRepeatWrapperType(comptime func: anytype, comptime layout: ClassLayout, comptime bytes: bool) type {
     return struct {
         fn call(self: ?*c.PyObject, count: c.Py_ssize_t) callconv(.c) ?*c.PyObject {
-            return callSlotBinaryIndex(func, self, count, layout) catch |err| {
+            return callSlotBinaryIndex(func, self, count, layout, bytes) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -1714,11 +1784,21 @@ fn SeqAssItemWrapperType(comptime Specs: type, comptime layout: ClassLayout) typ
                         return -1;
                     };
                     defer PyObject.decRef(args_obj);
-                    const result = callImpl(func, self, args_obj, true, false, false, null, .python, layout) catch |err|
-                        {
-                            errors.setPythonError(err);
-                            return -1;
-                        };
+                    const result = callImpl(
+                        func,
+                        self,
+                        args_obj,
+                        true,
+                        false,
+                        false,
+                        null,
+                        .python,
+                        layout,
+                        spec.options.bytes,
+                    ) catch |err| {
+                        errors.setPythonError(err);
+                        return -1;
+                    };
                     if (result) |obj| PyObject.decRef(obj);
                     return 0;
                 }
@@ -1734,7 +1814,18 @@ fn SeqAssItemWrapperType(comptime Specs: type, comptime layout: ClassLayout) typ
                     return -1;
                 };
                 defer PyObject.decRef(args_obj);
-                const result = callImpl(func, self, args_obj, true, false, false, null, .python, layout) catch |err| {
+                const result = callImpl(
+                    func,
+                    self,
+                    args_obj,
+                    true,
+                    false,
+                    false,
+                    null,
+                    .python,
+                    layout,
+                    spec.options.bytes,
+                ) catch |err| {
                     errors.setPythonError(err);
                     return -1;
                 };
@@ -1774,20 +1865,21 @@ fn callSlotPow(
     arg0: ?*c.PyObject,
     arg1: ?*c.PyObject,
     comptime layout: ClassLayout,
+    comptime bytes: bool,
 ) PyError!?*c.PyObject {
     const args_obj = try tupleFromArgsAllowNoneLast(arg0, arg1);
     defer PyObject.decRef(args_obj);
-    return callImpl(func, self_obj, args_obj, true, false, false, null, .python, layout);
+    return callImpl(func, self_obj, args_obj, true, false, false, null, .python, layout, bytes);
 }
 
-fn PowWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
+fn PowWrapperType(comptime func: anytype, comptime layout: ClassLayout, comptime bytes: bool) type {
     return struct {
         fn call(
             self: ?*c.PyObject,
             arg0: ?*c.PyObject,
             arg1: ?*c.PyObject,
         ) callconv(.c) ?*c.PyObject {
-            return callSlotPow(func, self, arg0, arg1, layout) catch |err| {
+            return callSlotPow(func, self, arg0, arg1, layout, bytes) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -1886,10 +1978,11 @@ fn callSlotCompare(
     self_obj: ?*c.PyObject,
     arg0: ?*c.PyObject,
     comptime layout: ClassLayout,
+    comptime bytes: bool,
 ) PyError!?*c.PyObject {
     const args_obj = try tupleFromArgs(1, .{arg0});
     defer PyObject.decRef(args_obj);
-    return callImpl(func, self_obj, args_obj, true, false, false, null, .compare, layout);
+    return callImpl(func, self_obj, args_obj, true, false, false, null, .compare, layout, bytes);
 }
 
 fn RichCompareWrapperType(comptime Specs: type, comptime layout: ClassLayout) type {
@@ -1920,7 +2013,7 @@ fn compareCall(
 ) ?*c.PyObject {
     if (comptime !hasSpec(spec)) return returnNotImplemented();
     const func = spec.func;
-    return callSlotCompare(func, self_obj, other_obj, layout) catch |err| {
+    return callSlotCompare(func, self_obj, other_obj, layout, spec.options.bytes) catch |err| {
         errors.setPythonError(err);
         return null;
     };
@@ -1937,7 +2030,7 @@ fn AssSubscriptWrapperType(comptime Specs: type, comptime layout: ClassLayout) t
                 if (comptime hasSpec(Specs.set)) {
                     const spec = Specs.set;
                     const func = spec.func;
-                    const result = callSlotTernary(func, self, key, val, layout) catch |err| {
+                    const result = callSlotTernary(func, self, key, val, layout, spec.options.bytes) catch |err| {
                         errors.setPythonError(err);
                         return -1;
                     };
@@ -1951,7 +2044,7 @@ fn AssSubscriptWrapperType(comptime Specs: type, comptime layout: ClassLayout) t
             if (comptime hasSpec(Specs.del)) {
                 const spec = Specs.del;
                 const func = spec.func;
-                const result = callSlotBinary(func, self, key, layout) catch |err| {
+                const result = callSlotBinary(func, self, key, layout, spec.options.bytes) catch |err| {
                     errors.setPythonError(err);
                     return -1;
                 };
@@ -1970,7 +2063,7 @@ fn GetAttrWrapperType(comptime Specs: type, comptime layout: ClassLayout) type {
         fn call(self: ?*c.PyObject, name: ?*c.PyObject) callconv(.c) ?*c.PyObject {
             if (comptime hasSpec(Specs.getattribute)) {
                 const spec = Specs.getattribute;
-                const result = callSlotBinary(spec.func, self, name, layout) catch |err| {
+                const result = callSlotBinary(spec.func, self, name, layout, spec.options.bytes) catch |err| {
                     errors.setPythonError(err);
                     return null;
                 };
@@ -1978,7 +2071,13 @@ fn GetAttrWrapperType(comptime Specs: type, comptime layout: ClassLayout) type {
                 if (comptime hasSpec(Specs.getattr)) {
                     if (PyErr.exceptionMatches(.AttributeError)) {
                         PyErr.clear();
-                        return callSlotBinary(Specs.getattr.func, self, name, layout) catch |err| {
+                        return callSlotBinary(
+                            Specs.getattr.func,
+                            self,
+                            name,
+                            layout,
+                            Specs.getattr.options.bytes,
+                        ) catch |err| {
                             errors.setPythonError(err);
                             return null;
                         };
@@ -2001,7 +2100,13 @@ fn GetAttrWrapperType(comptime Specs: type, comptime layout: ClassLayout) type {
                 const result = self_obj.genericGetAttr(name_obj) catch {
                     if (PyErr.exceptionMatches(.AttributeError)) {
                         PyErr.clear();
-                        return callSlotBinary(Specs.getattr.func, self, name, layout) catch |err| {
+                        return callSlotBinary(
+                            Specs.getattr.func,
+                            self,
+                            name,
+                            layout,
+                            Specs.getattr.options.bytes,
+                        ) catch |err| {
                             errors.setPythonError(err);
                             return null;
                         };
@@ -2027,7 +2132,7 @@ fn SetAttrWrapperType(comptime Specs: type, comptime layout: ClassLayout) type {
                 if (comptime hasSpec(Specs.set)) {
                     const spec = Specs.set;
                     const func = spec.func;
-                    const result = callSlotTernary(func, self, name, val, layout) catch |err| {
+                    const result = callSlotTernary(func, self, name, val, layout, spec.options.bytes) catch |err| {
                         errors.setPythonError(err);
                         return -1;
                     };
@@ -2055,7 +2160,7 @@ fn SetAttrWrapperType(comptime Specs: type, comptime layout: ClassLayout) type {
             if (comptime hasSpec(Specs.del)) {
                 const spec = Specs.del;
                 const func = spec.func;
-                const result = callSlotBinary(func, self, name, layout) catch |err| {
+                const result = callSlotBinary(func, self, name, layout, spec.options.bytes) catch |err| {
                     errors.setPythonError(err);
                     return -1;
                 };
@@ -2082,7 +2187,7 @@ fn SetAttrWrapperType(comptime Specs: type, comptime layout: ClassLayout) type {
     };
 }
 
-fn DescrGetWrapperType(comptime func: anytype, comptime layout: ClassLayout) type {
+fn DescrGetWrapperType(comptime func: anytype, comptime layout: ClassLayout, comptime bytes: bool) type {
     return struct {
         fn call(
             self: ?*c.PyObject,
@@ -2094,7 +2199,7 @@ fn DescrGetWrapperType(comptime func: anytype, comptime layout: ClassLayout) typ
                 return null;
             };
             defer PyObject.decRef(args_obj);
-            return callImpl(func, self, args_obj, true, false, false, null, .python, layout) catch |err| {
+            return callImpl(func, self, args_obj, true, false, false, null, .python, layout, bytes) catch |err| {
                 errors.setPythonError(err);
                 return null;
             };
@@ -2118,11 +2223,21 @@ fn DescrSetWrapperType(comptime Specs: type, comptime layout: ClassLayout) type 
                         return -1;
                     };
                     defer PyObject.decRef(args_obj);
-                    const result = callImpl(func, self, args_obj, true, false, false, null, .python, layout) catch |err|
-                        {
-                            errors.setPythonError(err);
-                            return -1;
-                        };
+                    const result = callImpl(
+                        func,
+                        self,
+                        args_obj,
+                        true,
+                        false,
+                        false,
+                        null,
+                        .python,
+                        layout,
+                        spec.options.bytes,
+                    ) catch |err| {
+                        errors.setPythonError(err);
+                        return -1;
+                    };
                     if (result) |obj_result| PyObject.decRef(obj_result);
                     return 0;
                 }
@@ -2138,7 +2253,18 @@ fn DescrSetWrapperType(comptime Specs: type, comptime layout: ClassLayout) type 
                     return -1;
                 };
                 defer PyObject.decRef(args_obj);
-                const result = callImpl(func, self, args_obj, true, false, false, null, .python, layout) catch |err| {
+                const result = callImpl(
+                    func,
+                    self,
+                    args_obj,
+                    true,
+                    false,
+                    false,
+                    null,
+                    .python,
+                    layout,
+                    spec.options.bytes,
+                ) catch |err| {
                     errors.setPythonError(err);
                     return -1;
                 };
@@ -2291,6 +2417,12 @@ fn finishAutoResult(
     return result;
 }
 
+fn defaultBytesMode(comptime T: type, comptime bytes: bool) bool {
+    if (!bytes) return false;
+    if (comptime isOptionalType(T)) return defaultBytesMode(@typeInfo(T).optional.child, bytes);
+    return T == []const u8 or T == [:0]const u8;
+}
+
 fn callImpl(
     comptime func: anytype,
     self_obj: ?*c.PyObject,
@@ -2301,7 +2433,9 @@ fn callImpl(
     comptime defaults: ?[]const DefaultValue,
     comptime mode: CallMode,
     comptime layout: ClassLayout,
+    comptime bytes: bool,
 ) PyError!?*c.PyObject {
+    const byte_mode = comptime types.conversionMode(bytes);
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
     const params = fn_info.param_types;
 
@@ -2312,7 +2446,7 @@ fn callImpl(
     if (arg_count == 0) {
         var tuple: meta.ArgsTuple(@TypeOf(func)) = undefined;
         try assignReceiver(func, include_self, py_self, module_state, self_obj, &tuple, layout);
-        return callAndConvert(func, tuple, mode);
+        return callAndConvert(func, tuple, mode, bytes);
     }
 
     const arg_type_list = comptime argTypes(param_type_list, arg_offset);
@@ -2345,14 +2479,14 @@ fn callImpl(
         const param_index = i + arg_offset;
         if (i < got) {
             const item = try PyTuple.getItem(args_obj.?, i);
-            const value = try fromPy(T, item);
+            const value = try types.fromPyMode(T, item, byte_mode);
             tuple[param_index] = value;
             if (markAutoAdapter(T, &tuple[param_index])) auto_done[param_index] = true;
         } else if (comptime hasDefault(defaults, arg_count, i)) {
             const default_value = comptime defaultForParam(defaults, arg_count, i).?;
-            const default_obj = try default_value.toPyObject();
+            const default_obj = try default_value.toPyObject(defaultBytesMode(T, bytes));
             default_objs[i - first_default] = default_obj;
-            tuple[param_index] = try fromPy(T, default_obj);
+            tuple[param_index] = try types.fromPyMode(T, default_obj, byte_mode);
             if (markAutoAdapter(T, &tuple[param_index])) auto_done[param_index] = true;
         } else if (comptime isOptionalType(T)) {
             tuple[param_index] = null;
@@ -2361,7 +2495,7 @@ fn callImpl(
         }
     }
 
-    const result = callAndConvert(func, tuple, mode);
+    const result = callAndConvert(func, tuple, mode, bytes);
     return finishAutoResult(func, &tuple, auto_done[0..], result);
 }
 
@@ -2377,7 +2511,9 @@ fn callImplKw(
     comptime defaults: ?[]const DefaultValue,
     comptime mode: CallMode,
     comptime layout: ClassLayout,
+    comptime bytes: bool,
 ) PyError!?*c.PyObject {
+    const byte_mode = comptime types.conversionMode(bytes);
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
     const params = fn_info.param_types;
     const sig = comptime parseSignature(arg_names);
@@ -2486,16 +2622,16 @@ fn callImplKw(
         switch (comptime param.kind) {
             .positional_only, .positional_or_keyword, .keyword_only => {
                 if (filled[param.param_index]) {
-                    tuple[tuple_index] = try fromPy(param_type, values[param.param_index].?);
+                    tuple[tuple_index] = try types.fromPyMode(param_type, values[param.param_index].?, byte_mode);
                     if (markAutoAdapter(param_type, &tuple[tuple_index])) {
                         auto_done[tuple_index] = true;
                     }
                 } else if (comptime param.named_index >= first_default) {
                     const default_index = comptime param.named_index - first_default;
                     const default_value = comptime defaults.?[default_index];
-                    const default_obj = try default_value.toPyObject();
+                    const default_obj = try default_value.toPyObject(defaultBytesMode(param_type, bytes));
                     default_objs[default_index] = default_obj;
-                    tuple[tuple_index] = try fromPy(param_type, default_obj);
+                    tuple[tuple_index] = try types.fromPyMode(param_type, default_obj, byte_mode);
                     if (markAutoAdapter(param_type, &tuple[tuple_index])) {
                         auto_done[tuple_index] = true;
                     }
@@ -2534,7 +2670,7 @@ fn callImplKw(
         }
     }
 
-    const result = callAndConvert(func, tuple, mode);
+    const result = callAndConvert(func, tuple, mode, bytes);
     return finishAutoResult(func, &tuple, auto_done[0..], result);
 }
 
@@ -2550,7 +2686,9 @@ fn callImplOptions(
     comptime defaults: ?[]const DefaultValue,
     comptime mode: CallMode,
     comptime layout: ClassLayout,
+    comptime bytes: bool,
 ) PyError!?*c.PyObject {
+    const byte_mode = comptime types.conversionMode(bytes);
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
     const params = fn_info.param_types;
     const all_types = comptime paramTypes(params);
@@ -2686,16 +2824,16 @@ fn callImplOptions(
             switch (comptime param.kind) {
                 .positional_only, .positional_or_keyword, .keyword_only => {
                     if (filled[param.param_index]) {
-                        tuple[tuple_index] = try fromPy(param_type, values[param.param_index].?);
+                        tuple[tuple_index] = try types.fromPyMode(param_type, values[param.param_index].?, byte_mode);
                         if (markAutoAdapter(param_type, &tuple[tuple_index])) {
                             auto_done[tuple_index] = true;
                         }
                     } else if (comptime param.named_index >= first_default) {
                         const default_index = comptime param.named_index - first_default;
                         const default_value = comptime defaults.?[default_index];
-                        const default_obj = try default_value.toPyObject();
+                        const default_obj = try default_value.toPyObject(defaultBytesMode(param_type, bytes));
                         default_objs[default_index] = default_obj;
-                        tuple[tuple_index] = try fromPy(param_type, default_obj);
+                        tuple[tuple_index] = try types.fromPyMode(param_type, default_obj, byte_mode);
                         if (markAutoAdapter(param_type, &tuple[tuple_index])) {
                             auto_done[tuple_index] = true;
                         }
@@ -2735,8 +2873,8 @@ fn callImplOptions(
         }
 
         const options_index = arg_offset + fixed_types.len;
-        tuple[options_index] = try buildOptionsValue(options_type, option_values);
-        const result = callAndConvert(func, tuple, mode);
+        tuple[options_index] = try buildOptionsValue(options_type, option_values, bytes);
+        const result = callAndConvert(func, tuple, mode, bytes);
         return finishAutoResult(func, &tuple, auto_done[0..], result);
     }
 
@@ -2786,15 +2924,15 @@ fn callImplOptions(
         const tuple_index = arg_offset + i;
         if (i < got) {
             const item = try PyTuple.getItem(args_obj.?, i);
-            tuple[tuple_index] = try fromPy(param_type, item);
+            tuple[tuple_index] = try types.fromPyMode(param_type, item, byte_mode);
             if (markAutoAdapter(param_type, &tuple[tuple_index])) {
                 auto_done[tuple_index] = true;
             }
         } else if (comptime hasDefault(defaults, max_args, i)) {
             const default_value = comptime defaultForParam(defaults, max_args, i).?;
-            const default_obj = try default_value.toPyObject();
+            const default_obj = try default_value.toPyObject(defaultBytesMode(param_type, bytes));
             default_objs[i - first_default] = default_obj;
-            tuple[tuple_index] = try fromPy(param_type, default_obj);
+            tuple[tuple_index] = try types.fromPyMode(param_type, default_obj, byte_mode);
             if (markAutoAdapter(param_type, &tuple[tuple_index])) {
                 auto_done[tuple_index] = true;
             }
@@ -2806,14 +2944,15 @@ fn callImplOptions(
     }
 
     const options_index = arg_offset + fixed_types.len;
-    tuple[options_index] = try buildOptionsValue(options_type, option_values);
-    const result = callAndConvert(func, tuple, mode);
+    tuple[options_index] = try buildOptionsValue(options_type, option_values, bytes);
+    const result = callAndConvert(func, tuple, mode, bytes);
     return finishAutoResult(func, &tuple, auto_done[0..], result);
 }
 
 fn buildOptionsValue(
     comptime T: type,
     values: [@typeInfo(T).@"struct".field_names.len]?*c.PyObject,
+    comptime bytes: bool,
 ) PyError!T {
     const st = @typeInfo(T).@"struct";
     var result: T = undefined;
@@ -2832,7 +2971,7 @@ fn buildOptionsValue(
     inline for (st.field_names, st.field_types, st.field_attrs, 0..) |name, FT, attrs, fi| {
         if (comptime !attrs.@"comptime") {
             if (values[fi]) |obj| {
-                @field(result, name) = try fromPy(FT, obj);
+                @field(result, name) = try types.fromPyMode(FT, obj, types.conversionMode(bytes));
             } else {
                 const default_value = comptime attrs.defaultValue(FT);
                 if (default_value) |default_field_value| {
@@ -2849,7 +2988,12 @@ fn buildOptionsValue(
     return result;
 }
 
-fn callAndConvert(comptime func: anytype, args_tuple: anytype, comptime mode: CallMode) ?*c.PyObject {
+fn callAndConvert(
+    comptime func: anytype,
+    args_tuple: anytype,
+    comptime mode: CallMode,
+    comptime bytes: bool,
+) ?*c.PyObject {
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
     const ret_type = fn_info.return_type orelse @compileError("method must return a value");
     const ret_info = @typeInfo(ret_type);
@@ -2878,7 +3022,7 @@ fn callAndConvert(comptime func: anytype, args_tuple: anytype, comptime mode: Ca
             errors.setPythonError(err);
             return null;
         };
-        return toPy(payload, value) catch |err| {
+        return types.toPyMode(payload, value, types.conversionMode(bytes)) catch |err| {
             errors.setPythonError(err);
             return null;
         };
@@ -2915,7 +3059,7 @@ fn callAndConvert(comptime func: anytype, args_tuple: anytype, comptime mode: Ca
             return null;
         }
     }
-    return toPy(ret_type, value) catch |err| {
+    return types.toPyMode(ret_type, value, types.conversionMode(bytes)) catch |err| {
         errors.setPythonError(err);
         return null;
     };

@@ -284,7 +284,9 @@ Stub generation covers:
   render `None`, and self-returning dunders render `Self`)
 - explicit return annotations via `MethodOptions.returns` on functions,
   methods, class/static methods, dunder slots, and property getters, emitted
-  verbatim with no runtime effect
+  verbatim with no runtime effect; `MethodOptions.bytes = true` switches
+  byte-slice parameter, return, and nested-field annotations from `str` to
+  `bytes` (property handlers opt in on their `py.method` options)
 - `py.Class`/`py.BaseClass` docstrings, methods, and properties (`@property`
   plus a setter when a getter exists); a property getter's `.returns` override
   sets the generated property return annotation while setter annotations keep
@@ -309,7 +311,9 @@ Zig types map to built-in Python annotations where possible (`int`, `float`,
 `str | bytes | bytearray | memoryview`, `list[T]`, `dict[K, V]`,
 `tuple[...]`, `set[...]`, `frozenset[...]`, named structs to `dict[str, Any]`,
 tuple structs to `tuple[...]`, `?T` to `T | None`, and `py.Object`/`py.OwnedObject`
-to `Any`).
+to `Any`). Byte slices and sentinel variants render as `str` by default and as
+`bytes` when the binding sets `MethodOptions.bytes = true`, including nested
+tuple/array/struct field annotations and options-struct fields.
 Sequence-shaped parameters (fixed arrays and non-byte slices) render as
 `Iterable[T]` because argument conversion accepts any Python iterable, while
 return values render as `list[T]`. Standard self-returning dunder slots
@@ -372,7 +376,7 @@ has direct consequences for libraries with typed APIs:
 | Arbitrary Zig unions/enums or unsupported types | Annotation generation falls back to `Any`; only the fixed wrapper unions above are emitted as union annotations. (A parameter type that cannot be converted is still rejected by binding compilation.) |
 | Custom `type` aliases / `TypeAlias` | Never synthesized, defined, or imported. Stubgen emits the expanded built-in annotation or `Any`, not a library alias such as `ByteString` or `JsonValue` |
 | Generics, `TypeVar`, `Protocol`, `TypedDict` | Never synthesized; no generic type variables or type relationships are inferred. `py.List` -> `list[Any]`, `py.Dict` -> `dict[Any, Any]`, `py.Tuple` -> `tuple[Any, ...]`, `py.Set` -> `set[Any]`, `py.FrozenSet` -> `frozenset[Any]` |
-| Tuple structs, arrays, slices | Tuple structs preserve per-field annotations (`tuple[int, str]`); fixed arrays/slices preserve element type: parameters render `Iterable[T]`, returns render `list[T]` |
+| Tuple structs, arrays, slices | Tuple structs preserve per-field annotations (`tuple[int, str]`); fixed arrays/slices preserve element type: parameters render `Iterable[T]`, returns render `list[T]`. Byte slices render `str` by default or `bytes` with `MethodOptions.bytes = true`, including nested fields |
 | Named structs | Render `dict[str, Any]`; field types are not reflected in the annotation |
 | `py.Object` / `py.OwnedObject` | Both render `Any` in parameters, attributes, returns, and properties by default. `.returns` on functions/methods and property getters emits the given annotation verbatim, and `__repr__`/`__str__` returns render `str`. A handler returning `self` or a custom class instance through either is not inferred as that class unless annotated. |
 | `AsyncIterator` / `Awaitable` / async slots | `Awaitable`/`AsyncIterator` aliases are never synthesized or imported. With a `py.Object`/`py.OwnedObject` return and no `.returns` override, `__await__` renders `Any`, `__anext__` renders `Any`, and `__aiter__` renders `Self` (self-returning dunder special case). `__enter__`, `__aenter__`, `__iter__`, and in-place operators returning `py.Object` or `py.OwnedObject` also render `Self`; `__new__` renders `Self`; comparisons render `bool`; `__repr__`/`__str__` render `str`; `__init__`/`__del__` render `None`. `.returns` overrides these defaults verbatim. |
@@ -568,16 +572,16 @@ them. Unsupported combinations are compile errors.
 
 | Binding form | Definition and receiver | Supported `MethodOptions` | `.py_self` |
 |--------------|------------------------|--------------------------|------------|
-| Function | `py.function(fn, .{...})`; no receiver | `.name`, `.doc`, `.returns`, `.args` (names, `/`, `*`, `*args`, `**kwargs`), `.defaults`, `.options_param`; `.module_state` for module-level state injection | No |
-| Instance method | `py.method(fn, .{...})`; `self: py.Object`/`?py.Object` or `*Payload` | `.name`, `.doc`, `.returns`, `.args`, `.defaults`, `.options_param`; `.py_self` with a `*Payload` receiver | Yes, with `*Payload` only |
-| Class method | `py.classmethod(fn, .{...})`; `cls: py.Object` or `?py.Object` | `.name`, `.doc`, `.returns`, `.args`, `.defaults`, `.options_param` | No |
-| Static method | `py.staticmethod(fn, .{...})`; no receiver | `.name`, `.doc`, `.returns`, `.args`, `.defaults`, `.options_param` | No |
-| `__init__` | Must be `py.method`; instance receiver (`self: py.Object`/`?py.Object` or `*Payload`); name fixed | `.doc`, `.returns`, `.args`, `.defaults`, `.options_param`; `.py_self` with `*Payload` | Yes, with `*Payload` only |
-| `__new__` | Must be `py.classmethod`; `cls: py.Object` or `?py.Object`; name fixed | `.doc`, `.returns`, `.args`, `.defaults`, `.options_param` | No (classmethod) |
-| `__call__` | Must be `py.method`; instance receiver (`self: py.Object`/`?py.Object` or `*Payload`); name fixed | `.doc`, `.returns`, `.args`, `.defaults`, `.options_param`; `.py_self` with `*Payload` | Yes, with `*Payload` only |
-| Property (`py.property`) | `py.property(.{ .doc, .get, .set, .del })`; each handler is an instance `py.method` with fixed `(self)`/`(self, value)`/`(self)` or `*Payload` receiver | Property accepts `.doc`, `.get`, `.set`, `.del`; getter `py.method` handlers accept `.returns`; handlers are fixed-arity and reject `.args` markers/variadic captures, `.defaults`, `.options_param`, and `.py_self` | No |
-| Fixed-arity dunder slots | `py.method` on an instance; exact handler arity; name fixed | `.doc`, `.returns`, and optional plain `.args` names matching the arity (no `/`/`*` markers or variadic captures); `.defaults`, `.options_param`, and `.py_self` are rejected | No |
-| Options parameter | Trailing named struct parameter with `.options_param = true` on a function, method, classmethod, staticmethod, `__init__`, `__new__`, or `__call__` | `.options_param = true`; fixed parameters are described by `.args`/`.defaults`; options fields are keyword-only | Inherits the receiver rules; rejected on properties and fixed-arity dunders |
+| Function | `py.function(fn, .{...})`; no receiver | `.name`, `.doc`, `.returns`, `.args` (names, `/`, `*`, `*args`, `**kwargs`), `.defaults`, `.options_param`, `.bytes`; `.module_state` for module-level state injection | No |
+| Instance method | `py.method(fn, .{...})`; `self: py.Object`/`?py.Object` or `*Payload` | `.name`, `.doc`, `.returns`, `.args`, `.defaults`, `.options_param`, `.bytes`; `.py_self` with a `*Payload` receiver | Yes, with `*Payload` only |
+| Class method | `py.classmethod(fn, .{...})`; `cls: py.Object` or `?py.Object` | `.name`, `.doc`, `.returns`, `.args`, `.defaults`, `.options_param`, `.bytes` | No |
+| Static method | `py.staticmethod(fn, .{...})`; no receiver | `.name`, `.doc`, `.returns`, `.args`, `.defaults`, `.options_param`, `.bytes` | No |
+| `__init__` | Must be `py.method`; instance receiver (`self: py.Object`/`?py.Object` or `*Payload`); name fixed | `.doc`, `.returns`, `.args`, `.defaults`, `.options_param`, `.bytes`; `.py_self` with `*Payload` | Yes, with `*Payload` only |
+| `__new__` | Must be `py.classmethod`; `cls: py.Object` or `?py.Object`; name fixed | `.doc`, `.returns`, `.args`, `.defaults`, `.options_param`, `.bytes` | No (classmethod) |
+| `__call__` | Must be `py.method`; instance receiver (`self: py.Object`/`?py.Object` or `*Payload`); name fixed | `.doc`, `.returns`, `.args`, `.defaults`, `.options_param`, `.bytes`; `.py_self` with `*Payload` | Yes, with `*Payload` only |
+| Property (`py.property`) | `py.property(.{ .doc, .get, .set, .del })`; each handler is an instance `py.method` with fixed `(self)`/`(self, value)`/`(self)` or `*Payload` receiver | Property accepts `.doc`, `.get`, `.set`, `.del`; getter `py.method` handlers accept `.returns`, and getter/setter `py.method` handlers accept `.bytes`; handlers are fixed-arity and reject `.args` markers/variadic captures, `.defaults`, `.options_param`, and `.py_self` | No |
+| Fixed-arity dunder slots | `py.method` on an instance; exact handler arity; name fixed | `.doc`, `.returns`, `.bytes`, and optional plain `.args` names matching the arity (no `/`/`*` markers or variadic captures); `.defaults`, `.options_param`, and `.py_self` are rejected | No |
+| Options parameter | Trailing named struct parameter with `.options_param = true` on a function, method, classmethod, staticmethod, `__init__`, `__new__`, or `__call__` | `.options_param = true`; fixed parameters are described by `.args`/`.defaults`; `.bytes` applies to fixed args, options fields, and the return value; options fields are keyword-only | Inherits the receiver rules; rejected on properties and fixed-arity dunders |
 
 Notes:
 
@@ -602,6 +606,16 @@ Notes:
   annotations still derive from the setter value parameter and render `-> None`.
   The value must be a non-empty single-line Python type expression; generated
   stubs do not synthesize imports for names it references.
+- `.bytes = true` opts the binding into mapping byte slices (`[]u8`,
+  `[]const u8`, and sentinel variants) to and from Python `bytes` instead of
+  the default `str`. The flag applies to parameters, return values, string
+  defaults for byte-slice parameters, nested tuple/array/struct fields,
+  options-struct fields, and generated stub annotations; it has no effect on unrelated types. Without
+  `.bytes`, existing `str` behavior is unchanged. Properties set `.bytes` on
+  each handler's `py.method` options (for example the getter and setter).
+  Outside bindings, use `py.fromPyBytes`, `py.fromPyAllocBytes`, and
+  `py.toPyBytes`; `py.fromPy`, `py.fromPyAlloc`, and `py.toPy` remain on the
+  default `str` mapping.
 - `__init__` and `__call__` are instance bindings, so they must use `py.method`;
   `__new__` is a class binding and must use `py.classmethod`. Property handlers
   and fixed-arity dunders must also use `py.method`.
@@ -1725,7 +1739,13 @@ fn echoPoint(point: Point) Point {
 - A named struct becomes a Python `dict` keyed by field names; missing keys use
   Zig field defaults when declared, and extra keys are ignored.
 - `[]const u8`, `[]u8`, and sentinel variants keep their existing Python `str`
-  mapping. Use `py.Bytes`/`py.ByteArray`/`py.BytesView` for byte data.
+  mapping by default. Opt into Python `bytes` per binding with
+  `MethodOptions.bytes = true`; this switches runtime parameter, return,
+  nested-field, and stub annotations for byte slices. Standalone helpers
+  `py.fromPyBytes(T, obj)`, `py.fromPyAllocBytes(T, obj, allocator)`, and
+  `py.toPyBytes(T, value)` provide the same mode outside bindings. Explicit
+  byte wrappers (`py.Bytes`, `py.ByteArray`, `py.BytesView`, `py.StrOrBytes`)
+  remain available for byte-oriented data.
 
 Incoming slice parameters are not converted automatically because Python
 containers do not store contiguous Zig values. Use `py.fromPyAlloc` with an
@@ -1734,17 +1754,23 @@ allocator inside a helper:
 ```zig
 fn sumValues(obj: py.Object) py.PyError!i64 {
     const values = try py.fromPyAlloc([]const i64, obj.ptr, py.memAllocator);
-    defer py.memAllocator.free(values);
+    defer py.freePyAlloc([]const i64, values, py.memAllocator);
     var total: i64 = 0;
     for (values) |value| total += value;
     return total;
 }
 ```
 
-`fromPyAlloc` materializes Python sequences into newly allocated slices, and
-copies `str`/bytes-like inputs into `[]u8`/`[]const u8` (and sentinel)
-allocations. The caller owns the slice and must free it with the same
-allocator. See [Working with Python types](types.md#tuple-array-slice-and-struct-conversions)
+`fromPyAlloc` recursively materializes Python sequences into newly allocated
+slices, including slices of slices and slices nested inside fixed arrays, tuple
+structs, named structs, and optionals. Slice defaults used for missing struct
+keys are copied into allocations so the result has a uniform ownership rule.
+`py.freePyAlloc(T, value, allocator)` recursively frees those slices and
+releases owned wrappers/adapters created during conversion; partial conversion
+failures clean up already allocated slices. By default byte slices copy from `str`/bytes-like inputs; use
+`fromPyAllocBytes` to require Python `bytes` for byte-slice fields. The caller
+owns the result and must free it with the same `T` and allocator. See
+[Working with Python types](types.md#tuple-array-slice-and-struct-conversions)
 for defaults, error behavior, and limitations.
 
 `py.Set`, `py.FrozenSet`, and `py.ByteArray` follow the same wrapper patterns as
