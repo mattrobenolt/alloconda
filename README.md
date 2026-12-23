@@ -36,7 +36,8 @@ wheels from one machine.
 
 ## Quickstart
 
-Requires `uv`. The examples use the released CLI via `uvx`:
+Requires `uv`. The examples use the released CLI via `uvx` and follow the
+latest release:
 
 ```bash
 uvx alloconda new hello_alloconda
@@ -44,6 +45,12 @@ cd hello_alloconda
 uvx alloconda develop
 uv run python -c "import hello_alloconda; print(hello_alloconda.hello('alloconda'))"
 ```
+
+Alloconda is pre-1.0, so pin the CLI and build backend to the same exact
+version for reproducible builds and CI, for example
+`uvx alloconda==0.0.1a9 ...` and `requires = ["alloconda==0.0.1a9"]` (or
+`alloconda[zig]==0.0.1a9` when using the `ziglang` PyPI package). See
+[Pinning the CLI and build backend](https://alloconda.withmatt.com/build-backend.html#pinning-the-cli-and-build-backend).
 
 Zig 0.17 is used from `PATH` when present; otherwise the CLI falls back to the
 `ziglang` PyPI package (or `uvx --from ziglang python-zig`), and
@@ -99,7 +106,9 @@ sdist` (or `uv build --sdist`), which writes a `PKG-INFO`-equipped `.tar.gz` to
 `dist/` by default. Publish everything with `uvx alloconda publish
 --python-version 3.15 --include-musllinux --yes` (builds, runs `twine check
 --strict`, and uploads with `uv publish` or `twine`), or generate a GitHub
-Actions release workflow with `uvx alloconda generate-ci`. See
+Actions release workflow with `uvx alloconda generate-ci`; the generated
+workflow's Python/target matrix can be customized through `[tool.alloconda]`
+or by editing its commands, including ABI3 and cross targets. See
 [Cross-compiling wheels](https://alloconda.withmatt.com/cross-compile.html) and
 [Publishing wheels](https://alloconda.withmatt.com/publish.html).
 

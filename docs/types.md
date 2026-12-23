@@ -709,28 +709,51 @@ release it in both `clear` and `deinit`.
 
 ### No-dict class layouts
 
-Dict-enabled and no-dict classes have different inline payload offsets on
-Python 3.11, so payload access is layout-aware:
+Dict-enabled and no-dict classes have different inline payload offsets and
+instance-size expectations, so payload access is layout-aware:
 
 - On Python 3.12+, dict-enabled classes use managed-dict preheaders while
   no-dict classes omit `Py_TPFLAGS_MANAGED_DICT`; the base object size before
-  payload storage is `@sizeOf(PyObject)` for both, but dict-enabled instances
-  reserve the managed-dict preheader and are GC-tracked.
+  payload storage is `@sizeOf(PyObject)` (16 bytes on 64-bit) for both, so
+  `__basicsize__` can be equal for the same payload. Dict-enabled instances
+  reserve the managed-dict preheader/values and are GC-tracked; no-dict
+  instances omit that storage and are non-GC unless their payload defines
+  `traverse`/`clear`. Compare `sys.getsizeof` or total allocation when measuring
+  the win on 3.12+.
 - On Python 3.11, dict-enabled classes store an inline dict pointer at
   `default_dict_offset` and align payload storage after it (24 bytes before
   alignment on 64-bit); no-dict classes omit `tp_dictoffset` and start payload
-  storage at `@sizeOf(PyObject)` (16 bytes on 64-bit).
+  storage at `@sizeOf(PyObject)` (16 bytes on 64-bit), saving 8 bytes in
+  `__basicsize__` plus the runtime dictionary. ABI3 builds use the inline
+  dict-pointer layout for dict-enabled classes regardless of host version.
+- `__basicsize__` for a no-dict class with payload is
+  `alignForward(16, @alignOf(Payload)) + @sizeOf(Payload)` on 64-bit targets
+  (16 bytes without a payload), plus one trailing byte in ABI3 builds that
+  define `__del__`. The no-dict layout is stable across Python 3.11–3.15 on a
+  given architecture, so size assertions such as `Token.__basicsize__ == 96`
+  (16-byte header + 80-byte payload) are predictable. `sys.getsizeof` includes
+  the 16-byte GC header for GC-tracked instances, so a GC-tracked no-dict class
+  reports `__basicsize__ + 16` on 64-bit CPython; a non-GC no-dict class reports
+  `__basicsize__`. ABI3 no-dict classes are always GC-tracked.
 - `Class.payloadFrom`, `payloadFromOrNull`, `Class.new()`,
   `Class.newWithPayload()`, direct `*Payload` method/property/buffer receivers,
   and payload lifecycle hooks all use the class's compile-time layout.
   `py.ffi.classLayout(has_dict)`, `payloadOffsetFor`, `payloadPtrForLayout`, and
   `checkedPayloadPtrWithLayout` expose the same layout calculation for custom
   code; the older `classBaseSize` / `payloadOffset` / `payloadPtrFor` helpers
-  remain the default dict-enabled layout.
+  remain the default dict-enabled layout. Payload receiver checks use
+  `tp_basicsize` (or `__basicsize__` under the limited API) and raise
+  `TypeError` when an instance is too small for the payload.
 - No-dict classes are GC-tracked only when their payload defines
-  `traverse`/`clear`. Python subclasses that define an instance dictionary are
+  `traverse`/`clear` (on non-ABI3 builds); otherwise they allocate as plain
+  non-GC objects. Python subclasses that define an instance dictionary are
   GC-tracked by CPython and collect cycles normally even when the no-dict base
-  has no GC hooks.
+  has no GC hooks; a subclass with `__slots__ = ()` remains dict-free and
+  keeps the inherited payload offset.
+
+See [No-dict (slots-only)
+classes](zig-api.md#no-dict-slots-only-classes) for the full behavior, GC
+hook interaction, and a high-volume `Token` wrapper example.
 
 ### Exact deallocation order in `module.zig`
 

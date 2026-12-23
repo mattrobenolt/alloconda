@@ -167,6 +167,13 @@ For an event-loop recipe using asyncio's `add_reader`/`add_writer`,
 `call_later`, and `Future.set_exception`, see
 [Asyncio I/O integration](#asyncio-io-integration).
 
+Generated stubs render `__await__` and `__anext__` handlers that return
+`py.Object` as `Any`, and `__aiter__` as `Self`; they do not synthesize
+`Awaitable`/`AsyncIterator` annotations or custom type aliases. For typed async
+APIs, keep a hand-written `.pyi` stub with the precise awaitable and iterator
+types plus an empty `py.typed` marker. See [Custom aliases, generics, unions,
+and async types](zig-api.md#custom-aliases-generics-unions-and-async-types).
+
 ## Asyncio I/O integration
 
 Alloconda provides protocol slots (`__await__`, `__aiter__`, `__anext__`) but no
@@ -733,6 +740,7 @@ If symbol detection picks the wrong `PyInit_*`, pass the module explicitly:
 
 ```bash
 uvx alloconda build --module _my_module
+# Pinned: uvx alloconda==0.0.1a9 build --module _my_module
 ```
 
 ## Control `__init__.py`

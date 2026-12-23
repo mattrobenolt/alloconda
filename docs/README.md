@@ -7,7 +7,12 @@ pieces:
 - The `alloconda` CLI, which builds, installs, and packages extensions.
 
 This book is a user guide for building your own extension with alloconda.
-Examples assume `uv` and `uvx` are available for running the CLI.
+Examples assume `uv` and `uvx` are available for running the CLI. Examples use
+unpinned `uvx alloconda` commands to follow the latest release; because
+alloconda is pre-1.0, pin the CLI and build backend to the same exact version
+for reproducible builds and CI (for example `uvx alloconda==0.0.1a9 ...` and
+`requires = ["alloconda==0.0.1a9"]`). See [Pinning the CLI and build
+backend](build-backend.md#pinning-the-cli-and-build-backend).
 
 Project links:
 - Docs: <https://alloconda.withmatt.com/>

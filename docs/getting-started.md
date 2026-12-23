@@ -10,7 +10,13 @@ This tutorial creates a tiny extension module that exposes `hello(name)`.
 - `uv` for project init and running the CLI via `uvx`.
 - Network access for `zig fetch` (or pass `--alloconda-path`).
 
-The examples use the released CLI via `uvx`.
+The examples use the released CLI via `uvx`. Because alloconda is pre-1.0,
+unpinned `uvx alloconda` follows the latest release. For reproducible builds
+and CI, pin the CLI and build backend to the same version, for example
+`uvx alloconda==0.0.1a9 ...` and `requires = ["alloconda==0.0.1a9"]` (or
+`alloconda[zig]==0.0.1a9` when using the Zig PyPI package). See [Pinning the CLI
+and build backend](build-backend.md#pinning-the-cli-and-build-backend). The
+unpinned commands below match the latest release.
 
 ## 1) Initialize a Python project (uv)
 
@@ -32,6 +38,8 @@ From a working directory, run:
 
 ```bash
 uvx alloconda init
+# Or, for a reproducible build with a pinned CLI:
+uvx alloconda==0.0.1a9 init
 ```
 
 To skip the manual `uv init` step, `uvx alloconda new hello_alloconda` creates
@@ -46,6 +54,10 @@ revision only when that commit is reachable from `origin`; if the revision is
 unpushed or cannot be determined, it warns and keeps the plain requirement.
 Local `--alloconda-path` checkouts also produce a local `file://` build
 requirement; released installs keep the plain PyPI `alloconda` requirement.
+For reproducible projects and CI, replace the plain requirement with an exact
+version matching the CLI, for example
+`requires = ["alloconda==0.0.1a9"]` in `pyproject.toml` (or
+`alloconda[zig]==0.0.1a9` when relying on the `ziglang` PyPI package).
 
 `alloconda init` writes:
 
@@ -172,7 +184,12 @@ uv pip install --python .venv-test/bin/python pytest
 
 The generated `<module>.pyi` stub and `py.typed` marker installed by `build` and
 `develop` also let type checkers such as mypy or ty validate code that imports
-the extension. See
+the extension. Generated stubs derive annotations from Zig types only; for
+custom `type` aliases, generics, unions, or async `Awaitable`/`AsyncIterator`
+types, keep a hand-written `.pyi` stub (it is preserved by builds) and add an
+empty `py.typed` marker yourself. See [Type stubs](zig-api.md#type-stubs-pyi) and
+[Custom aliases, generics, unions, and async
+types](zig-api.md#custom-aliases-generics-unions-and-async-types). See
 [Packaging](build-backend.md#python-versions-for-building-and-testing) for the
 wheel-matrix test workflow that builds with Python 3.15 and tests each target
 Python 3.11–3.15.

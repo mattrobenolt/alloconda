@@ -21,6 +21,36 @@ uvx alloconda wheel
 uvx alloconda wheel-all --python-version 3.15 --include-musllinux
 ```
 
+### Pinning the CLI and build backend
+
+Alloconda is pre-1.0, so unpinned `uvx alloconda` commands follow the latest
+PyPI release and can pick up behavior changes between builds. For reproducible
+builds and CI, pin the CLI and the build backend to the same exact version:
+
+```bash
+uvx alloconda==0.0.1a9 build
+uvx alloconda==0.0.1a9 wheel-all --python-version 3.15 --include-musllinux
+# Equivalent when you need a more complex requirement:
+uvx --from alloconda==0.0.1a9 alloconda build
+```
+
+In `pyproject.toml`, use the same version in `[build-system] requires`:
+
+```toml
+[build-system]
+requires = ["alloconda==0.0.1a9"]
+build-backend = "alloconda.build_backend"
+```
+
+Use `alloconda[zig]==0.0.1a9` when you rely on the `ziglang` PyPI package.
+Keeping the CLI and backend versions aligned avoids differences between
+`alloconda ...` commands and PEP 517 builds (`uv build`, `pip install`).
+Released installs write a plain `alloconda` requirement from `init`; a source
+checkout can write a git commit pin when the commit is reachable from `origin`.
+For a reproducible project, pin both sides explicitly. The generated workflow
+from `alloconda generate-ci` also contains unpinned `uvx` commands; see
+[Pinning the generated workflow](publish.md#pinning-the-generated-workflow).
+
 ## Scaffold
 
 ```bash
@@ -139,9 +169,17 @@ into the staged wheel. Nested submodules are included in the same
 `<module>.pyi` as `types.ModuleType` declarations, so no additional files are
 installed. Existing hand-written `<module>.pyi` files without the alloconda
 header are preserved; generated stubs are refreshed on rebuild, and an empty
-`py.typed` marker is added whenever a generated stub is installed. See
-[Writing modules](zig-api.md) for the supported signatures, type mappings, and
-limitations.
+`py.typed` marker is added whenever a generated stub is installed. A
+hand-written stub does not get that marker automatically: add an empty
+`py.typed` file at the package root yourself when packaging it.
+
+Generated stubs map Zig metadata to built-in annotations and `Any`; they do not
+read or synthesize custom `type` aliases, generics (`TypeVar`), `Protocol`
+declarations, `AsyncIterator`, or `Awaitable`. For those constructs, or for
+precise types behind `py.Object`/`Any`, keep a hand-written `.pyi` stub (and
+optionally a hand-written `__init__.pyi`). See [Type stubs](zig-api.md#type-stubs-pyi)
+and [Custom aliases, generics, unions, and async
+types](zig-api.md#custom-aliases-generics-unions-and-async-types).
 
 ## Develop
 
@@ -334,9 +372,31 @@ artifact, and PyPI trusted-publishing steps. Options:
 
 With `--no-publish`, the generated workflow only builds and checks
 distributions, so no PyPI trusted-publisher configuration is needed. The
-generated build steps invoke `uvx ... alloconda ...` without a `--from` pin,
-which requires a released `alloconda` version containing `wheel-all` and
-`sdist`.
+generated build steps invoke `uvx --python 3.15 alloconda ...` and
+`uvx twine check ...` without version pins; pin them (for example
+`alloconda==0.0.1a9`) for reproducible CI, matching the pinned build backend in
+`pyproject.toml`.
+
+The generated workflow runs `wheel-all` and `sdist`. Its build matrix is
+controlled by the project configuration evaluated at generation time or by
+editing the generated commands:
+
+- `[tool.alloconda] python-version = ["3.11", "3.12", "3.13", "3.14", "3.15"]`
+  makes `generate-ci` omit the default single-version flag; `wheel-all` then
+  builds all configured versions. By default the generated command uses
+  `--python-version 3.15 --include-musllinux`.
+- `[tool.alloconda] targets = [...]` is read by `wheel-all` and replaces the
+  default targets, so include any musllinux or arch targets explicitly. The
+  generated command still passes `--include-musllinux`, but explicit `targets`
+  take precedence in `wheel-all`.
+- `[tool.alloconda] abi3 = true` (or `abi3 = "3.11"` / `abi3-version = "3.11"`)
+  makes `generate-ci` omit the single-version flag and `wheel-all` emit one
+  `cp3XX-abi3-<platform>` wheel per target (for example
+  `cp311-abi3-<platform>` with minimum 3.11) instead of one per Python version.
+
+For examples that test installed wheels across Python 3.11–3.15, ABI3 wheels,
+and cross targets in the generated workflow, see [Customizing the generated
+Python and target matrix](publish.md#customizing-the-generated-python-and-target-matrix).
 
 ## Inspect
 

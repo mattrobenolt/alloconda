@@ -49,6 +49,18 @@ git pin. When `--alloconda-path` points at a local alloconda checkout, `init`
 also writes a local `file://` build requirement for its Python project; a
 `git+https` URL still controls only the Zig dependency in `build.zig.zon`.
 
+## How do I pin the alloconda CLI and build backend?
+
+Because alloconda is pre-1.0, pin the CLI invocation and the build backend to
+the same exact version for reproducible builds and CI, for example
+`uvx alloconda==0.0.1a9 build` and
+`requires = ["alloconda==0.0.1a9"]` in `[build-system]` (use
+`alloconda[zig]==0.0.1a9` when relying on the `ziglang` PyPI package). If you
+generated a workflow with `alloconda generate-ci`, also pin the `uvx` commands
+inside the workflow. See [Pinning the CLI and build
+backend](build-backend.md#pinning-the-cli-and-build-backend) and [Pinning the
+generated workflow](publish.md#pinning-the-generated-workflow).
+
 ## How do I build a source distribution?
 
 Run `alloconda sdist` (or `uv build --sdist`). Both use the PEP 517
@@ -65,8 +77,21 @@ build`, `develop`, `wheel`, and `wheel-all`, plus PEP 517 builds, install the
 stub (with an empty `py.typed` marker when the stub is generated). Nested
 submodules are included in the same stub file. Hand-written stubs are
 preserved; set `.stub = false` in the `addPythonLibrary` call to skip
-generation. See [Packaging](build-backend.md) and [Writing modules](zig-api.md)
-for the supported metadata and limitations.
+generation. Generated stubs map `py.Object` to `Any` and do not synthesize
+custom `type` aliases, generics, `AsyncIterator`, or `Awaitable`; keep a
+hand-written `.pyi` stub (and add `py.typed` yourself) for precise async or
+alias-heavy APIs. See [Packaging](build-backend.md) and [Type stubs](zig-api.md#type-stubs-pyi)
+for the supported metadata, examples, and limitations.
+
+## How do I make high-volume wrapper classes smaller?
+
+Use `.withNoDict()` or its `.withSlots()` alias on `py.Class`/`py.BaseClass`
+to omit the per-instance dictionary. The layout starts payload storage at the
+base object header (no managed-dict preheader or inline dict pointer), rejects
+dynamic attributes like Python `__slots__`, and is GC-tracked only when the
+payload defines `traverse`/`clear` (or on ABI3 builds). See [No-dict
+(slots-only) classes](zig-api.md#no-dict-slots-only-classes) for the
+`__basicsize__` formula and a high-volume example.
 
 ## How do I publish wheels or generate a release workflow?
 

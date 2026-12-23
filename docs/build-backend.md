@@ -13,6 +13,57 @@ requires = ["alloconda"]
 build-backend = "alloconda.build_backend"
 ```
 
+The requirement above follows the latest release. Because alloconda is
+pre-1.0, pin the CLI and build backend to the same exact version for
+reproducible builds and CI; see [Pinning the CLI and build
+backend](#pinning-the-cli-and-build-backend).
+
+## Pinning the CLI and build backend
+
+Alloconda is pre-1.0, so releases can change the CLI flags, build backend,
+configuration keys, wheel metadata behavior, and generated stubs. Unpinned
+`uvx alloconda ...` commands resolve the latest PyPI release (subject to uv's
+cache and tool installation state), which means a new release can change a
+build without a commit to your project. For reproducible local releases and
+CI, pin the exact prerelease version in both places:
+
+```bash
+uvx alloconda==0.0.1a9 build
+uvx alloconda==0.0.1a9 wheel-all --python-version 3.15 --include-musllinux
+# Equivalent when you need a more complex requirement:
+uvx --from alloconda==0.0.1a9 alloconda build
+```
+
+and in `pyproject.toml`:
+
+```toml
+[build-system]
+requires = ["alloconda==0.0.1a9"]
+build-backend = "alloconda.build_backend"
+```
+
+Use `alloconda[zig]==0.0.1a9` when you rely on the optional `ziglang` PyPI
+dependency instead of a system Zig installation. Keep the CLI version and the
+build backend version the same: the CLI and backend share configuration keys,
+wheel tags, metadata generation, and stub installation behavior, and mixing
+versions can silently produce different artifacts depending on whether you run
+`alloconda wheel` or `uv build` / `pip install`.
+
+Released installs run `alloconda init` with a plain `alloconda` (or
+`alloconda[zig]`) requirement. If you want a reproducible project, replace that
+requirement with the exact version (or edit it after scaffolding). When
+`alloconda init` runs from a source or git checkout, it instead writes a git
+requirement pinned to the running commit, but only when that commit is
+reachable from an `origin` remote-tracking branch; see [Why does `alloconda`
+`init` pin or warn about the build requirement?](faq.md#why-does-alloconda-init-pin-or-warn-about-the-build-requirement).
+In that case, run the CLI from the same checkout or commit, rather than a
+different PyPI release, so CLI and backend match.
+
+`alloconda generate-ci` also emits unpinned `uvx ... alloconda ...` commands in
+the generated workflow. Pin those commands (and keep the backend pinned in
+`pyproject.toml`) as described in [Pinning the generated
+workflow](publish.md#pinning-the-generated-workflow).
+
 ## Module name detection
 
 When `[tool.alloconda] module-name` is not set, alloconda detects the extension
@@ -206,7 +257,7 @@ jobs:
         run: |
           uv python install 3.15
           uv python install ${{ matrix.python-version }}
-          uvx --python 3.15 alloconda wheel --python-version ${{ matrix.python-version }}
+          uvx --python 3.15 alloconda==0.0.1a9 wheel --python-version ${{ matrix.python-version }}
       - name: Install and test wheel
         run: |
           uv venv --python ${{ matrix.python-version }} .venv
@@ -218,9 +269,13 @@ jobs:
 Notes:
 
 - `uvx --python 3.15` runs the alloconda CLI with Python 3.15 even though the
-  test environment uses the matrix target version.
+  test environment uses the matrix target version. The command pins
+  `alloconda==0.0.1a9` for reproducibility; use the same version as your
+  project's build backend.
 - Each matrix job builds one wheel for its target version; a release workflow
-  can build the full matrix once and share `dist/` as an artifact instead.
+  can build the full matrix once and share `dist/` as an artifact instead. See
+  [Pinning the CLI and build backend](#pinning-the-cli-and-build-backend) and
+  [Customizing the generated Python and target matrix](publish.md#customizing-the-generated-python-and-target-matrix).
 - The example installs the wheel with `--no-deps`. Adjust the install step for
   your project's runtime and test dependencies.
 
@@ -270,9 +325,23 @@ extra files to install for submodule trees.
   generated artifact manually) to switch to generated stubs.
 - Installing a generated stub also writes an empty `py.typed` marker at the
   package root when one is missing. Hand-written stubs do not get a marker
-  added automatically.
+  added automatically; add an empty `py.typed` file yourself when typing should
+  be advertised.
 - The `include`/`exclude` filters apply to source package files; generated
-  stubs are copied from the build output separately.
+  stubs are copied from the build output separately. Hand-written `.pyi` files
+  (including a package-level `__init__.pyi` and nested per-module stubs) are
+  source files and are packaged normally; generated stubs and a `py.typed`
+  marker that was created next to them are build artifacts and are skipped in
+  sdists.
+- Stub generation derives annotations from Zig types only. It does not parse
+  Python source or emit custom `type` aliases, `TypeVar`/generic declarations,
+  `AsyncIterator`, or `Awaitable`; `py.Object` returns and properties render as
+  `Any`. Use a hand-written `<module>.pyi` (preserved by `build`, `develop`,
+  `wheel`, `wheel-all`, and the PEP 517 backend) when a library needs precise
+  aliases, generics, unions, or async types. See [Type stubs](zig-api.md#type-stubs-pyi)
+  and [Custom aliases, generics, unions, and async
+  types](zig-api.md#custom-aliases-generics-unions-and-async-types) for
+  examples and limitations.
 
 The stub step loads a small host-target helper library from `python3` (or the
 interpreter named by the `PYTHON` environment variable). If stub generation is
