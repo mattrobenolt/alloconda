@@ -531,39 +531,20 @@ def ensure_package_dir(dest_dir: Path, package_name: str) -> Path:
     return package_dir
 
 
-@click.command("init")
-@click.option("--name", "project_name", help="Project name (default: directory name)")
-@click.option(
-    "--module-name",
-    help="Python extension module name (default: _<name>)",
-)
-@click.option(
-    "--dir",
-    "dest_dir",
-    type=click.Path(path_type=Path, file_okay=False),
-    default=Path.cwd(),
-    help="Directory to scaffold (default: current working directory)",
-)
-@click.option(
-    "--alloconda-path",
-    default=DEFAULT_ALLOCONDA_URL,
-    help="Local alloconda checkout or git+https URL for build.zig.zon",
-)
-@click.option("--force", is_flag=True, help="Overwrite existing files")
-@click.option(
-    "--use-pypi-zig",
-    is_flag=True,
-    help="Use ziglang PyPI package instead of system zig",
-)
-def init(
-    project_name: str | None,
-    module_name: str | None,
+def scaffold_project(
     dest_dir: Path,
-    alloconda_path: str,
-    force: bool,
-    use_pypi_zig: bool,
+    *,
+    project_name: str | None = None,
+    module_name: str | None = None,
+    alloconda_path: str = DEFAULT_ALLOCONDA_URL,
+    force: bool = False,
+    use_pypi_zig: bool = False,
 ) -> None:
-    """Scaffold build.zig, build.zig.zon, src/root.zig, and a Python package."""
+    """Scaffold an alloconda project in ``dest_dir``.
+
+    Creates ``build.zig``, ``build.zig.zon``, ``src/root.zig``, the Python
+    package directory, and a basic ``pyproject.toml`` when one does not exist.
+    """
     dest_dir = dest_dir.resolve()
     inferred_name = project_name or read_project_name(dest_dir) or dest_dir.name
     package_name = normalize_name(inferred_name)
@@ -633,15 +614,15 @@ def init(
         save_alloconda_dependency(alloconda_path, dest_dir, use_pypi_zig)
 
     pyproject_path = dest_dir / "pyproject.toml"
-    updated_pyproject = False
-    if update_pyproject(
+    pyproject_existed = pyproject_path.is_file()
+    updated_pyproject = update_pyproject(
         pyproject_path,
         f"python/{package_name}",
         build_requires=[build_requirement.requirement],
-    ):
-        updated_pyproject = True
+    )
     if updated_pyproject:
-        out.success(f"Updated {out.path_style('pyproject.toml')}")
+        verb = "Updated" if pyproject_existed else "Created"
+        out.success(f"{verb} {out.path_style('pyproject.toml')}")
 
     out.success(f"Wrote {out.path_style('build.zig')}")
     out.success(f"Wrote {out.path_style('build.zig.zon')}")
@@ -656,4 +637,100 @@ def init(
     out.bullet(
         f"Or run {out._style('alloconda build', 'cyan')} to build the extension",
         indent=1,
+    )
+
+
+@click.command("init")
+@click.option("--name", "project_name", help="Project name (default: directory name)")
+@click.option(
+    "--module-name",
+    help="Python extension module name (default: _<name>)",
+)
+@click.option(
+    "--dir",
+    "dest_dir",
+    type=click.Path(path_type=Path, file_okay=False),
+    default=Path.cwd(),
+    help="Directory to scaffold (default: current working directory)",
+)
+@click.option(
+    "--alloconda-path",
+    default=DEFAULT_ALLOCONDA_URL,
+    help="Local alloconda checkout or git+https URL for build.zig.zon",
+)
+@click.option("--force", is_flag=True, help="Overwrite existing files")
+@click.option(
+    "--use-pypi-zig",
+    is_flag=True,
+    help="Use ziglang PyPI package instead of system zig",
+)
+def init(
+    project_name: str | None,
+    module_name: str | None,
+    dest_dir: Path,
+    alloconda_path: str,
+    force: bool,
+    use_pypi_zig: bool,
+) -> None:
+    """Scaffold build.zig, build.zig.zon, src/root.zig, and a Python package."""
+    scaffold_project(
+        dest_dir,
+        project_name=project_name,
+        module_name=module_name,
+        alloconda_path=alloconda_path,
+        force=force,
+        use_pypi_zig=use_pypi_zig,
+    )
+
+
+@click.command("new")
+@click.argument("path", required=False, type=click.Path(path_type=Path))
+@click.option("--name", "project_name", help="Project name (default: directory name)")
+@click.option(
+    "--module-name",
+    help="Python extension module name (default: _<name>)",
+)
+@click.option(
+    "--alloconda-path",
+    default=DEFAULT_ALLOCONDA_URL,
+    help="Local alloconda checkout or git+https URL for build.zig.zon",
+)
+@click.option("--force", is_flag=True, help="Overwrite existing files")
+@click.option(
+    "--use-pypi-zig",
+    is_flag=True,
+    help="Use ziglang PyPI package instead of system zig",
+)
+def new(
+    path: Path | None,
+    project_name: str | None,
+    module_name: str | None,
+    alloconda_path: str,
+    force: bool,
+    use_pypi_zig: bool,
+) -> None:
+    """Create a project directory and scaffold an alloconda project in it."""
+    dest_dir = path.expanduser() if path is not None else Path.cwd()
+    if dest_dir.exists():
+        if not dest_dir.is_dir():
+            raise click.ClickException(f"Destination is not a directory: {dest_dir}")
+        if any(dest_dir.iterdir()) and not force:
+            raise click.ClickException(
+                f"Refusing to scaffold into non-empty directory: {dest_dir}. "
+                "Pass --force to overwrite existing files."
+            )
+    else:
+        try:
+            dest_dir.mkdir(parents=True)
+        except OSError as exc:
+            raise click.ClickException(
+                f"Could not create project directory {dest_dir}: {exc}"
+            ) from exc
+    scaffold_project(
+        dest_dir,
+        project_name=project_name,
+        module_name=module_name,
+        alloconda_path=alloconda_path,
+        force=force,
+        use_pypi_zig=use_pypi_zig,
     )

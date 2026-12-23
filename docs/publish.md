@@ -1,8 +1,8 @@
 # Publishing wheels
 
-Alloconda builds wheels and distributions; it does not ship a publish command.
-Publishing is a separate step: build the files you want to release into
-`dist/`, verify them, then upload them to PyPI with `twine` or a CI workflow.
+Alloconda can build, verify, and upload distributions in one step with
+`alloconda publish`, or you can build and upload the pieces manually with
+`alloconda wheel-all`/`alloconda sdist`, `twine`, and a CI workflow.
 
 There are two different publishing stories in this repository:
 
@@ -11,9 +11,149 @@ There are two different publishing stories in this repository:
   publishes it to PyPI from version tags. See
   [Releasing the alloconda package](#releasing-the-alloconda-package).
 - **Extensions built with alloconda** are your own PyPI projects. The
-  `alloconda` release workflow does not publish them. Build their wheels with
-  `alloconda wheel` or `alloconda wheel-all`, then upload with `twine` or your
-  own GitHub Actions workflow, as shown below.
+  `alloconda` release workflow does not publish them. Build and publish their
+  wheels with `alloconda publish`, or run `alloconda wheel-all` and
+  `alloconda sdist` and upload with `twine` or your own GitHub Actions workflow,
+  as shown below.
+
+## Publish with the CLI
+
+`alloconda publish` builds wheels with the same matrix as `alloconda wheel-all`,
+builds an sdist with `alloconda sdist`, verifies every distribution with
+`twine check --strict`, and uploads the files. It respects `[tool.alloconda]`
+configuration such as `python-version`, `targets`, `abi3`, `out-dir`, and
+`publish-sdist` in `pyproject.toml`.
+
+```bash
+uvx --python 3.15 alloconda publish \
+  --python-version 3.15 --include-musllinux \
+  --token "$PYPI_TOKEN" --yes
+```
+
+What it does:
+
+1. Finds the uploader and checker up front so missing tools fail before a build:
+   verification uses `twine check --strict` when `twine` is installed, then
+   `uvx twine check --strict` (or `uv tool run twine`) when `uv` is available;
+   upload uses `uv publish` when `uv` is available, otherwise `twine upload`.
+   When both are installed, `twine upload` is selected if a custom named
+   `--repository` is passed or if `TWINE_*` credentials are set and
+   `UV_PUBLISH_*` credentials are not. If neither uploader is installed, the
+   command stops with an installation hint.
+2. Builds wheels via `alloconda wheel-all` unless `--skip-build` is passed.
+   Builds an sdist with `alloconda sdist` as well unless `--no-sdist` or
+   `publish-sdist = false` is set.
+3. Checks `*.whl` and `*.tar.gz` files in the distribution directory unless
+   `--skip-check` is passed.
+4. Confirms the upload unless `--yes` is passed. In non-interactive mode
+   (CI, scripts, agents), `--yes` is required; without it the command exits
+   with a clear error instead of prompting indefinitely.
+5. Uploads the files with credentials passed through environment variables, so
+   secrets are never printed or placed in the upload command line. Verbose
+   output redacts credentials.
+
+Options:
+
+- `--repository`: package index name, for example `pypi` or `testpypi`. With
+  `twine upload` this is passed as `--repository`; with `uv publish`, `testpypi`
+  maps to `https://test.pypi.org/legacy/`, `pypi` uses the default endpoint, and
+  other names are passed as `--index` (or prefer `twine` when it is installed).
+- `--repository-url`: explicit upload endpoint URL (overrides `--repository`).
+- `--token`: API token. Passed as `UV_PUBLISH_TOKEN` for `uv publish`, or as
+  `TWINE_USERNAME=__token__` with `TWINE_PASSWORD` for `twine upload`. Prefer
+  the environment variables in shared shells and CI.
+- `--username` / `--password`: upload credentials. Can be combined with
+  `--repository` or `--repository-url`; do not combine `--token` with
+  `--username`/`--password`.
+- `--skip-build`: upload distributions already present in the output directory
+  without rebuilding. The directory can be set with `--out-dir` (alias
+  `--dist-dir`) or `[tool.alloconda] out-dir`.
+- `--skip-check`: skip `twine check --strict` before upload.
+- `--yes`: skip the confirmation prompt (required for non-interactive use).
+- `--project-dir`: project root containing `pyproject.toml`.
+- `--out-dir` / `--dist-dir`: directory containing built distributions
+  (default: `dist/` in the project root, or `[tool.alloconda] out-dir`).
+- `--sdist/--no-sdist`: build and upload an sdist in addition to wheels;
+  defaults to `true` or `[tool.alloconda] publish-sdist` (`sdist` is also
+  accepted as a config key).
+- Wheel build options forwarded to `wheel-all`: `--python-version` (repeatable),
+  `--all`, `--target` (repeatable), `--include-musllinux`, `--abi3`, and
+  `--abi3-version` (alias `--abi-version`).
+
+Examples:
+
+```bash
+# Local upload using standard environment variables (never pass secrets as args)
+export UV_PUBLISH_TOKEN=pypi-...
+uvx alloconda publish --python-version 3.15 --include-musllinux --yes
+
+# Upload existing files to TestPyPI with twine
+export TWINE_USERNAME=__token__
+export TWINE_PASSWORD=pypi-...
+uvx alloconda publish --skip-build --repository testpypi --yes
+
+# Explicit endpoint with checks skipped
+uvx alloconda publish --skip-build --skip-check \
+  --repository-url https://test.pypi.org/legacy/ --yes
+
+# Build wheels only (no sdist)
+uvx alloconda publish --no-sdist --python-version 3.15 --yes
+```
+
+`--token`, `--username`, and `--password` are for local or scripted use. They
+are passed to the uploader through environment variables (`UV_PUBLISH_*` or
+`TWINE_*`), not command arguments, and are never echoed by alloconda. Standard
+environment variables such as `UV_PUBLISH_TOKEN`, `TWINE_PASSWORD`, and
+`TWINE_USERNAME` are inherited by the uploader and also never printed.
+
+### Trusted publishing vs. local tokens
+
+PyPI [trusted publishing](https://docs.pypi.org/trusted-publishers/) is an
+OIDC exchange that only works in supported CI providers such as GitHub Actions.
+It is the best option for releases because there is no long-lived token to
+store or rotate. Use API tokens (or `~/.pypirc`) for local manual uploads or
+scripts where OIDC is unavailable. If `alloconda publish` runs in GitHub Actions
+with `uv` installed and no token configured, `uv publish` can use the workflow's
+`id-token: write` permission; the recommended release setup is still a
+dedicated publish job using `pypa/gh-action-pypi-publish`, as shown below and
+generated by `alloconda generate-ci`.
+
+## Generate a CI workflow
+
+`alloconda generate-ci` writes a GitHub Actions workflow that builds wheels and
+an sdist on version tags, verifies them with `twine check --strict`, uploads
+them as an artifact, and publishes from a separate trusted-publishing job.
+
+```bash
+uvx --python 3.15 alloconda generate-ci
+```
+
+This creates `.github/workflows/publish.yml` with pinned actions
+(`astral-sh/setup-uv`, `baskingspot/gh-actions/actions/setup-zig`,
+`actions/checkout`, `actions/upload-artifact`/`download-artifact`, and
+`pypa/gh-action-pypi-publish`). The generated build steps use
+`alloconda wheel-all` and `alloconda sdist`, respect `[tool.alloconda]`
+`python-version`, `abi3`, and relative `out-dir` settings, and check the same
+distribution directory that is uploaded. The publish job uses the `pypi`
+environment and `id-token: write` permission for trusted publishing.
+
+Options:
+
+- `--name`: workflow name, also used to derive the default filename (default:
+  `Publish`, producing `publish.yml`). A value ending in `.yml`/`.yaml` is used
+  as the filename directly.
+- `--out`: output path, or an existing directory where the default filename is
+  placed (default: `.github/workflows/<name>.yml` in the project root).
+- `--project-dir`: project root containing `pyproject.toml` (inferred by walking
+  up from the current directory if omitted).
+- `--publish/--no-publish`: include or omit the trusted-publishing job (default:
+  include).
+- `--force`: overwrite an existing workflow file. Without `--force`, an existing
+  file is left untouched and the command exits with an error.
+
+After generating, configure the PyPI trusted publisher with the workflow
+filename (for example `publish.yml`) and environment name `pypi`, or remove the
+`publish` job and upload with `alloconda publish`/tokens instead.
 
 ## Build and verify wheels
 
@@ -76,10 +216,11 @@ version once it has been uploaded.
 
 ## Authentication
 
-PyPI supports two upload authentication methods. `twine` works with API tokens;
-`pypa/gh-action-pypi-publish` on GitHub Actions supports both API tokens and
-trusted publishing. Prefer trusted publishing for CI and use project-scoped API
-tokens for local or manual uploads.
+PyPI supports two upload authentication methods. `alloconda publish` can use
+`uv publish` (which supports API tokens and trusted publishing) or `twine upload`
+(API tokens and `~/.pypirc`); `pypa/gh-action-pypi-publish` on GitHub Actions
+supports both API tokens and trusted publishing. Prefer trusted publishing for
+CI and use project-scoped API tokens for local or manual uploads.
 
 ### API tokens
 
@@ -92,6 +233,11 @@ as the username and the token as the password.
 Using environment variables:
 
 ```bash
+# uv publish (also used by alloconda publish when uv is available)
+export UV_PUBLISH_TOKEN=pypi-...
+uv publish dist/*
+
+# twine upload (also used by alloconda publish when twine is selected)
 export TWINE_USERNAME=__token__
 export TWINE_PASSWORD=pypi-...
 uvx twine upload dist/*

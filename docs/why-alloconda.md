@@ -181,7 +181,7 @@ the latest PyO3 or maturin releases.
 | Concern | PyO3 + maturin | alloconda today |
 | --- | --- | --- |
 | Binding mechanism | Rust attribute macros and traits | Zig comptime declarations and wrapper types |
-| Build and packaging | maturin CLI, PEP 517 backend, wheel/sdist/publish workflows | alloconda CLI, PEP 517 backend; init/build/develop/wheel/wheel-all/sdist/inspect; publishing via `twine` or CI |
+| Build and packaging | maturin CLI, PEP 517 backend, wheel/sdist/publish workflows | alloconda CLI, PEP 517 backend; new/init/build/develop/wheel/wheel-all/sdist/inspect/publish/generate-ci; trusted publishing and token uploads |
 | Cross-compilation | Supported through maturin workflows and external toolchains, including Zig via `--zig` | Built into the build path with Zig targets, translated Python headers, and fetched python-build-standalone headers |
 | Automatic type conversions | Broad built-in conversions plus ecosystem crates | Primitives, strings, optionals, and explicit wrapper types; richer conversions in [#7](https://github.com/mattrobenolt/alloconda/issues/7) |
 | Async/await | Available through PyO3 async integrations | Protocol slots only; no async runtime or `am_send` ([#26](https://github.com/mattrobenolt/alloconda/issues/26)) |

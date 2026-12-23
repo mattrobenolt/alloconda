@@ -476,3 +476,33 @@ def test_normalize_git_url(remote: str, expected: str) -> None:
 )
 def test_normalize_git_url_rejects_unusable_remotes(remote: str) -> None:
     assert cli_init._normalize_git_url(remote) is None
+
+
+def test_init_creates_basic_pyproject_when_missing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(cli_init, "_read_alloconda_direct_url", lambda: (True, None))
+    _patch_zig(monkeypatch, available=True)
+    _patch_fingerprint(monkeypatch)
+
+    dest = tmp_path / "demo"
+    dest.mkdir()
+    local_alloconda = tmp_path / "alloconda"
+    local_alloconda.mkdir()
+
+    result = CliRunner().invoke(
+        init,
+        ["--dir", str(dest), "--alloconda-path", str(local_alloconda)],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Created pyproject.toml" in result.output
+    pyproject = dest / "pyproject.toml"
+    assert pyproject.is_file()
+    data = tomllib.loads(pyproject.read_text())
+    assert data["project"]["name"] == "demo"
+    assert data["project"]["version"] == "0.1.0"
+    assert data["project"]["requires-python"]
+    assert data["build-system"]["requires"] == ["alloconda"]
+    assert data["build-system"]["build-backend"] == "alloconda.build_backend"
+    assert data["tool"]["alloconda"]["package-dir"] == "python/demo"

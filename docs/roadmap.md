@@ -29,9 +29,9 @@ complete:
   [#26](https://github.com/mattrobenolt/alloconda/issues/26)) are implemented.
   Asyncio integration stays explicit via normal Python calls; `am_send` / async
   generators remain open.
-- The CLI covers scaffolding, builds, editable installs, single wheels,
-  cross-compiled wheel matrices, source distributions, inspection, and Python
-  header caching.
+- The CLI covers scaffolding (`init`/`new`), builds, editable installs, single
+  wheels, cross-compiled wheel matrices, source distributions, publishing
+  (`publish`/`generate-ci`), inspection, and Python header caching.
 - `ziglang` PyPI resolution and a `uvx` fallback make it possible to build
   without a system Zig install.
 - Windows support has been removed; the toolkit targets macOS and Linux only.

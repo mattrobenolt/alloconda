@@ -374,11 +374,14 @@ license files in sdists at their project-relative paths, even when `include` or
 
 ## Publishing
 
-Alloconda does not ship a publish command. Build your wheels with `alloconda
-wheel` / `alloconda wheel-all` (or `uv build` with the build backend), run
-`twine check --strict dist/*`, and upload with `twine` or a CI workflow using
-PyPI trusted publishing. See [Publishing wheels](publish.md) for
-authentication and a GitHub Actions example.
+Build and publish distributions with `alloconda publish`, which runs the same
+`wheel-all`/`sdist` builders, verifies with `twine check --strict`, and uploads
+with `uv publish` or `twine upload`. You can also build your wheels with
+`alloconda wheel` / `alloconda wheel-all` (or `uv build` with the build
+backend), run `twine check --strict dist/*`, and upload with `twine`, and
+generate a release workflow with `alloconda generate-ci`. See
+[Publishing wheels](publish.md) for CLI options, authentication, trusted
+publishing, and a GitHub Actions example.
 
 The repository's own `release.yml` workflow publishes only the `alloconda`
 package itself; extension authors publish their own wheels.

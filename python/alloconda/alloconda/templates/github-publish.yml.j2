@@ -1,0 +1,64 @@
+name: {{ workflow_name_yaml }}
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+jobs:
+  build:
+    name: Build distributions
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Set up Zig
+        uses: baskingspot/gh-actions/actions/setup-zig@6e5a35ac8a17242822bdd04249e548485ed0a839 # v0.15.1
+        with:
+          version: {{ zig_version }}
+
+      - name: Build wheels
+        run: {{ wheel_build_command }}
+
+      - name: Build sdist
+        run: {{ sdist_command }}
+
+      - name: Check distributions
+        run: {{ check_command }}
+
+      - name: Upload distributions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: {{ artifact_path_yaml }}
+          if-no-files-found: error
+{% if include_publish %}
+  publish:
+    name: Publish to PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/{{ project_url_name }}
+    permissions:
+      id-token: write # Required for PyPI trusted publishing (OIDC)
+    steps:
+      - name: Download distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: {{ artifact_path_yaml }}
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: {{ artifact_path_yaml }}
+{% endif %}

@@ -133,6 +133,67 @@ files, source trees, and license files are retained. Generated, VCS, direnv,
 virtualenv, `zig-pkg`, and cache directories are skipped, and symlinks are not
 archived. `uv build --sdist` uses the same PEP 517 backend path.
 
+### `alloconda publish`
+
+Build, verify, and upload distributions to PyPI or another package index.
+
+```bash
+uvx --python 3.15 alloconda publish --python-version 3.15 --include-musllinux --yes
+```
+
+By default, publish builds wheels with the same matrix as `alloconda wheel-all`
+and builds an sdist with `alloconda sdist`, verifies all files with
+`twine check --strict` (using `twine` or `uvx twine`), confirms the upload, and
+uploads with `uv publish` when available or `twine upload` otherwise. It
+respects `[tool.alloconda]` settings such as `python-version`, `targets`,
+`abi3`, `out-dir`, and `publish-sdist`.
+
+Options:
+- `--repository`: index name (for example `pypi` or `testpypi`)
+- `--repository-url`: explicit upload endpoint URL (overrides `--repository`)
+- `--token`, `--username`, `--password`: upload credentials; prefer environment
+  variables such as `UV_PUBLISH_TOKEN`, `TWINE_USERNAME`, and `TWINE_PASSWORD`
+  (credentials are passed via the environment and never echoed)
+- `--skip-build`: upload existing files in the output directory
+- `--skip-check`: skip `twine check --strict`
+- `--yes`: skip confirmation; required in non-interactive mode
+- `--project-dir`: project root containing `pyproject.toml`
+- `--out-dir` (alias `--dist-dir`): directory containing distributions
+  (default: `dist/` in the project root or `[tool.alloconda] out-dir`)
+- `--sdist/--no-sdist`: build and upload an sdist in addition to wheels
+  (default: `true` or `[tool.alloconda] publish-sdist`)
+- `--python-version` (repeatable), `--all`, `--target` (repeatable),
+  `--include-musllinux`, `--abi3`, `--abi3-version`: forwarded to `wheel-all`
+
+Publish fails before building when neither `uv` nor `twine` is installed, and
+exits with a clear error in non-interactive mode unless `--yes` is passed.
+[PyPI trusted publishing](https://docs.pypi.org/trusted-publishers/) uses OIDC
+and works best in CI; API tokens are intended for local or scripted uploads.
+See the [publishing guide](https://alloconda.withmatt.com/publish.html) for
+authentication and GitHub Actions examples.
+
+### `alloconda generate-ci`
+
+Emit a GitHub Actions workflow for building and publishing the project.
+
+```bash
+uvx --python 3.15 alloconda generate-ci
+```
+
+By default this writes `.github/workflows/publish.yml` with pinned actions
+(setup-uv, setup-zig, checkout, upload/download-artifact, and
+`pypa/gh-action-pypi-publish`), `alloconda wheel-all` and `alloconda sdist`
+build steps, `twine check --strict`, an artifact upload, and a separate
+`pypi` trusted-publishing job. Existing files are not overwritten unless
+`--force` is passed.
+
+Options:
+- `--name`: workflow name and default filename stem (default: `Publish`)
+- `--out`: output workflow file or existing directory
+- `--project-dir`: project root containing `pyproject.toml`
+- `--publish/--no-publish`: include or omit the trusted-publishing job
+- `--force`: overwrite an existing workflow file
+
 ### `alloconda develop`
 
 Build and install the project in editable mode via `pip install -e .` (or `uv pip`).
@@ -158,30 +219,38 @@ Options:
 - `--uv`: use `uv pip` (auto-selected if pip is missing)
 - `--use-pypi-zig`: use the `ziglang` PyPI package instead of system zig
 
-### `alloconda init`
+### `alloconda init` and `alloconda new`
 
 Scaffold a Zig project for an alloconda Python extension module.
 
 ```bash
 uvx alloconda init
+uvx alloconda new hello_alloconda
 ```
 
-This creates `build.zig`, `build.zig.zon`, `src/root.zig`, and a default package
-directory at `python/<project_name>/__init__.py`.
+`init` creates `build.zig`, `build.zig.zon`, `src/root.zig`, and a default
+package directory at `python/<project_name>/__init__.py` in `--dir` (default:
+current directory). `new [PATH]` creates the directory if needed (default: current
+working directory) or uses an empty existing directory, refuses non-empty directories unless `--force` is passed,
+and then scaffolds the same files.
 
 Options:
 - `--name` to override the project name
 - `--module-name` to override the Python extension module name
-- `--dir` to choose a target directory
+- `--dir` to choose a target directory (`init` only)
 - `--alloconda-path` to use a local checkout (repository root or
   `python/alloconda`) or a `git+https` URL
-- `--force` to overwrite existing files
+- `--force` to overwrite existing files (and allow non-empty directories for
+  `new`)
 - `--use-pypi-zig`: use the `ziglang` PyPI package instead of system zig
 
 If `--alloconda-path` is omitted, alloconda is fetched from GitHub and pinned in
 `build.zig.zon`.
 
 If `pyproject.toml` exists, the build backend stanza is added automatically.
+If it does not exist, `init`/`new` creates a basic `pyproject.toml` with
+`[project]` name/version/description/requires-python/dependencies metadata and
+the alloconda build-system and `package-dir` settings.
 For released installs, `build-system.requires` uses `alloconda` (or
 `alloconda[zig]` when no system Zig is on `PATH`) from PyPI. When `alloconda`
 is running from a source or git checkout (detected through PEP 610
@@ -378,15 +447,23 @@ settings as wheel builds.
 
 ## Publishing
 
-Alloconda does not include a publish command. Build wheels with `alloconda
-wheel` or `alloconda wheel-all`, and build a source distribution with `alloconda
-sdist` or `uv build --sdist` through the PEP 517 backend. Verify distributions
-with `twine check --strict dist/*`, then upload with `twine` or CI using PyPI
-trusted publishing. The repository's release workflow publishes the `alloconda`
-package itself from version tags; extensions built with alloconda use their own
-`twine` upload or CI. See the
+`alloconda publish` builds wheels with `alloconda wheel-all` and an sdist with
+`alloconda sdist` (unless `--skip-build` or `--no-sdist`), verifies them with
+`twine check --strict`, and uploads with `uv publish` when available or `twine
+upload` otherwise. Use `--yes` for non-interactive uploads and pass tokens via
+`UV_PUBLISH_TOKEN` or `TWINE_USERNAME=__token__`/`TWINE_PASSWORD`; secrets are
+never printed. `alloconda generate-ci` emits a ready-to-use GitHub Actions
+workflow with pinned actions and a PyPI trusted-publishing job.
+
+PyPI trusted publishing uses OIDC and works best in CI (for example the
+`pypa/gh-action-pypi-publish` job generated by `generate-ci`); API tokens are
+for local or scripted uploads. You can also build wheels with `alloconda
+wheel`/`alloconda wheel-all` and an sdist with `alloconda sdist` or `uv build
+--sdist`, then upload manually with `twine`. The repository's release workflow
+publishes the `alloconda` package itself from version tags; extensions built
+with alloconda publish their own packages. See the
 [publishing guide](https://alloconda.withmatt.com/publish.html) for
-authentication and GitHub Actions examples.
+CLI options, authentication, and GitHub Actions examples.
 
 ## Configuration
 
@@ -409,6 +486,7 @@ arch = "x86_64"
 include = ["*.pyi"]
 exclude = ["tests/*"]
 out-dir = "dist"
+# publish-sdist = true  # set false to skip the sdist in alloconda publish
 use-pypi-zig = true
 ```
 

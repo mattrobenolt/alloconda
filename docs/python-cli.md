@@ -26,8 +26,24 @@ uvx alloconda init --name hello_alloconda
 
 `alloconda init` creates `build.zig`, `build.zig.zon`, `src/root.zig`, and a
 `python/<project_name>/__init__.py` package directory. If a `pyproject.toml`
-exists, it adds the `build-system` block automatically.
-Pass `--alloconda-path` to use a local alloconda checkout instead of fetching.
+exists, it adds the `build-system` and `[tool.alloconda] package-dir` entries;
+if one is missing, `alloconda init` creates a basic `pyproject.toml` with
+`[project]` metadata, `requires-python`, an empty dependency list, and the
+alloconda build backend. Pass `--alloconda-path` to use a local alloconda
+checkout instead of fetching.
+
+To create the project directory and scaffold it in one command, use
+`alloconda new`:
+
+```bash
+uvx alloconda new hello_alloconda
+```
+
+`alloconda new [PATH]` creates `PATH` (default: current directory) when needed
+(or uses an empty existing directory), then writes the same files as `alloconda init`, including
+`pyproject.toml` when absent. It refuses to scaffold into a non-empty directory
+unless `--force` is passed. Options mirror `init`: `--name`, `--module-name`,
+`--alloconda-path`, `--force`, and `--use-pypi-zig`.
 
 For a released alloconda install, the generated `[build-system] requires` is
 `alloconda` (or `alloconda[zig]` when no system Zig is on `PATH`). When
@@ -182,6 +198,56 @@ artifacts and symlinks are skipped. `include` and `exclude` under
 `[tool.alloconda]` filter optional files while required project files, source
 trees, and license files are retained; `license-files` matches are always
 included.
+
+## Publish
+
+```bash
+uvx --python 3.15 alloconda publish --python-version 3.15 --include-musllinux --yes
+```
+
+`alloconda publish` builds wheels with the same matrix as `alloconda wheel-all`
+and builds an sdist with `alloconda sdist`, then verifies the files with
+`twine check --strict` (using `twine` or `uvx twine`) and uploads them with
+`uv publish` when available or `twine upload` otherwise. It respects
+`[tool.alloconda]` settings such as `python-version`, `targets`, `abi3`,
+`out-dir`, and `publish-sdist`.
+
+Options:
+- `--repository` / `--repository-url`: index name (for example `pypi` or
+  `testpypi`) or explicit upload endpoint
+- `--token`, `--username`, `--password`: upload credentials; prefer environment
+  variables such as `UV_PUBLISH_TOKEN`, `TWINE_USERNAME`, and `TWINE_PASSWORD`
+  (secrets are passed to the uploader through the environment and are never
+  printed)
+- `--skip-build`: upload existing files in the output directory instead of
+  rebuilding
+- `--skip-check`: skip `twine check --strict`
+- `--yes`: skip the confirmation prompt; required in non-interactive mode
+- `--project-dir`, `--out-dir` (alias `--dist-dir`)
+- `--sdist/--no-sdist`: build and upload an sdist in addition to wheels
+  (default: `true` or `[tool.alloconda] publish-sdist`)
+- Wheel build flags forwarded to `wheel-all`: `--python-version`, `--all`,
+  `--target`, `--include-musllinux`, `--abi3`, `--abi3-version`
+
+Use `--yes` in CI and agent workflows; without it, publish prompts in a terminal
+and exits with an error in non-interactive mode. PyPI trusted publishing is an
+OIDC flow and works best in CI (`--token` and other credentials are for local
+or scripted uploads). See [Publishing wheels](publish.md) for details.
+
+## Generate a CI workflow
+
+```bash
+uvx --python 3.15 alloconda generate-ci
+```
+
+`alloconda generate-ci` emits a GitHub Actions workflow at
+`.github/workflows/publish.yml` (by default) with pinned setup, build, check,
+artifact, and PyPI trusted-publishing steps. Options:
+- `--name`: workflow name and default filename stem (default: `Publish`)
+- `--out`: output file path or existing directory
+- `--project-dir`: project root containing `pyproject.toml`
+- `--publish/--no-publish`: include or omit the trusted-publishing job
+- `--force`: overwrite an existing workflow file (refused without `--force`)
 
 ## Inspect
 

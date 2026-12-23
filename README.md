@@ -45,18 +45,17 @@ warns and keeps the plain requirement. A local `--alloconda-path` checkout
 writes a local `file://` build requirement.
 
 ```bash
-mkdir hello_alloconda
+uvx alloconda new hello_alloconda
 cd hello_alloconda
-uv init --bare
-uvx alloconda init
 uvx alloconda develop
 uv run python -c "import hello_alloconda; print(hello_alloconda.hello('alloconda'))"
 ```
 
-`alloconda init` creates `build.zig`, `build.zig.zon`, `src/root.zig`, and
-`python/<project_name>/`, and adds the build backend to `pyproject.toml`.
-`alloconda develop` builds the extension and installs the project in editable
-mode.
+`alloconda new` creates the project directory, `build.zig`, `build.zig.zon`,
+`src/root.zig`, `python/<project_name>/`, and a basic `pyproject.toml` (or run
+`alloconda init` inside an existing directory; both add the build backend to
+`pyproject.toml`, creating it when missing). `alloconda develop` builds the
+extension and installs the project in editable mode.
 
 ## Build wheels
 
@@ -69,8 +68,12 @@ python-build-standalone headers on demand. Use `--dry-run` to inspect the
 matrix, `--target` to override targets, or `uvx alloconda wheel` for a single
 wheel. Build a source distribution with `uvx alloconda sdist` (or `uv build
 --sdist`), which writes a `PKG-INFO`-equipped `.tar.gz` to `dist/` by default.
-See
-[Cross-compiling wheels](https://alloconda.withmatt.com/cross-compile.html).
+Publish everything with `uvx alloconda publish --python-version 3.15
+--include-musllinux --yes` (builds, runs `twine check --strict`, and uploads
+with `uv publish` or `twine`), or generate a GitHub Actions release workflow
+with `uvx alloconda generate-ci`. See
+[Cross-compiling wheels](https://alloconda.withmatt.com/cross-compile.html) and
+[Publishing wheels](https://alloconda.withmatt.com/publish.html).
 
 ## Examples
 
