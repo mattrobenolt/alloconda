@@ -456,7 +456,7 @@ fn buildOptionsParamArray(
                     .varkw => .varkw,
                 },
                 .name = entry.name,
-                .annotation = if (is_capture) "Any" else stub_types.annotation(visible_type),
+                .annotation = if (is_capture) "Any" else stub_types.paramAnnotation(visible_type),
                 .default = default_text,
             };
             index += 1;
@@ -477,7 +477,7 @@ fn buildOptionsParamArray(
             out[index] = .{
                 .kind = .positional_only,
                 .name = fallbackParamName(name, i),
-                .annotation = stub_types.annotation(visible_type),
+                .annotation = stub_types.paramAnnotation(visible_type),
                 .default = default_text,
             };
             index += 1;
@@ -506,7 +506,7 @@ fn buildOptionsParamArray(
             out[index] = .{
                 .kind = .keyword_only,
                 .name = field_name[0..field_name.len],
-                .annotation = stub_types.annotation(FT),
+                .annotation = stub_types.paramAnnotation(FT),
                 .default = default_text,
             };
             index += 1;

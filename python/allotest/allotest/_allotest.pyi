@@ -100,11 +100,28 @@ def write_all(stream: BinaryIO, data: bytes | bytearray | memoryview) -> int: ..
 def io_buffered_read(stream: BinaryIO, max_len: int) -> bytes: ...
 def io_unbuffered_read(stream: BinaryIO, max_len: int) -> bytes: ...
 def io_buffered_read_named(reader: BinaryIO, max_len: int) -> bytes: ...
+def io_buffered_read_options(
+    reader: BinaryIO,
+    max_len: int,
+    *,
+    prefix: str = ...,
+    suffix: str = ...,
+) -> tuple[bytes, str, str]: ...
+def io_buffered_read_varargs(
+    reader: BinaryIO, max_len: int, *args: Any
+) -> tuple[bytes]: ...
 def io_optional_buffered_read(
     max_len: int, reader: BinaryIO | None = ...
 ) -> bytes: ...
 def io_buffered_write(
     stream: BinaryIO, data: bytes | bytearray | memoryview
+) -> int: ...
+def io_buffered_write_options(
+    writer: BinaryIO,
+    data: bytes | bytearray | memoryview,
+    *,
+    prefix: str = ...,
+    suffix: str = ...,
 ) -> int: ...
 def io_unbuffered_write(
     stream: BinaryIO, data: bytes | bytearray | memoryview
@@ -930,10 +947,13 @@ __all__ = [
     "io_buffered_read_error",
     "io_buffered_read_gil_roundtrip",
     "io_buffered_read_named",
+    "io_buffered_read_options",
+    "io_buffered_read_varargs",
     "io_buffered_write",
     "io_buffered_write_deinit",
     "io_buffered_write_error",
     "io_buffered_write_flush",
+    "io_buffered_write_options",
     "io_copy_buffered",
     "io_custom_buffer_read",
     "io_frompy_reader",

@@ -212,6 +212,20 @@ class TestTypedReaders:
         stream = io.BytesIO(b"abc")
         assert allotest.io_buffered_read_named(stream, 3) == b"abc"
 
+    def test_buffered_read_options_auto_cleanup(self) -> None:
+        stream = io.BytesIO(b"hello")
+        before = sys.getrefcount(stream)
+        assert allotest.io_buffered_read_options(
+            stream, 4, prefix="pre", suffix="post"
+        ) == (b"hell", "pre", "post")
+        assert sys.getrefcount(stream) == before
+
+    def test_buffered_read_varargs_auto_cleanup(self) -> None:
+        stream = io.BytesIO(b"hello")
+        before = sys.getrefcount(stream)
+        assert allotest.io_buffered_read_varargs(stream, 4, "ignored", 42) == (b"hell",)
+        assert sys.getrefcount(stream) == before
+
     def test_frompy_reader_manual_cleanup(self) -> None:
         stream = io.BytesIO(b"hello")
         before = sys.getrefcount(stream)
@@ -286,6 +300,13 @@ class TestTypedWriters:
         stream = io.BytesIO()
         assert allotest.io_buffered_write(_as_binary_io(stream), b"hi") == 2
         assert stream.getvalue() == b"hi"
+
+    def test_buffered_write_options_auto_flush(self) -> None:
+        stream = io.BytesIO()
+        before = sys.getrefcount(stream)
+        assert allotest.io_buffered_write_options(stream, b"hi", suffix="!") == 3
+        assert stream.getvalue() == b"hi!"
+        assert sys.getrefcount(stream) == before
 
     def test_buffered_write_explicit_flush(self) -> None:
         stream = io.BytesIO()

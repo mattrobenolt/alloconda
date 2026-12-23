@@ -2493,7 +2493,8 @@ fn callImplOptions(
     comptime layout: ClassLayout,
 ) PyError!?*c.PyObject {
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
-    const all_types = comptime paramTypes(fn_info.param_types);
+    const params = fn_info.param_types;
+    const all_types = comptime paramTypes(params);
     const arg_offset = comptime hiddenReceiverCount(func, include_self, py_self);
     const visible_types = comptime argTypes(all_types, arg_offset);
     if (comptime visible_types.len == 0) {
@@ -2510,6 +2511,8 @@ fn callImplOptions(
     inline for (&option_values) |*slot| slot.* = null;
 
     var tuple: meta.ArgsTuple(@TypeOf(func)) = undefined;
+    var auto_done: [params.len]bool = @splat(false);
+    defer cleanupAutoAdapters(func, &tuple, auto_done[0..]);
     try assignReceiver(func, include_self, py_self, self_obj, &tuple, layout);
 
     if (comptime arg_names) |names| {
@@ -2625,12 +2628,18 @@ fn callImplOptions(
                 .positional_only, .positional_or_keyword, .keyword_only => {
                     if (filled[param.param_index]) {
                         tuple[tuple_index] = try fromPy(param_type, values[param.param_index].?);
+                        if (markAutoAdapter(param_type, &tuple[tuple_index])) {
+                            auto_done[tuple_index] = true;
+                        }
                     } else if (comptime param.named_index >= first_default) {
                         const default_index = comptime param.named_index - first_default;
                         const default_value = comptime defaults.?[default_index];
                         const default_obj = try default_value.toPyObject();
                         default_objs[default_index] = default_obj;
                         tuple[tuple_index] = try fromPy(param_type, default_obj);
+                        if (markAutoAdapter(param_type, &tuple[tuple_index])) {
+                            auto_done[tuple_index] = true;
+                        }
                     } else if (comptime isOptionalType(param_type)) {
                         tuple[tuple_index] = null;
                     } else if (comptime param.kind == .keyword_only) {
@@ -2668,7 +2677,8 @@ fn callImplOptions(
 
         const options_index = arg_offset + fixed_types.len;
         tuple[options_index] = try buildOptionsValue(options_type, option_values);
-        return callAndConvert(func, tuple, mode);
+        const result = callAndConvert(func, tuple, mode);
+        return finishAutoResult(func, &tuple, auto_done[0..], result);
     }
 
     const min_args = comptime requiredArgCount(fixed_types, defaults);
@@ -2718,11 +2728,17 @@ fn callImplOptions(
         if (i < got) {
             const item = try PyTuple.getItem(args_obj.?, i);
             tuple[tuple_index] = try fromPy(param_type, item);
+            if (markAutoAdapter(param_type, &tuple[tuple_index])) {
+                auto_done[tuple_index] = true;
+            }
         } else if (comptime hasDefault(defaults, max_args, i)) {
             const default_value = comptime defaultForParam(defaults, max_args, i).?;
             const default_obj = try default_value.toPyObject();
             default_objs[i - first_default] = default_obj;
             tuple[tuple_index] = try fromPy(param_type, default_obj);
+            if (markAutoAdapter(param_type, &tuple[tuple_index])) {
+                auto_done[tuple_index] = true;
+            }
         } else if (comptime isOptionalType(param_type)) {
             tuple[tuple_index] = null;
         } else {
@@ -2732,7 +2748,8 @@ fn callImplOptions(
 
     const options_index = arg_offset + fixed_types.len;
     tuple[options_index] = try buildOptionsValue(options_type, option_values);
-    return callAndConvert(func, tuple, mode);
+    const result = callAndConvert(func, tuple, mode);
+    return finishAutoResult(func, &tuple, auto_done[0..], result);
 }
 
 fn buildOptionsValue(

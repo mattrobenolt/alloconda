@@ -181,6 +181,20 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
         .doc = "Read with a typed buffered reader and named arguments",
         .args = &.{ "reader", "max_len" },
     }),
+    .io_buffered_read_options = py.function(ioBufferedReadOptions, .{
+        .doc = "Read with a typed buffered reader and struct options",
+        .args = &.{ "reader", "max_len" },
+        .options_param = true,
+    }),
+    .io_buffered_read_varargs = py.function(ioBufferedReadVarargs, .{
+        .doc = "Read with a typed buffered reader and *args capture",
+        .args = &.{ "reader", "max_len", "*args" },
+    }),
+    .io_buffered_write_options = py.function(ioBufferedWriteOptions, .{
+        .doc = "Write with a typed buffered writer and struct options",
+        .args = &.{ "writer", "data" },
+        .options_param = true,
+    }),
     .io_optional_buffered_read = py.function(ioOptionalBufferedRead, .{
         .doc = "Read with an optional typed buffered reader",
         .args = &.{ "max_len", "reader" },
@@ -1108,6 +1122,30 @@ fn ioBufferedRead(reader: py.IoBufferedReader, max_len: i64) !py.Bytes {
     return ioReadAdapter(reader, max_len);
 }
 
+const IoCallOptions = struct {
+    prefix: []const u8 = "io",
+    suffix: []const u8 = "",
+};
+
+fn ioBufferedReadOptions(
+    reader: py.IoBufferedReader,
+    max_len: i64,
+    opts: IoCallOptions,
+) !py.Tuple {
+    const data = try ioReadAdapter(reader, max_len);
+    return py.Tuple.from(.{ data, opts.prefix, opts.suffix });
+}
+
+fn ioBufferedReadVarargs(
+    reader: py.IoBufferedReader,
+    max_len: i64,
+    extra: py.Tuple,
+) !py.Tuple {
+    _ = extra;
+    const data = try ioReadAdapter(reader, max_len);
+    return py.Tuple.from(.{data});
+}
+
 fn ioUnbufferedRead(reader: py.IoUnbufferedReader, max_len: i64) !py.Bytes {
     return ioReadAdapter(reader, max_len);
 }
@@ -1119,6 +1157,16 @@ fn ioOptionalBufferedRead(max_len: i64, reader: ?py.IoBufferedReader) !py.Bytes 
 
 fn ioBufferedWrite(writer: py.IoBufferedWriter, data: py.BytesView) !usize {
     return ioWriteAdapter(writer, data);
+}
+
+fn ioBufferedWriteOptions(
+    writer: py.IoBufferedWriter,
+    data: py.BytesView,
+    opts: IoCallOptions,
+) !usize {
+    const written = try ioWriteAdapter(writer, data);
+    try writer.writeAll(opts.suffix);
+    return written + opts.suffix.len;
 }
 
 fn ioUnbufferedWrite(writer: py.IoUnbufferedWriter, data: py.BytesView) !usize {

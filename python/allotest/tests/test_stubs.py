@@ -91,7 +91,7 @@ def test_generated_stub_contains_expected_signatures() -> None:
         "label: str | None = None, **kwargs: Any) -> tuple[Any, ...]:"
     ) in source
     assert (
-        "def options_nested(*, point: dict[str, Any], values: list[int] = [1, 2], "
+        "def options_nested(*, point: dict[str, Any], values: Iterable[int] = [1, 2], "
         "note: str | None = None) -> tuple[Any, ...]:"
     ) in source
     assert (
