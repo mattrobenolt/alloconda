@@ -18,7 +18,7 @@ build:
 wheel:
     rm -rf dist
     uv run --all-packages --all-groups --all-extras alloconda wheel-all
-    uv run --all-packages --all-groups --all-extras alloconda inspect-lib zig-out/lib/*
+    uv run --all-packages --all-groups --all-extras alloconda inspect-lib zig-out/lib/lib_zigzon.*
     uv run --all-packages --all-groups --all-extras alloconda inspect --verify dist/*.whl
 
 e2e: wheel
