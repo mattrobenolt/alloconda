@@ -890,6 +890,29 @@ if (try value.equals(other)) {
 const not_impl = py.notImplemented();  // borrowed; do not deinit
 ```
 
+## Type annotations for object returns
+
+`py.Object` can hold any Python value, so generated stubs render `py.Object`
+returns and properties as `Any` by default. When a binding returns a more
+specific Python type, set `.returns` in its `MethodOptions` (or in a property
+getter's `py.method` options):
+
+```zig
+.token = py.method(getToken, .{ .returns = "Token" }),
+.label = py.method(getLabel, .{ .returns = "str | None" }),
+.token_prop = py.property(.{
+    .get = py.method(getToken, .{ .returns = "Token" }),
+}),
+```
+
+The string is emitted verbatim in the generated stub and has no runtime effect.
+Property setters keep their derived value annotation and `-> None` return.
+Generated stubs do not synthesize imports or type aliases for explicit
+annotations; use a built-in type, a union, or a class defined in the same stub,
+or keep a hand-written `.pyi` stub for precise object graphs, imported types,
+protocols, aliases, and generics. See [Type stubs](zig-api.md#type-stubs-pyi) and
+[Method options](zig-api.md#method-options).
+
 ## Calling Python objects
 
 ```zig

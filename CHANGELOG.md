@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Generated stub precision for `py.Object` returns and built-in dunders
+  ([#59](https://github.com/mattrobenolt/alloconda/issues/59)):
+  `MethodOptions.returns` emits an explicit Python return annotation verbatim
+  in generated stubs for functions, methods, class/static methods, dunder
+  slots, and property getters (no runtime effect; property setters keep their
+  derived value annotation). `py.Object` returns for `__repr__` and `__str__`
+  now render as `str`, while existing dunder special cases (`__new__` -> `Self`,
+  comparisons -> `bool`, self-returning dunders -> `Self`, `__init__`/`__del__`
+  -> `None`) are preserved and explicit `.returns` overrides take precedence.
+  Hand-written `.pyi` stubs remain the escape hatch for precise object graphs,
+  imported types, aliases, and generics.
+
 ## [0.0.1a9] - 2026-12-23
 
 ### Added

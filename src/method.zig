@@ -145,6 +145,16 @@ pub fn default(value: anytype) DefaultValue {
 pub const MethodOptions = struct {
     name: ?[:0]const u8 = null,
     doc: ?[:0]const u8 = null,
+    /// Explicit Python return type annotation for generated stubs, emitted
+    /// verbatim in the `.pyi` file with no runtime effect. When null, stub
+    /// generation derives the annotation from the Zig return type and
+    /// built-in dunder rules.
+    ///
+    /// Use a standard Python type expression such as `"str | None"` or a
+    /// class name from the same module, for example `"Token"`. For property
+    /// getters, set `.returns` on the getter's `py.method` options to override
+    /// the property's generated return annotation.
+    returns: ?[]const u8 = null,
     /// Python-visible parameter names in declaration order. When omitted, the
     /// binding accepts positional arguments only and rejects keyword arguments.
     ///
@@ -254,7 +264,9 @@ pub const PropertySpec = struct {
     // inline payload offset differs from dict-enabled classes.
     get_no_dict: c.getter = null,
     set_no_dict: c.setter = null,
-    /// Python return annotation for stub generation, derived from the getter.
+    /// Python return annotation for stub generation, resolved from the
+    /// getter's `.returns` override when present or derived from its Zig
+    /// return type.
     get_annotation: ?[]const u8 = null,
     /// Python value annotation for stub generation, derived from the setter.
     set_annotation: ?[]const u8 = null,
@@ -329,6 +341,9 @@ pub fn property(comptime options: anytype) PropertySpec {
 }
 
 fn propertyGetterAnnotation(comptime spec: anytype) []const u8 {
+    if (spec.options.returns) |annotation| {
+        return stub_types.explicitReturnAnnotation(annotation);
+    }
     const Func = @TypeOf(spec.func);
     const fn_info = @typeInfo(Func).@"fn";
     const ret_type = fn_info.return_type orelse

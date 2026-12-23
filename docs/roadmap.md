@@ -44,9 +44,10 @@ complete:
   and slots-only classes ([#56](https://github.com/mattrobenolt/alloconda/issues/56)),
   richer conversions and wrappers (most of
   [#7](https://github.com/mattrobenolt/alloconda/issues/7)), typed IO adapters
-  ([#47](https://github.com/mattrobenolt/alloconda/issues/47)), and nested
-  submodules ([#27](https://github.com/mattrobenolt/alloconda/issues/27)) have
-  landed.
+  ([#47](https://github.com/mattrobenolt/alloconda/issues/47)), generated stub
+  precision ([#59](https://github.com/mattrobenolt/alloconda/issues/59)), and
+  nested submodules ([#27](https://github.com/mattrobenolt/alloconda/issues/27))
+  have landed.
 - The CLI covers scaffolding (`init`/`new`), builds, editable installs, single
   wheels, cross-compiled wheel matrices, source distributions (`sdist`),
   publishing (`publish`/`generate-ci`), inspection with wheel validation
@@ -115,13 +116,6 @@ and remaining work is consolidated under `0.1.0`.
   the current `str` default) and recursive allocation for nested slices inside
   arrays, tuples, and structs (currently converted field by field with
   `py.fromPyAlloc`).
-- [#59 Improve generated stub precision for `py.Object` returns and built-in dunders](https://github.com/mattrobenolt/alloconda/issues/59):
-  generated stubs currently emit `Any` for `py.Object` returns and properties,
-  which makes them mostly unusable for typed public APIs. Built-in `__repr__`
-  and `__str__` should render `str`, and `__eq__` and `__ne__` should render
-  `bool`. Add an explicit annotation mechanism for `py.Object` returns and
-  properties while preserving hand-written `.pyi` stubs as the escape hatch for
-  precise object graphs.
 - [#64 Add keyword-argument call helpers for `Object` methods](https://github.com/mattrobenolt/alloconda/issues/64):
   pgz had to drop to `c.PyObject_Call` for constructors called with keyword
   arguments such as `UUID(bytes=...)` and `datetime(..., tzinfo=...)`. Add safe
@@ -179,7 +173,6 @@ and remaining work is consolidated under `0.1.0`.
   ([#55](https://github.com/mattrobenolt/alloconda/issues/55),
   [#12](https://github.com/mattrobenolt/alloconda/issues/12),
   [#7](https://github.com/mattrobenolt/alloconda/issues/7),
-  [#59](https://github.com/mattrobenolt/alloconda/issues/59),
   [#64](https://github.com/mattrobenolt/alloconda/issues/64),
   [#65](https://github.com/mattrobenolt/alloconda/issues/65),
   [#66](https://github.com/mattrobenolt/alloconda/issues/66),

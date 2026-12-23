@@ -168,11 +168,13 @@ For an event-loop recipe using asyncio's `add_reader`/`add_writer`,
 [Asyncio I/O integration](#asyncio-io-integration).
 
 Generated stubs render `__await__` and `__anext__` handlers that return
-`py.Object` as `Any`, and `__aiter__` as `Self`; they do not synthesize
-`Awaitable`/`AsyncIterator` annotations or custom type aliases. For typed async
-APIs, keep a hand-written `.pyi` stub with the precise awaitable and iterator
-types plus an empty `py.typed` marker. See [Custom aliases, generics, unions,
-and async types](zig-api.md#custom-aliases-generics-unions-and-async-types).
+`py.Object` as `Any` unless the handler sets `.returns`, and `__aiter__` as
+`Self`. An explicit `.returns = "Awaitable[bytes]"` is emitted verbatim, but
+generated stubs do not synthesize `Awaitable`/`AsyncIterator` imports or
+custom type aliases. For typed async APIs that need imported types or aliases,
+keep a hand-written `.pyi` stub with the precise awaitable and iterator types
+plus an empty `py.typed` marker. See [Custom aliases, generics, unions, and
+async types](zig-api.md#custom-aliases-generics-unions-and-async-types).
 
 ## Asyncio I/O integration
 

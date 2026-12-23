@@ -28,6 +28,19 @@ def _function_names(body: list[ast.stmt]) -> set[str]:
     return {node.name for node in body if isinstance(node, ast.FunctionDef)}
 
 
+def _method_defs(node: ast.ClassDef, name: str) -> list[ast.FunctionDef]:
+    return [
+        item
+        for item in node.body
+        if isinstance(item, ast.FunctionDef) and item.name == name
+    ]
+
+
+def _method_returns(node: ast.FunctionDef) -> str:
+    assert node.returns is not None
+    return ast.unparse(node.returns)
+
+
 def test_generated_stub_is_valid_python() -> None:
     if not STUB_PATH.is_file():
         pytest.skip("generated stub not present; run `alloconda build` first")
@@ -35,6 +48,78 @@ def test_generated_stub_is_valid_python() -> None:
     # Compile just like `python -m py_compile` so syntax errors fail the test.
     compile(source, str(STUB_PATH), "exec")
     ast.parse(source)
+
+
+def test_generated_stub_return_annotations_and_overrides() -> None:
+    if not STUB_PATH.is_file():
+        pytest.skip("generated stub not present; run `alloconda build` first")
+    tree = ast.parse(STUB_PATH.read_text())
+    classes = {
+        node.name: node for node in tree.body if isinstance(node, ast.ClassDef)
+    }
+
+    # py.Object returns for __repr__/__str__ render as str, and existing dunder
+    # special cases stay intact.
+    dunder_basics = classes["DunderBasics"]
+    assert _method_returns(_method_defs(dunder_basics, "__repr__")[0]) == "str"
+    assert _method_returns(_method_defs(dunder_basics, "__str__")[0]) == "str"
+    assert _method_returns(_method_defs(classes["ComparePoint"], "__eq__")[0]) == "bool"
+    assert (
+        _method_returns(_method_defs(classes["NullableCompare"], "__eq__")[0])
+        == "bool"
+    )
+    assert (
+        _method_returns(_method_defs(classes["ContextLock"], "__enter__")[0])
+        == "Self"
+    )
+    assert (
+        _method_returns(_method_defs(classes["NumberBox"], "__iadd__")[0])
+        == "Self"
+    )
+    assert _method_returns(_method_defs(classes["NewBox"], "__new__")[0]) == "Self"
+    assert _method_returns(_method_defs(classes["DelBox"], "__del__")[0]) == "None"
+
+    # Explicit .returns annotations are emitted verbatim and take precedence
+    # over derived types and built-in dunder special cases.
+    box = classes["StubPrecisionBox"]
+    assert _method_returns(_method_defs(box, "__repr__")[0]) == "str | bytes"
+    assert _method_returns(_method_defs(box, "__str__")[0]) == "str"
+    assert _method_returns(_method_defs(box, "count")[0]) == "int | str"
+    assert (
+        _method_returns(_method_defs(box, "token")[0]) == "StubPrecisionBox"
+    )
+
+    value_defs = _method_defs(box, "value")
+    getter = next(
+        item
+        for item in value_defs
+        if any(
+            ast.unparse(decorator) == "property" for decorator in item.decorator_list
+        )
+    )
+    setter = next(
+        item
+        for item in value_defs
+        if any(
+            ast.unparse(decorator).endswith(".setter")
+            for decorator in item.decorator_list
+        )
+    )
+    assert _method_returns(getter) == "str | None"
+    assert [arg.arg for arg in setter.args.args] == ["self", "value"]
+    value_arg = setter.args.args[1]
+    assert value_arg.annotation is not None
+    assert ast.unparse(value_arg.annotation) == "Any"
+    assert _method_returns(setter) == "None"
+
+    functions = {
+        node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)
+    }
+    annotated = functions["annotated_object_return"]
+    assert _method_returns(annotated) == "str | None"
+    assert [arg.arg for arg in annotated.args.args] == ["value"]
+    assert annotated.args.args[0].annotation is not None
+    assert ast.unparse(annotated.args.args[0].annotation) == "Any"
 
 
 def test_generated_stub_contains_expected_signatures() -> None:

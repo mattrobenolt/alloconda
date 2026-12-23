@@ -6,6 +6,25 @@ const mem = std.mem;
 
 const types = @import("types.zig");
 
+/// Validate an explicit `MethodOptions.returns` annotation and return it
+/// unchanged.
+///
+/// Explicit annotations are emitted verbatim in generated stubs, so reject an
+/// empty or multi-line value at compile time.
+pub inline fn explicitReturnAnnotation(comptime text: []const u8) []const u8 {
+    comptime {
+        if (mem.trim(u8, text, " \t").len == 0) {
+            @compileError("returns annotation must not be empty");
+        }
+        for (text) |ch| {
+            if (ch == '\n' or ch == '\r') {
+                @compileError("returns annotation must be a single-line Python type expression");
+            }
+        }
+        return text;
+    }
+}
+
 /// Return a Python type annotation for a Zig type as a comptime string.
 ///
 /// Types that alloconda cannot convert in a given direction still produce a

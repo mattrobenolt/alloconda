@@ -159,9 +159,16 @@ Stub generation covers:
   struct fields (rendered as keyword-only parameters with Zig field defaults;
   optional Zig parameters/fields without an explicit default render as `= None`)
 - `@classmethod`, `@staticmethod`, `__new__` (rendered as `cls` returning
-  `Self`), and common dunder slots
+  `Self`), and common dunder slots (`__repr__`/`__str__` returning `py.Object`
+  render as `str`, comparison dunders render `bool`, `__init__`/`__del__`
+  render `None`, and self-returning dunders render `Self`)
+- explicit return annotations via `MethodOptions.returns` on functions,
+  methods, class/static methods, dunder slots, and property getters, emitted
+  verbatim with no runtime effect
 - `py.Class`/`py.BaseClass` docstrings, methods, and properties (`@property`
-  plus a setter when a getter exists)
+  plus a setter when a getter exists); a property getter's `.returns` override
+  sets the generated property return annotation while setter annotations keep
+  deriving from the setter value type
 - custom exceptions (`py.exception`/`withExceptions`) with their built-in base
   class
 - nested submodules (`py.submodule`, `Module.withSubmodules`, and
@@ -186,22 +193,33 @@ Sequence-shaped parameters (fixed arrays and non-byte slices) render as
 `Iterable[T]` because argument conversion accepts any Python iterable, while
 return values render as `list[T]`. Standard self-returning dunder slots
 (`__enter__`, `__aenter__`, `__iter__`, `__aiter__`, and in-place operators)
-render their `py.Object` return as `Self`.
+render their `py.Object` return as `Self`; `__repr__` and `__str__` handlers
+returning `py.Object` render as `str`.
+
+Set `MethodOptions.returns` on a function, method, classmethod, staticmethod,
+dunder slot, or property getter to emit an explicit return annotation
+verbatim. It takes precedence over derived annotations and the built-in dunder
+special cases, and has no runtime effect. For example `.returns = "Token"` or
+`.returns = "str | None"`.
 
 Limitations:
 
 - `py.function`/`py.method` without `.args` cannot recover Zig parameter names;
   the stub uses `arg0`, `arg1`, ... and marks them positional-only. Provide
   `.args` for meaningful names.
-- `py.Object` maps to `Any`; methods returning `self` or custom class instances
-  typed as `py.Object` are not inferred as the class type, except `__new__` and
-  the standard self-returning dunders listed above.
+- `py.Object` maps to `Any` unless `.returns` is set. Methods and properties
+  returning `self` or custom class instances typed as `py.Object` are not
+  inferred as the class type, except `__new__`, the standard self-returning
+  dunders listed above, and `__repr__`/`__str__` which render `str`. Use
+  `.returns = "Token"` on the binding (or on a property getter's `py.method`
+  options) to annotate object returns explicitly.
 - `py.buffer` specs are skipped, and raw `.withMethods([*c]const PyMethodDef)`
   tables cannot be described. Classes that define a `py.buffer` still render
   their regular methods, properties, and docstrings, but the buffer protocol
   itself is not declared in the stub.
 - Properties with only a setter or deleter render as attribute or `Any`
-  entries.
+  entries. A property getter returning `py.Object` renders as `Any` unless the
+  getter's `py.method` options set `.returns`.
 - Instance attributes assigned dynamically through `self.setAttr(...)` (or
   Python `__dict__` in tests) are not part of compile-time metadata and are not
   emitted. Hand-written stubs can add them and are preserved.
@@ -235,14 +253,19 @@ has direct consequences for libraries with typed APIs:
 | Generics, `TypeVar`, `Protocol`, `TypedDict` | Never synthesized; no generic type variables or type relationships are inferred. `py.List` -> `list[Any]`, `py.Dict` -> `dict[Any, Any]`, `py.Tuple` -> `tuple[Any, ...]`, `py.Set` -> `set[Any]`, `py.FrozenSet` -> `frozenset[Any]` |
 | Tuple structs, arrays, slices | Tuple structs preserve per-field annotations (`tuple[int, str]`); fixed arrays/slices preserve element type: parameters render `Iterable[T]`, returns render `list[T]` |
 | Named structs | Render `dict[str, Any]`; field types are not reflected in the annotation |
-| `py.Object` | Renders `Any` in parameters, returns, attributes, and properties; a handler returning `self` or a custom class instance through `py.Object` is not inferred as that class |
-| `AsyncIterator` / `Awaitable` / async slots | Never emitted. With a `py.Object` return, `__await__` renders `Any`, `__anext__` renders `Any`, and `__aiter__` renders `Self` (self-returning dunder special case). `__enter__`, `__aenter__`, `__iter__`, and in-place operators returning `py.Object` also render `Self`; `__new__` renders `Self`; comparisons render `bool`; `__init__`/`__del__` render `None` |
+| `py.Object` | Renders `Any` in parameters, attributes, returns, and properties by default. `.returns` on functions/methods and property getters emits the given annotation verbatim, and `__repr__`/`__str__` returns render `str`. A handler returning `self` or a custom class instance through `py.Object` is not inferred as that class unless annotated. |
+| `AsyncIterator` / `Awaitable` / async slots | `Awaitable`/`AsyncIterator` aliases are never synthesized or imported. With a `py.Object` return and no `.returns` override, `__await__` renders `Any`, `__anext__` renders `Any`, and `__aiter__` renders `Self` (self-returning dunder special case). `__enter__`, `__aenter__`, `__iter__`, and in-place operators returning `py.Object` also render `Self`; `__new__` renders `Self`; comparisons render `bool`; `__repr__`/`__str__` render `str`; `__init__`/`__del__` render `None`. `.returns` overrides these defaults verbatim. |
 
 `py.Object` is intentionally the escape hatch for arbitrary Python objects at
 runtime, so `Any` is the safe generated annotation, but it loses useful type
-information for public async and container APIs. There is no per-handler stub
-annotation override today; hand-written stubs are the supported way to express
-precise object graphs, protocols, aliases, and generics.
+information for public async and container APIs. Set `.returns` to a Python
+type expression to emit a more precise return annotation verbatim (for example
+`.returns = "Token"` on a method or `.returns = "str | None"` on a function or
+property getter); the string has no runtime effect. Generated stubs do not
+synthesize imports or type aliases for explicit annotations, and standard
+built-in names or classes from the same stub work without extra imports.
+Hand-written stubs remain the escape hatch for precise object graphs,
+protocols, imported types, aliases, and generics.
 
 #### Coexisting with hand-written `.pyi` stubs
 
@@ -339,7 +362,8 @@ fn streamAwaitable(self: py.Object) !py.Object {
 ```
 
 The generated stub can only describe the declared Zig types, so the
-`py.Object` parameters and async slots become `Any`/`Self`:
+`py.Object` parameters and async slots become `Any`/`Self` unless a handler
+sets `.returns`:
 
 ```python
 # Generated by alloconda. Do not edit.
@@ -352,10 +376,15 @@ class AsyncStream:
     def read(self, limit: int) -> Any: ...
 ```
 
-Keep the generated artifact for reference, and ship a hand-written
-`_native.pyi` (with `py.typed`) when consumers need precise async types. The
-stub below also illustrates an `AwaitableValue` class and a generic `decode`
-binding that are not shown in the Zig excerpt:
+Set `.returns` on `streamAnext` or `streamRead` (for example
+`.returns = "Awaitable[bytes]"`) to emit an explicit annotation verbatim, but
+generated stubs automatically import `Any`, `Self`, and `Iterable` when those
+names appear in annotations; they do not synthesize
+`Awaitable`/`AsyncIterator` imports or custom type aliases. Keep the generated
+artifact for reference, and
+ship a hand-written `_native.pyi` (with `py.typed`) when consumers need precise
+async types. The stub below also illustrates an `AwaitableValue` class and a
+generic `decode` binding that are not shown in the Zig excerpt:
 
 ```python
 # python/mypkg/_native.pyi
@@ -418,15 +447,15 @@ them. Unsupported combinations are compile errors.
 
 | Binding form | Definition and receiver | Supported `MethodOptions` | `.py_self` |
 |--------------|------------------------|--------------------------|------------|
-| Function | `py.function(fn, .{...})`; no receiver | `.name`, `.doc`, `.args` (names, `/`, `*`, `*args`, `**kwargs`), `.defaults`, `.options_param` | No |
-| Instance method | `py.method(fn, .{...})`; `self: py.Object`/`?py.Object` or `*Payload` | `.name`, `.doc`, `.args`, `.defaults`, `.options_param`; `.py_self` with a `*Payload` receiver | Yes, with `*Payload` only |
-| Class method | `py.classmethod(fn, .{...})`; `cls: py.Object` or `?py.Object` | `.name`, `.doc`, `.args`, `.defaults`, `.options_param` | No |
-| Static method | `py.staticmethod(fn, .{...})`; no receiver | `.name`, `.doc`, `.args`, `.defaults`, `.options_param` | No |
-| `__init__` | Must be `py.method`; instance receiver (`self: py.Object`/`?py.Object` or `*Payload`); name fixed | `.doc`, `.args`, `.defaults`, `.options_param`; `.py_self` with `*Payload` | Yes, with `*Payload` only |
-| `__new__` | Must be `py.classmethod`; `cls: py.Object` or `?py.Object`; name fixed | `.doc`, `.args`, `.defaults`, `.options_param` | No (classmethod) |
-| `__call__` | Must be `py.method`; instance receiver (`self: py.Object`/`?py.Object` or `*Payload`); name fixed | `.doc`, `.args`, `.defaults`, `.options_param`; `.py_self` with `*Payload` | Yes, with `*Payload` only |
-| Property (`py.property`) | `py.property(.{ .doc, .get, .set, .del })`; each handler is an instance `py.method` with fixed `(self)`/`(self, value)`/`(self)` or `*Payload` receiver | Property accepts `.doc`, `.get`, `.set`, `.del`; handlers are fixed-arity and reject `.args` markers/variadic captures, `.defaults`, `.options_param`, and `.py_self` | No |
-| Fixed-arity dunder slots | `py.method` on an instance; exact handler arity; name fixed | `.doc` and optional plain `.args` names matching the arity (no `/`/`*` markers or variadic captures); `.defaults`, `.options_param`, and `.py_self` are rejected | No |
+| Function | `py.function(fn, .{...})`; no receiver | `.name`, `.doc`, `.returns`, `.args` (names, `/`, `*`, `*args`, `**kwargs`), `.defaults`, `.options_param` | No |
+| Instance method | `py.method(fn, .{...})`; `self: py.Object`/`?py.Object` or `*Payload` | `.name`, `.doc`, `.returns`, `.args`, `.defaults`, `.options_param`; `.py_self` with a `*Payload` receiver | Yes, with `*Payload` only |
+| Class method | `py.classmethod(fn, .{...})`; `cls: py.Object` or `?py.Object` | `.name`, `.doc`, `.returns`, `.args`, `.defaults`, `.options_param` | No |
+| Static method | `py.staticmethod(fn, .{...})`; no receiver | `.name`, `.doc`, `.returns`, `.args`, `.defaults`, `.options_param` | No |
+| `__init__` | Must be `py.method`; instance receiver (`self: py.Object`/`?py.Object` or `*Payload`); name fixed | `.doc`, `.returns`, `.args`, `.defaults`, `.options_param`; `.py_self` with `*Payload` | Yes, with `*Payload` only |
+| `__new__` | Must be `py.classmethod`; `cls: py.Object` or `?py.Object`; name fixed | `.doc`, `.returns`, `.args`, `.defaults`, `.options_param` | No (classmethod) |
+| `__call__` | Must be `py.method`; instance receiver (`self: py.Object`/`?py.Object` or `*Payload`); name fixed | `.doc`, `.returns`, `.args`, `.defaults`, `.options_param`; `.py_self` with `*Payload` | Yes, with `*Payload` only |
+| Property (`py.property`) | `py.property(.{ .doc, .get, .set, .del })`; each handler is an instance `py.method` with fixed `(self)`/`(self, value)`/`(self)` or `*Payload` receiver | Property accepts `.doc`, `.get`, `.set`, `.del`; getter `py.method` handlers accept `.returns`; handlers are fixed-arity and reject `.args` markers/variadic captures, `.defaults`, `.options_param`, and `.py_self` | No |
+| Fixed-arity dunder slots | `py.method` on an instance; exact handler arity; name fixed | `.doc`, `.returns`, and optional plain `.args` names matching the arity (no `/`/`*` markers or variadic captures); `.defaults`, `.options_param`, and `.py_self` are rejected | No |
 | Options parameter | Trailing named struct parameter with `.options_param = true` on a function, method, classmethod, staticmethod, `__init__`, `__new__`, or `__call__` | `.options_param = true`; fixed parameters are described by `.args`/`.defaults`; options fields are keyword-only | Inherits the receiver rules; rejected on properties and fixed-arity dunders |
 
 Notes:
@@ -437,6 +466,16 @@ Notes:
   should not be renamed with `.name`. `.doc` is accepted on all `MethodOptions`
   bindings and is emitted in generated stubs; property docstrings use
   `py.property(.{ .doc = ... })`.
+- `.returns` sets the Python return annotation emitted in generated stubs and
+  has no runtime effect. It is accepted on all `MethodOptions` bindings and
+  emitted verbatim; use it for object-returning methods and properties or to
+  override derived annotations and built-in dunder defaults (`__repr__`/`__str__`
+  render `str` when returning `py.Object`, comparisons render `bool`,
+  self-returning dunders render `Self`, and `__new__` renders `Self`). For
+  properties, set `.returns` on the getter's `py.method` options; setter
+  annotations still derive from the setter value parameter and render `-> None`.
+  The value must be a non-empty single-line Python type expression; generated
+  stubs do not synthesize imports for names it references.
 - `__init__` and `__call__` are instance bindings, so they must use `py.method`;
   `__new__` is a class binding and must use `py.classmethod`. Property handlers
   and fixed-arity dunders must also use `py.method`.
@@ -452,6 +491,46 @@ Notes:
 - `py.buffer(.{ ... })` is a separate buffer-protocol slot API, not a
   `MethodOptions` binding; its handlers are plain functions with the receiver
   and signature documented under [Buffer protocol slots](#buffer-protocol-slots).
+
+#### Stub return annotations
+
+`MethodOptions.returns` provides an explicit Python return annotation for
+stub generation. It has no runtime effect and is emitted verbatim in the
+generated `.pyi` file:
+
+```zig
+fn getToken(self: py.Object) !py.Object {
+    return self.getAttr("token");
+}
+
+fn getLabel(self: py.Object) !?[]const u8 {
+    return null;
+}
+
+.token = py.method(getToken, .{
+    .doc = "Return the active token.",
+    .returns = "Token",
+}),
+.label = py.method(getLabel, .{ .returns = "str | None" }),
+.token_prop = py.property(.{
+    .doc = "Active token.",
+    .get = py.method(getToken, .{ .returns = "Token" }),
+}),
+```
+
+For a property, only the getter annotation is affected: the getter's
+`.returns` value overrides the annotation derived from its Zig return type
+(including `py.Object` properties), while the setter keeps its derived value
+annotation and `-> None` return. `.returns` also takes precedence over the
+built-in dunder rules, such as rendering `__repr__`/`__str__` returning
+`py.Object` as `str` and standard self-returning dunders as `Self`.
+
+Use a standard Python type expression that is available in the generated stub,
+for example a built-in name, a union such as `"str | None"`, or a class defined
+in the same module's stub. Generated stubs do not synthesize imports or type
+aliases for explicit annotations; hand-written `.pyi` stubs remain the escape
+hatch for precise object graphs, imported types, protocols, aliases, and
+generics.
 
 #### `.py_self` restrictions
 

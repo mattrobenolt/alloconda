@@ -101,6 +101,10 @@ class TestTypeConversions:
         result = allotest.identity_object(lst)
         assert result is lst
 
+    def test_annotated_object_return(self) -> None:
+        assert allotest.annotated_object_return("value") == "value"
+        assert allotest.annotated_object_return(None) is None
+
 
 class TestArgumentCounts:
     """Test argument count validation."""

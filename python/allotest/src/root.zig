@@ -150,6 +150,11 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .identity_bytes = py.function(identityBytes, .{ .doc = "Return bytes unchanged" }),
     .identity_optional = py.function(identityOptional, .{ .doc = "Return optional string or None" }),
     .identity_object = py.function(identityObject, .{ .doc = "Return any object unchanged" }),
+    .annotated_object_return = py.function(annotatedObjectReturn, .{
+        .doc = "Return any object unchanged with an explicit stub return annotation",
+        .args = &.{"value"},
+        .returns = "str | None",
+    }),
     .int64_or_uint64 = py.function(int64OrUint64, .{ .doc = "Parse int as signed/unsigned 64-bit" }),
     .mask_u32 = py.function(maskU32, .{ .doc = "Mask int to u32" }),
     .mask_u64 = py.function(maskU64, .{ .doc = "Mask int to u64" }),
@@ -734,6 +739,7 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .NewBox = NewBox,
     .DelBox = DelBox,
     .PropertyBox = PropertyBox,
+    .StubPrecisionBox = StubPrecisionBox,
     .LifecycleBox = LifecycleBox,
     .GcBox = GcBox,
     .IntBox = IntBox,
@@ -918,6 +924,10 @@ fn identityOptional(x: ?[]const u8) ?[]const u8 {
 
 fn identityObject(x: py.Object) py.Object {
     return x.incref();
+}
+
+fn annotatedObjectReturn(value: py.Object) py.Object {
+    return value.incref();
 }
 
 fn int64OrUint64(value: py.Object) !py.Tuple {
@@ -2773,6 +2783,57 @@ fn propertyGetStored(self: py.Object) !i64 {
 
 fn propertyGetFail(_: py.Object) !i64 {
     return py.raise(.ValueError, "property failure");
+}
+
+// Class exercising explicit generated-stub return annotations.
+const StubPrecisionBox = py.Class(
+    "StubPrecisionBox",
+    "Class exercising explicit generated-stub return annotations.",
+    .{
+        .__repr__ = py.method(stubPrecisionRepr, .{
+            .doc = "Return a string representation with an explicit annotation override",
+            .returns = "str | bytes",
+        }),
+        .__str__ = py.method(stubPrecisionStr, .{ .doc = "Return display string" }),
+        .count = py.method(stubPrecisionCount, .{
+            .doc = "Return a count with an explicit annotation override",
+            .returns = "int | str",
+        }),
+        .token = py.method(stubPrecisionToken, .{
+            .doc = "Return self through py.Object with an explicit stub annotation",
+            .returns = "StubPrecisionBox",
+        }),
+        .value = py.property(.{
+            .doc = "Property storing py.Object with an explicit getter stub annotation.",
+            .get = py.method(stubPrecisionGetValue, .{ .returns = "str | None" }),
+            .set = py.method(stubPrecisionSetValue, .{}),
+        }),
+    },
+);
+
+fn stubPrecisionRepr(_: py.Object) !py.Object {
+    return py.Object.from("StubPrecisionBox()");
+}
+
+fn stubPrecisionStr(_: py.Object) !py.Object {
+    return py.Object.from("StubPrecisionBox");
+}
+
+fn stubPrecisionCount(_: py.Object) i64 {
+    return 0;
+}
+
+fn stubPrecisionToken(self: py.Object) !py.Object {
+    return self.incref();
+}
+
+fn stubPrecisionGetValue(self: py.Object) !py.Object {
+    const stored = try self.getAttrOrNull("_value") orelse return py.none().incref();
+    return stored;
+}
+
+fn stubPrecisionSetValue(self: py.Object, value: py.Object) !void {
+    try self.setAttr("_value", value);
 }
 
 // ============================================================================

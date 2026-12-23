@@ -108,6 +108,25 @@ class TestPropertyErrors:
             _ = box.fail
 
 
+class TestAnnotatedPropertyReturns:
+    """Test explicit stub return annotations on property getters."""
+
+    def test_getter_and_setter_round_trip(self) -> None:
+        box = allotest.StubPrecisionBox()
+        assert box.value is None
+        box.value = "annotated"
+        assert box.value == "annotated"
+        box.value = None
+        assert box.value is None
+
+    def test_return_annotation_has_no_runtime_effect(self) -> None:
+        box = allotest.StubPrecisionBox()
+        assert repr(box) == "StubPrecisionBox()"
+        assert str(box) == "StubPrecisionBox"
+        assert box.count() == 0
+        assert box.token() is box
+
+
 class TestPropertyMetadata:
     """Test property docstrings and descriptor behavior."""
 

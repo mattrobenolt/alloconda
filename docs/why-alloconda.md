@@ -163,11 +163,12 @@ The toolchain covers the full local build, distribution, and release path:
   wheels, editable wheels, and source distributions.
 - Automatic type stub generation from module metadata during `zig build`,
   installed by `build`, `develop`, `wheel`, and `wheel-all` with a `py.typed`
-  marker. Nested submodules are rendered in the same `<module>.pyi`.
-  `py.Object` returns and properties currently render as `Any`; generated-stub
-  precision is tracked in
-  [#59](https://github.com/mattrobenolt/alloconda/issues/59), and stubgen
-  behavior with hand-authored aliases, generics, and unions is documented under
+  marker. Nested submodules are rendered in the same `<module>.pyi`; explicit
+  `MethodOptions.returns` annotations and built-in dunder rules
+  (`__repr__`/`__str__` returning `py.Object` render `str`) cover `py.Object`
+  returns and properties while hand-written `.pyi` stubs remain the escape
+  hatch for precise object graphs. Stubgen behavior with hand-authored aliases,
+  generics, and unions is documented under
   [#70](https://github.com/mattrobenolt/alloconda/issues/70).
 - Opt-in ABI3 stable-ABI wheels (`--abi3` / `abi3 = true`, Python 3.11 minimum)
   with documented limited-API limitations.
@@ -236,12 +237,6 @@ backlog.
   references on module teardown and subinterpreter safety. Nested submodules are
   plain module objects created eagerly during the parent's single-phase
   initialization, with no `__path__`, import specs, or lazy loading.
-- Generated stub precision ([#59](https://github.com/mattrobenolt/alloconda/issues/59)):
-  `py.Object` returns and properties render as `Any`, including built-in
-  `__repr__`/`__str__` and `__eq__`/`__ne__` dunders that should render `str`
-  and `bool`. Add an explicit annotation mechanism for `py.Object` returns and
-  properties while keeping hand-written `.pyi` stubs as the escape hatch for
-  precise object graphs.
 - Keyword-argument call helpers ([#64](https://github.com/mattrobenolt/alloconda/issues/64)):
   pgz had to drop to `c.PyObject_Call` to call constructors with keyword
   arguments such as `UUID(bytes=...)` and `datetime(..., tzinfo=...)`. Add safe
@@ -339,7 +334,7 @@ the latest PyO3 or maturin releases.
 | Submodules | Supported through PyO3 module APIs | `py.submodule`/`.withSubmodules` with eager single-phase module objects; multi-phase init, module state/cleanup, subinterpreter safety, lazy loading, and `__path__` tracked in [#12](https://github.com/mattrobenolt/alloconda/issues/12) |
 | Async/await | Available through PyO3 async integrations | Protocol slots only; no async runtime, `am_send`, or async generators |
 | Stable ABI (`abi3`) | Supported via PyO3's `abi3` feature | Opt-in ABI3 wheels (`--abi3`/`abi3 = true`) with a Python 3.11 minimum and documented limited-API caveats |
-| Stub generation | Available through ecosystem tooling | Generated `.pyi` from module/class metadata, including nested submodules, installed with `py.typed`; hand-written stubs preserved; `py.Object` return/property precision tracked in [#59](https://github.com/mattrobenolt/alloconda/issues/59), and hand-authored aliases/generics/union coexistence docs in [#70](https://github.com/mattrobenolt/alloconda/issues/70) |
+| Stub generation | Available through ecosystem tooling | Generated `.pyi` from module/class metadata, including nested submodules, installed with `py.typed`; hand-written stubs preserved; `MethodOptions.returns` and built-in dunder annotations cover `py.Object` returns and properties, and hand-authored aliases/generics/union coexistence docs in [#70](https://github.com/mattrobenolt/alloconda/issues/70) |
 | Windows | Supported | Not supported |
 | Maturity | Established, widely used | Alpha; API may change |
 
@@ -361,8 +356,6 @@ release blockers are the owned/borrowed reference split
 initialization with module state/cleanup and subinterpreter safety
 ([#12](https://github.com/mattrobenolt/alloconda/issues/12)),
 the remaining conversions ([#7](https://github.com/mattrobenolt/alloconda/issues/7)),
-generated stub precision
-([#59](https://github.com/mattrobenolt/alloconda/issues/59)),
 keyword-call helpers ([#64](https://github.com/mattrobenolt/alloconda/issues/64)),
 runtime `Object.isInstance`
 ([#65](https://github.com/mattrobenolt/alloconda/issues/65)),

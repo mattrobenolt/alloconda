@@ -21,7 +21,8 @@ across Python versions and platforms.
 | `test_gil.py` | GIL release guards and signal checks |
 | `test_objects.py` | Object methods, attributes, callables, type checks |
 | `test_classes.py` | Class definitions, self parameter, multiple classes |
-| `test_properties.py` | Property descriptors (get/set/delete, read-only, write-only, delete-only) |
+| `test_properties.py` | Property descriptors (get/set/delete, read-only, write-only, delete-only, annotated getter returns) |
+| `test_stubs.py` | Generated stub signatures, return annotations and overrides, nested submodules, and validity |
 | `test_buffer.py` | Buffer protocol slots (`bf_getbuffer`/`bf_releasebuffer`), flags, shape/strides, release lifecycle |
 | `test_nodict.py` | No-dict/slots-only classes, payload layout, subclass and GC behavior |
 | `test_lifecycle.py` | Payload lifecycle hooks and GC integration |

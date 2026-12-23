@@ -269,7 +269,7 @@ fn methodMeta(comptime field_name: []const u8, comptime spec: anytype) Method {
         .kind = kind,
         .doc = optSlice(options.doc),
         .params = &ParamsHolder.value,
-        .returns = returnAnnotation(name, fn_info),
+        .returns = returnAnnotation(name, fn_info, options.returns),
     };
 }
 
@@ -531,7 +531,14 @@ fn buildOptionsParamArray(
     return out;
 }
 
-fn returnAnnotation(comptime name: []const u8, comptime fn_info: anytype) []const u8 {
+fn returnAnnotation(
+    comptime name: []const u8,
+    comptime fn_info: anytype,
+    comptime override: ?[]const u8,
+) []const u8 {
+    if (override) |annotation| {
+        return stub_types.explicitReturnAnnotation(annotation);
+    }
     const ret_type = fn_info.return_type orelse
         @compileError("method must return a value");
     const payload = switch (@typeInfo(ret_type)) {
@@ -541,8 +548,13 @@ fn returnAnnotation(comptime name: []const u8, comptime fn_info: anytype) []cons
     if (mem.eql(u8, name, "__new__")) return "Self";
     if (mem.eql(u8, name, "__init__") or mem.eql(u8, name, "__del__")) return "None";
     if (isCompareName(name) and (payload == bool or isOptionalBool(payload))) return "bool";
+    if (payload == types.Object and returnsStringDunder(name)) return "str";
     if (payload == types.Object and returnsSelfDunder(name)) return "Self";
     return stub_types.annotation(payload);
+}
+
+fn returnsStringDunder(comptime name: []const u8) bool {
+    return mem.eql(u8, name, "__repr__") or mem.eql(u8, name, "__str__");
 }
 
 fn returnsSelfDunder(comptime name: []const u8) bool {
