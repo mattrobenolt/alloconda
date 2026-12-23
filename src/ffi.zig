@@ -29,9 +29,27 @@ pub const PyMemDomain = enum {
 const max_align_bytes = @alignOf(std.c.max_align_t);
 const max_align: mem.Alignment = .fromByteUnits(max_align_bytes);
 
+// PyMem_Raw* joined the limited API in Python 3.13. ABI3 builds targeting
+// older minimums fall back to libc malloc/realloc/free, which is what the raw
+// domain wraps on CPython anyway.
+fn rawDomainAlloc(size: usize) ?*anyopaque {
+    if (comptime @hasDecl(c, "PyMem_RawMalloc")) return c.PyMem_RawMalloc(size);
+    return std.c.malloc(size);
+}
+
+fn rawDomainRealloc(ptr: *anyopaque, size: usize) ?*anyopaque {
+    if (comptime @hasDecl(c, "PyMem_RawRealloc")) return c.PyMem_RawRealloc(ptr, size);
+    return std.c.realloc(ptr, size);
+}
+
+fn rawDomainFree(ptr: *anyopaque) void {
+    if (comptime @hasDecl(c, "PyMem_RawFree")) return c.PyMem_RawFree(ptr);
+    std.c.free(ptr);
+}
+
 fn domainAlloc(comptime domain: PyMemDomain, size: usize) ?[*]u8 {
     const raw = switch (domain) {
-        .raw => c.PyMem_RawMalloc(size),
+        .raw => rawDomainAlloc(size),
         .mem => c.PyMem_Malloc(size),
         .obj => c.PyObject_Malloc(size),
     };
@@ -41,7 +59,7 @@ fn domainAlloc(comptime domain: PyMemDomain, size: usize) ?[*]u8 {
 fn domainRealloc(comptime domain: PyMemDomain, ptr: [*]u8, size: usize) ?[*]u8 {
     const raw: *anyopaque = @ptrCast(ptr);
     const result = switch (domain) {
-        .raw => c.PyMem_RawRealloc(raw, size),
+        .raw => rawDomainRealloc(raw, size),
         .mem => c.PyMem_Realloc(raw, size),
         .obj => c.PyObject_Realloc(raw, size),
     };
@@ -51,7 +69,7 @@ fn domainRealloc(comptime domain: PyMemDomain, ptr: [*]u8, size: usize) ?[*]u8 {
 fn domainFree(comptime domain: PyMemDomain, ptr: [*]u8) void {
     const raw: *anyopaque = @ptrCast(ptr);
     switch (domain) {
-        .raw => c.PyMem_RawFree(raw),
+        .raw => rawDomainFree(raw),
         .mem => c.PyMem_Free(raw),
         .obj => c.PyObject_Free(raw),
     }

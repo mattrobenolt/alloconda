@@ -875,7 +875,9 @@ domains:
 
 - `py.memAllocator` — `PyMem_Malloc`/`PyMem_Realloc`/`PyMem_Free`; hold the GIL.
 - `py.rawAllocator` — `PyMem_RawMalloc`/`PyMem_RawRealloc`/`PyMem_RawFree`;
-  thread-safe and usable with the GIL released.
+  thread-safe and usable with the GIL released. In ABI3 builds targeting a
+  minimum Python below 3.13 (where these functions are not in the limited
+  API), this domain falls back to libc `malloc`/`realloc`/`free`.
 - `py.objAllocator` — `PyObject_Malloc`/`PyObject_Realloc`/`PyObject_Free`;
   hold the GIL.
 

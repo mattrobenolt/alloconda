@@ -97,6 +97,9 @@ the host Python headers with `Py_LIMITED_API=0x030B0000`.
 ### ABI3 limitations
 
 - The minimum supported ABI3 version is Python 3.11.
+- `PyMem_RawMalloc`/`PyMem_RawRealloc`/`PyMem_RawFree` only joined the
+  limited API in Python 3.13. ABI3 builds with a minimum below 3.13 implement
+  `py.rawAllocator` with libc `malloc`/`realloc`/`free` instead.
 - Code that reaches into `py.c` / `py.ffi.c` directly must restrict itself to
 the Python limited API; alloconda's own wrappers are limited-API safe.
 - `Py_LIMITED_API` does not expose `PyObject_CallFinalizerFromDealloc`.
