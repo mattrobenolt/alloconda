@@ -1,7 +1,7 @@
 # Packaging
 
-Alloconda provides a PEP 517 build backend so standard tooling can build wheels
-for your extension.
+Alloconda provides a PEP 517 build backend so standard tooling can build wheels,
+editable wheels, and source distributions for your extension.
 
 ## Build backend setup
 

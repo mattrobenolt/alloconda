@@ -2,9 +2,9 @@
 
 Alloconda is a Zig-first take on the workflow PyO3 and maturin established for
 Rust: a binding library for the CPython C API, plus a CLI and PEP 517 build
-backend that handle scaffolding, local builds, and wheels. PyO3 and maturin are
-the useful reference point because they show what an extension toolchain needs
-to do. Alloconda keeps that shape and makes Zig's compiler, comptime, and
+backend that handle scaffolding, local builds, wheels, source distributions, and
+publishing. PyO3 and maturin are the useful reference point because they show
+what an extension toolchain needs to do. Alloconda keeps that shape and makes Zig's compiler, comptime, and
 explicit memory model the foundation.
 
 The project is useful when the extension is written in Zig, or when producing a
@@ -24,10 +24,11 @@ That separation is worth keeping. An extension author should spend most of
 their time in their own language and write binding declarations, not CPython
 boilerplate or wheel metadata. Alloconda is structured the same way:
 
-- The Zig library defines modules, functions, classes, conversions, and error
-  mapping.
+- The Zig library defines modules and nested submodules, functions, classes,
+  conversions, allocators, buffer and IO adapters, and error mapping.
 - The `alloconda` CLI and `alloconda.build_backend` scaffold projects, compile
-  extensions, fetch Python headers, and build wheels.
+  extensions, fetch Python headers, build wheels and source distributions,
+  generate type stubs, build ABI3 wheels, and publish releases.
 
 The difference is the implementation language and what Zig's toolchain makes
 possible.
@@ -72,16 +73,23 @@ the Zig function or type that does not fit the conversion rules.
 Zig has no runtime or garbage collector. Alloconda follows that model:
 
 - `py.allocator` is backed by libc `malloc`/`free`, and `py.arenaAllocator()`
-  gives scoped temporary allocation.
+  gives scoped temporary allocation. `py.memAllocator`, `py.rawAllocator`,
+  `py.objAllocator`, and `py.domainAllocator(domain)` expose CPython's memory
+  domains as `std.mem.Allocator` values.
 - Class payload storage is inline bytes with typed accessors
   (`withPayload` / `payloadFrom`), not a Python dict or a separate allocation.
-- Wrapper types make reference ownership explicit: `py.Object` is borrowed or
-  owned, container helpers take their own references without consuming caller
-  wrappers, and `py.Buffer` releases its view explicitly.
+  `.withNoDict()` (and its `.withSlots()` alias) creates dict-free classes
+  without an instance `__dict__`.
+- Wrapper types carry ownership rules: container helpers take their own
+  references without consuming caller wrappers, `deinit()` on a borrowed
+  wrapper is a safe no-op, and `py.Buffer` releases its view explicitly.
+  Splitting owned and borrowed references into distinct compile-time types is
+  still open ([#55](https://github.com/mattrobenolt/alloconda/issues/55)).
 - Extensions link against the Python C API directly; there is no async runtime
   or background thread pool built in. Async protocol slots expose the CPython
   `__await__`/`__aiter__`/`__anext__` surface without hiding an event loop;
-  asyncio integration stays explicit through normal Python calls.
+  asyncio integration stays explicit through normal Python calls, and `am_send` /
+  async generators are not implemented.
 
 The library stays small enough to read. When the wrappers do not cover a C API
 call, `py.ffi.c` exposes the translated CPython bindings directly.
@@ -90,85 +98,125 @@ call, `py.ffi.c` exposes the translated CPython bindings directly.
 
 Alloconda tracks Zig 0.17's standard library interfaces. `py.IoReader` and
 `py.IoWriter` adapt Python binary streams (`readinto`/`write`) to Zig's
-`std.Io.Reader` and `std.Io.Writer`. `py.BytesView` gives zero-copy access to
-bytes and buffer-capable objects, and `py.Buffer` exposes the buffer protocol
-for input objects.
+`std.Io.Reader` and `std.Io.Writer`. The typed call-boundary adapters
+`py.IoBufferedReader`, `py.IoUnbufferedReader`, `py.IoBufferedWriter`, and
+`py.IoUnBufferedWriter` can be used directly as binding parameters with
+automatic cleanup and buffered-writer flushing. `py.BytesView` gives zero-copy
+access to bytes and buffer-capable objects, `py.Buffer` exposes the buffer
+protocol for input objects, and `py.buffer` installs
+`bf_getbuffer`/`bf_releasebuffer` slots on alloconda classes so their instances
+can be exported as buffers.
 
 ## Current capabilities
 
 The binding library covers the common shape of a CPython extension:
 
 - Modules with functions, instance methods, class methods, static methods,
-  docstrings, named arguments, and module attributes (`withAttrs`).
+  docstrings, named arguments, module attributes (`withAttrs`), and nested
+  submodules (`py.submodule` / `.withSubmodules`, including grandchildren).
+- Method signatures with default argument values (`py.default` / `.defaults`),
+  positional-only (`/`) and keyword-only (`*`) markers, `*args`/`**kwargs`
+  capture, and struct-based options parameters (`options_param`).
 - Classes with `py.Class` and subclassable `py.BaseClass`, including `__init__`,
-  `__new__`, `__del__`, `__repr__`, `__str__`, `__hash__`, attribute access
-  hooks, descriptors, comparisons, numeric and in-place operators, container
+  `__new__`, `__del__`, `__repr__`, `__str__`, `__hash__`, equality and rich
+  comparisons (`__eq__` through `__ge__`, with `?bool` for `NotImplemented`),
+  attribute access hooks, descriptors, numeric and in-place operators, container
   protocol slots, iteration, async protocol slots (`__await__`, `__aiter__`,
-  `__anext__`), context managers, `__call__`, and `py.property` getset
-  descriptors ([#5](https://github.com/mattrobenolt/alloconda/issues/5),
-  [#26](https://github.com/mattrobenolt/alloconda/issues/26)).
+  `__anext__`), buffer protocol slots (`py.buffer`), context managers,
+  `__call__`, `py.property` getset descriptors, and no-dict/slots-only layouts
+  (`.withNoDict()` / `.withSlots()`).
 - Inline payload storage for per-instance Zig state, with typed `payloadFrom`
-  accessors and optional `init`/`deinit`/`traverse`/`clear` lifecycle and GC
-  hooks ([#42](https://github.com/mattrobenolt/alloconda/issues/42)).
+  accessors, `*Payload` receivers, and optional `init`/`deinit`/`traverse`/`clear`
+  lifecycle and GC hooks.
 - Conversions for booleans, integers, floats, optional types, strings
-  (`[]const u8`), and wrapper types for `py.Object`, `py.Bytes`, `py.BytesView`,
-  `py.List`, `py.Dict`, `py.Tuple`, and `py.Buffer`.
-- Error handling with `py.raise`, `py.raiseObject`, `py.raiseError` mappings,
-  automatic mapping for common Zig errors, custom exception types
-  (`py.exception` and `.withExceptions`), and explicit exception inspection and
-  clearing.
+  (`[]const u8`), Zig tuple structs, fixed arrays, returned non-byte slices,
+  and named structs ↔ dicts, plus `py.fromPyAlloc` for allocator-owned slices.
+  Wrapper types cover `py.Object`, `py.Bytes`, `py.ByteArray`, `py.BytesView`,
+  `py.StrOrBytes`, `py.List`, `py.Dict`, `py.Tuple`, `py.Set`, `py.FrozenSet`,
+  `py.Sequence`, `py.Iterator`, `py.Buffer`, and the typed IO adapters.
+  `[]u8`/`[]const u8` keep their existing `str` mapping; use the byte wrappers
+  for byte-oriented data.
+- Python memory allocators as `std.mem.Allocator` values: `py.memAllocator`,
+  `py.rawAllocator`, `py.objAllocator`, and `py.domainAllocator(domain)`,
+  alongside the libc-backed `py.allocator` and `py.arenaAllocator()`.
+- Error handling with `py.raise`, `py.raiseFmt`, `py.raiseObject`,
+  `py.raiseError` mappings, automatic mapping for common Zig errors, dynamic
+  error message slices, custom exception types (`py.exception` and
+  `.withExceptions`), and explicit exception saving, inspection, and clearing.
 - GIL release via `py.Gil.release()` and pending-signal checks via
   `py.checkSignals()`.
+- IO integration with manual `py.IoReader`/`py.IoWriter` adapters and typed
+  call-boundary `py.IoBufferedReader`, `py.IoUnbufferedReader`,
+  `py.IoBufferedWriter`, and `py.IoUnBufferedWriter` adapters with automatic
+  cleanup and flush handling.
 - Module and type lifecycle handling, including GC tracking and deallocation of
   objects created through alloconda.
 
-The toolchain covers the full local build and wheel path:
+The toolchain covers the full local build, distribution, and release path:
 
-- `alloconda init`, `build`, `develop`, `wheel`, `wheel-all`, `sdist`,
-  `inspect`, `inspect-lib`, `python fetch`, and `cache`.
-- A PEP 517 build backend for standard `uv build` and `pip` flows.
-- Python header fetching and caching from python-build-standalone.
-- Wheel targets for macOS, manylinux, and musllinux, across Python 3.11–3.15
-  and Zig 0.17. The `alloconda` CLI and build backend themselves require
-  Python 3.14+.
-- Optional `ziglang` PyPI resolution when a system Zig is not installed.
+- `alloconda new`, `init`, `build`, `develop`, `wheel`, `wheel-all`, `sdist`,
+  `publish`, `generate-ci`, `inspect`, `inspect-lib`, `python fetch`, and
+  `cache`.
+- A PEP 517 build backend for standard `uv build` and `pip` flows, including
+  wheels, editable wheels, and source distributions.
+- Automatic type stub generation from module metadata during `zig build`,
+  installed by `build`, `develop`, `wheel`, and `wheel-all` with a `py.typed`
+  marker. Nested submodules are rendered in the same `<module>.pyi`.
+- Opt-in ABI3 stable-ABI wheels (`--abi3` / `abi3 = true`, Python 3.11 minimum)
+  with documented limited-API limitations.
+- `alloconda publish` building wheels and an sdist, verifying with `twine check
+  --strict`, and uploading with `uv publish` or `twine upload`;
+  `alloconda generate-ci` emits a pinned GitHub Actions workflow with PyPI
+  trusted publishing.
+- Wheel inspection and validation (`inspect`/`inspect-lib`), Python header
+  fetching and caching from python-build-standalone, and wheel targets for
+  macOS, manylinux, and musllinux across Python 3.11–3.15 and Zig 0.17. The
+  `alloconda` CLI and build backend themselves require Python 3.14+.
+- Optional `ziglang` PyPI resolution and a `uvx` fallback when a system Zig is
+  not installed.
 
 The repository's examples exercise this surface: `python/allotest` is the
 canonical API test suite, `python/zigzon` exposes a ZON codec implemented in
-Zig, and `python/fastproto` implements a protobuf wire-format reader and writer
-with Zig-native and pure-Python `Reader`/`Writer` implementations, plus a
-dataclass encode/decode layer that requires the native extension.
+Zig with type stubs and tests, and `python/fastproto` implements a protobuf
+wire-format reader and writer with Zig-native and pure-Python `Reader`/`Writer`
+implementations, plus a dataclass encode/decode layer that requires the native
+extension.
 
 ## Current gaps
 
-Alloconda is alpha software, and the binding API is still filling in. The
-notable gaps, with the relevant issues:
+Alloconda is alpha software, and the binding API and CLI may still change. The
+notable gaps, with the relevant issues where one exists:
 
-- Method definitions do not yet support default argument values
-  ([#3](https://github.com/mattrobenolt/alloconda/issues/3)) or `*args`/`**kwargs`
-  capture ([#4](https://github.com/mattrobenolt/alloconda/issues/4)).
-- Type conversions are limited to the primitives and wrapper types listed
-  above. Automatic conversion for Zig tuples, arrays, slices, and structs is
-  tracked in [#7](https://github.com/mattrobenolt/alloconda/issues/7).
-- Async protocol slots (`__await__`, `__aiter__`, `__anext__`) are
-  implemented, but there is no async runtime or event-loop integration, and
-  `am_send` / async generators are not implemented yet
-  ([#26](https://github.com/mattrobenolt/alloconda/issues/26)).
-- Buffer protocol slots for exposing your own objects are not implemented
-  ([#39](https://github.com/mattrobenolt/alloconda/issues/39)). Consuming
-  buffer-capable Python objects through `py.Buffer` is supported.
-- IO helpers take `py.Object` and construct `IoReader`/`IoWriter` inside the
-  binding; typed call-boundary adapters with automatic cleanup are an open
-  proposal ([#47](https://github.com/mattrobenolt/alloconda/issues/47)).
-- Modules are flat; nested submodules are not supported yet
-  ([#27](https://github.com/mattrobenolt/alloconda/issues/27)).
-- Stub generation ([#9](https://github.com/mattrobenolt/alloconda/issues/9)) and
-  ABI3 wheels ([#10](https://github.com/mattrobenolt/alloconda/issues/10)) are
-  not implemented yet.
-- The CLI has no `publish` command; publishing uses `twine` or the documented
-  GitHub Actions release workflow.
-- Windows is not supported; the CLI and wheel targets cover macOS and Linux
-  only.
+- Rich type conversions ([#7](https://github.com/mattrobenolt/alloconda/issues/7)):
+  tuple, fixed array, slice, and struct/dict conversions and `py.fromPyAlloc`
+  have landed. Remaining: opt-in `[]u8`/`[]const u8` ↔ `bytes` mappings that
+  preserve the current `str` default, and recursive allocation for nested slices
+  inside arrays, tuples, and structs (currently converted field by field with
+  `py.fromPyAlloc`).
+- Owned and borrowed types ([#55](https://github.com/mattrobenolt/alloconda/issues/55)):
+  `py.Object` and container wrappers still mix borrowed and owned references in
+  one type. `deinit()` on a borrowed wrapper is a safe no-op, but missing
+  `incref()` calls or wrong-owner `deinit()` calls are not compile-time errors.
+- Module initialization ([#12](https://github.com/mattrobenolt/alloconda/issues/12)):
+  modules use single-phase initialization; multi-phase init (PEP 489) and
+  subinterpreter support are not implemented. Nested submodules are plain module
+  objects created eagerly during the parent's single-phase initialization, with
+  no `__path__`, import specs, or lazy loading.
+- Async support: protocol slots (`__await__`, `__aiter__`, `__anext__`)
+  are implemented and asyncio integration works through normal Python calls, but
+  there is no async runtime or event-loop integration, and `am_send` / async
+  generators are not implemented.
+- Consumer proof ([#49](https://github.com/mattrobenolt/alloconda/issues/49)):
+  the pgz port is the first real C-extension consumer proof for the toolkit and
+  its closeout is still open.
+- Windows: not supported; the CLI and wheel targets cover macOS and Linux
+  (manylinux and musllinux) only.
+- ABI3: stable-ABI wheels are opt-in with a Python 3.11 minimum, and the
+  documented limited-API limitations apply to direct `py.c`/`py.ffi.c` use,
+  `__del__` finalization, and pickling classes with `__del__` or inline
+  payloads. See [Packaging](build-backend.md#stable-abi-abi3-wheels).
+- Maturity: the project is alpha, the API may change, and adoption is early
+  compared with PyO3 and maturin.
 
 Keep these gaps in mind when evaluating the project; if a missing feature is a
 blocker, open an issue or comment on the existing one with your use case.
@@ -181,12 +229,16 @@ the latest PyO3 or maturin releases.
 | Concern | PyO3 + maturin | alloconda today |
 | --- | --- | --- |
 | Binding mechanism | Rust attribute macros and traits | Zig comptime declarations and wrapper types |
-| Build and packaging | maturin CLI, PEP 517 backend, wheel/sdist/publish workflows | alloconda CLI, PEP 517 backend; new/init/build/develop/wheel/wheel-all/sdist/inspect/publish/generate-ci; trusted publishing and token uploads |
+| Build and packaging | maturin CLI, PEP 517 backend, wheel/sdist/publish workflows | alloconda CLI, PEP 517 backend; new/init/build/develop/wheel/wheel-all/sdist/publish/generate-ci/inspect/python fetch/cache; trusted publishing and token uploads |
 | Cross-compilation | Supported through maturin workflows and external toolchains, including Zig via `--zig` | Built into the build path with Zig targets, translated Python headers, and fetched python-build-standalone headers |
-| Automatic type conversions | Broad built-in conversions plus ecosystem crates | Primitives, strings, optionals, and explicit wrapper types; richer conversions in [#7](https://github.com/mattrobenolt/alloconda/issues/7) |
-| Async/await | Available through PyO3 async integrations | Protocol slots only; no async runtime or `am_send` ([#26](https://github.com/mattrobenolt/alloconda/issues/26)) |
-| Stable ABI (`abi3`) | Supported via PyO3's `abi3` feature | Not yet ([#10](https://github.com/mattrobenolt/alloconda/issues/10)) |
-| Stub generation | Available through ecosystem tooling | Not yet ([#9](https://github.com/mattrobenolt/alloconda/issues/9)) |
+| Argument handling | Defaults, keyword-only and positional-only parameters, and `*args`/`**kwargs` via signatures | Defaults (`py.default`/`.defaults`), `/` and `*` markers, `*args`/`**kwargs`, and struct-based options parameters |
+| Classes and memory | `#[pyclass]` types with Python GC integration | `py.Class`/`py.BaseClass`, inline payloads, no-dict/slots layouts (`.withNoDict()`/`.withSlots()`), lifecycle/GC hooks, buffer slots, and Python memory-domain allocators |
+| Automatic type conversions | Broad built-in conversions plus ecosystem crates | Primitives, strings, optionals, tuples, fixed arrays, returned slices, struct↔dict, `py.fromPyAlloc`, and explicit wrappers for common Python objects; opt-in byte mappings and recursive slice allocation remain in [#7](https://github.com/mattrobenolt/alloconda/issues/7) |
+| Buffer and IO interop | Buffer inputs via `PyBuffer` and stream handling through Python APIs | `py.Buffer`/`py.BytesView`/`py.StrOrBytes` inputs, `py.buffer` export slots, manual `py.IoReader`/`py.IoWriter`, and typed call-boundary IO adapters |
+| Submodules | Supported through PyO3 module APIs | `py.submodule`/`.withSubmodules` with eager single-phase module objects; no lazy loading or `__path__` |
+| Async/await | Available through PyO3 async integrations | Protocol slots only; no async runtime, `am_send`, or async generators |
+| Stable ABI (`abi3`) | Supported via PyO3's `abi3` feature | Opt-in ABI3 wheels (`--abi3`/`abi3 = true`) with a Python 3.11 minimum and documented limited-API caveats |
+| Stub generation | Available through ecosystem tooling | Generated `.pyi` from module/class metadata, including nested submodules, installed with `py.typed` |
 | Windows | Supported | Not supported |
 | Maturity | Established, widely used | Alpha; API may change |
 
@@ -199,10 +251,12 @@ over Zig code plus a handful of classes, and when the target matrix is macOS
 and Linux.
 
 It is not yet a drop-in replacement for a mature PyO3/maturin project that
-depends on stable ABI wheels, an async runtime integration, stub generation,
-Windows wheels, or a broad library of automatic conversions. The roadmap tracks
-the work intended to close those gaps; the issue tracker is where the details
-live.
+needs Windows wheels, an async runtime integration (`am_send`, async
+generators), multi-phase initialization or subinterpreter support, or a broad
+library of automatic conversions. The owned/borrowed reference split is still
+open, ABI3 and stub generation have documented limitations, and the API is still
+alpha. The roadmap tracks the work intended to close the remaining gaps; the
+issue tracker is where the details live.
 
 ## Where to go next
 

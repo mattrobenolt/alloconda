@@ -16,91 +16,132 @@ complete:
 - Zig 0.17 is the minimum Zig version, and the examples and test matrices cover
   Python 3.11 through 3.15 extension targets. The `alloconda` CLI and build
   backend require Python 3.14+.
-- The binding library covers modules, functions, methods, classes and base
-  classes, slot methods (including async protocol slots), property descriptors,
-  inline payload storage with lifecycle/GC hooks, wrappers for common Python
-  objects, error mapping, buffer input, and IO adapters.
+- The binding library covers modules and nested submodules, functions and
+  methods, classes and base classes, slot methods (including async protocol
+  slots), property descriptors, inline payload storage with lifecycle/GC hooks,
+  no-dict/slots-only classes, buffer protocol slots, wrappers for common Python
+  objects, richer conversions, Python memory allocators, error mapping, and
+  typed IO adapters.
+- Method call handling covers default argument values (`py.default` /
+  `.defaults`), positional-only (`/`) and keyword-only (`*`) markers,
+  `*args`/`**kwargs` capture, and struct-based options parameters. Classes
+  support `__repr__`, `__str__`, `__hash__`, equality and rich comparisons
+  returning `?bool` for `NotImplemented`, and dynamic error messages via
+  `py.raise`/`py.raiseFmt`.
 - GIL release (`py.Gil.release()` and `py.checkSignals()`, [#8](https://github.com/mattrobenolt/alloconda/issues/8)),
   custom exception types (`py.exception` / `.withExceptions`,
   [#24](https://github.com/mattrobenolt/alloconda/issues/24)), property
   descriptors ([#5](https://github.com/mattrobenolt/alloconda/issues/5)),
   payload lifecycle/GC hooks ([#42](https://github.com/mattrobenolt/alloconda/issues/42)),
-  and async protocol slots (`__await__`, `__aiter__`, `__anext__`;
-  [#26](https://github.com/mattrobenolt/alloconda/issues/26)) are implemented.
-  Asyncio integration stays explicit via normal Python calls; `am_send` / async
-  generators remain open.
+  async protocol slots (`__await__`, `__aiter__`, `__anext__`;
+  [#26](https://github.com/mattrobenolt/alloconda/issues/26)), Python memory
+  allocators ([#2](https://github.com/mattrobenolt/alloconda/issues/2)),
+  default arguments ([#3](https://github.com/mattrobenolt/alloconda/issues/3)),
+  variadic and keyword-only arguments
+  ([#4](https://github.com/mattrobenolt/alloconda/issues/4),
+  [#58](https://github.com/mattrobenolt/alloconda/issues/58)), buffer protocol
+  slots ([#39](https://github.com/mattrobenolt/alloconda/issues/39)), no-dict
+  and slots-only classes ([#56](https://github.com/mattrobenolt/alloconda/issues/56)),
+  richer conversions and wrappers (most of
+  [#7](https://github.com/mattrobenolt/alloconda/issues/7)), typed IO adapters
+  ([#47](https://github.com/mattrobenolt/alloconda/issues/47)), and nested
+  submodules ([#27](https://github.com/mattrobenolt/alloconda/issues/27)) have
+  landed.
 - The CLI covers scaffolding (`init`/`new`), builds, editable installs, single
-  wheels, cross-compiled wheel matrices, source distributions, publishing
-  (`publish`/`generate-ci`), inspection, and Python header caching.
+  wheels, cross-compiled wheel matrices, source distributions (`sdist`),
+  publishing (`publish`/`generate-ci`), inspection with wheel validation
+  (`inspect`/`inspect-lib`), Python header fetching (`python fetch`), and
+  header caching (`cache`). Automatic stub generation and opt-in ABI3 builds are
+  integrated into `build`, `develop`, `wheel`, and `wheel-all`.
+- Stub generation ([#9](https://github.com/mattrobenolt/alloconda/issues/9)),
+  opt-in ABI3 stable-ABI wheels
+  ([#10](https://github.com/mattrobenolt/alloconda/issues/10)), automated PyPI
+  releases from GitHub Actions
+  ([#14](https://github.com/mattrobenolt/alloconda/issues/14)), publish workflow
+  docs ([#11](https://github.com/mattrobenolt/alloconda/issues/11)), removal of
+  Windows support ([#15](https://github.com/mattrobenolt/alloconda/issues/15)),
+  `alloconda sdist` ([#54](https://github.com/mattrobenolt/alloconda/issues/54)),
+  source-checkout pinning in `init`
+  ([#57](https://github.com/mattrobenolt/alloconda/issues/57)), and the
+  `publish`/`generate-ci`/`new` CLI commands have landed.
 - `ziglang` PyPI resolution and a `uvx` fallback make it possible to build
   without a system Zig install.
 - Windows support has been removed; the toolkit targets macOS and Linux only.
 
+Alloconda remains alpha software: the API may change, and the open issues below
+capture the main remaining gaps.
+
 ## Milestones
 
-GitHub milestones use these titles and group the open work below.
+GitHub milestones use these titles and group the open work below. Most of the
+work in earlier milestones has landed; the remaining open issues are listed,
+with completed items noted.
 
 ### 0.2: Binding core parity
 
-Make the everyday Python API surface expressible without dropping to the raw C
-API. Goal: cover the argument handling, class features, exceptions, and type
-conversions that most extension modules need.
+Landed: allocators ([#2](https://github.com/mattrobenolt/alloconda/issues/2)),
+default arguments ([#3](https://github.com/mattrobenolt/alloconda/issues/3)),
+variadic and keyword-only arguments plus struct-based options parameters
+([#4](https://github.com/mattrobenolt/alloconda/issues/4),
+[#58](https://github.com/mattrobenolt/alloconda/issues/58)), properties
+([#5](https://github.com/mattrobenolt/alloconda/issues/5)), GIL release
+([#8](https://github.com/mattrobenolt/alloconda/issues/8)), custom exceptions
+([#24](https://github.com/mattrobenolt/alloconda/issues/24)), payload
+lifecycle/GC hooks
+([#42](https://github.com/mattrobenolt/alloconda/issues/42)), no-dict/slots
+classes ([#56](https://github.com/mattrobenolt/alloconda/issues/56)), and most
+of the conversion work in
+[#7](https://github.com/mattrobenolt/alloconda/issues/7).
 
-- [#2 Implement zig Allocator interface for PyMem_*](https://github.com/mattrobenolt/alloconda/issues/2):
-  expose Python's allocator domains through a Zig allocator interface.
+Open:
+
+- [#7 Richer type conversions](https://github.com/mattrobenolt/alloconda/issues/7):
+  tuple, fixed array, slice, and struct/dict conversions and `py.fromPyAlloc`
+  have landed. Remaining: opt-in `[]u8`/`[]const u8` ↔ `bytes` mappings (keeping
+  the current `str` default) and recursive allocation for nested slices inside
+  arrays, tuples, and structs.
 - [#12 Multi-phase module init (PEP 489)](https://github.com/mattrobenolt/alloconda/issues/12):
   investigate multi-phase module initialization for subinterpreter
   compatibility.
-- [#3 Support default values for method arguments](https://github.com/mattrobenolt/alloconda/issues/3):
-  optional parameters with defaults in binding declarations.
-- [#4 Support *args and **kwargs capture](https://github.com/mattrobenolt/alloconda/issues/4):
-  variadic positional and keyword arguments.
-- [#7 Richer type conversions](https://github.com/mattrobenolt/alloconda/issues/7):
-  broader `fromPy`/`toPy` coverage for Zig tuples, arrays, slices, structs, and
-  bytes/list conversions.
-
-GIL release ([#8](https://github.com/mattrobenolt/alloconda/issues/8)),
-custom exception types ([#24](https://github.com/mattrobenolt/alloconda/issues/24)),
-property descriptors ([#5](https://github.com/mattrobenolt/alloconda/issues/5)),
-and payload lifecycle/GC hooks ([#42](https://github.com/mattrobenolt/alloconda/issues/42))
-from this milestone have landed.
+- [#55 Split owned and borrowed object types](https://github.com/mattrobenolt/alloconda/issues/55):
+  separate compile-time owned and borrowed references; `py.Object` still mixes
+  both, and `deinit()` on a borrowed wrapper is only a runtime no-op. This
+  issue is not currently assigned to a milestone.
 
 ### 0.3: Async and interop
 
-Extend the boundary beyond synchronous scalar and container calls. Goal: make
-alloconda usable for I/O-facing modules and libraries with richer Python
-integration.
+Landed: buffer protocol slots
+([#39](https://github.com/mattrobenolt/alloconda/issues/39)), typed
+call-boundary IO adapters
+([#47](https://github.com/mattrobenolt/alloconda/issues/47)), nested
+submodules ([#27](https://github.com/mattrobenolt/alloconda/issues/27)), and
+async protocol slots (`__await__`, `__aiter__`, `__anext__`;
+[#26](https://github.com/mattrobenolt/alloconda/issues/26)).
+
+Open:
 
 - [#49 Proof: port the pgz Python binding to alloconda](https://github.com/mattrobenolt/alloconda/issues/49):
   incrementally port a real C-extension consumer to validate the toolkit and
-  feed missing capabilities back into issues.
-- [#26 Async/await support](https://github.com/mattrobenolt/alloconda/issues/26):
-  async protocol slots (`__await__`, `__aiter__`, `__anext__`) are implemented;
-  `am_send` / async generators remain open, with asyncio integration kept
-  explicit through normal Python calls.
-- [#39 Buffer protocol slot support](https://github.com/mattrobenolt/alloconda/issues/39):
-  expose alloconda-backed objects through `bf_getbuffer`/`bf_releasebuffer` with
-  clear `Py_buffer` lifetime rules.
-- [#47 Consider typed IO adapters for call boundaries](https://github.com/mattrobenolt/alloconda/issues/47):
-  pass buffered and unbuffered readers and writers as typed binding parameters
-  with automatic cleanup.
-- [#27 Submodules / nested module structure](https://github.com/mattrobenolt/alloconda/issues/27):
-  define nested modules instead of only one flat module per extension.
+  feed missing capabilities back into issues. Closeout of the proof port
+  remains open.
+- Async support remains protocol slots only: there is no async runtime or event
+  loop integration, and `am_send` / async generators are not implemented.
 
 ### 0.4: Toolkit and distribution
 
-Round out the build, packaging, and release workflow. Goal: reduce the manual
-steps between a working module and published wheels.
-
-- [#9 Stub generation (.pyi files)](https://github.com/mattrobenolt/alloconda/issues/9):
-  generate Python type stubs from Zig module definitions.
-- [#10 ABI3 wheel support](https://github.com/mattrobenolt/alloconda/issues/10):
-  build stable-ABI wheels for forward compatibility across Python versions.
-Publish workflow docs ([#11](https://github.com/mattrobenolt/alloconda/issues/11)),
-automated PyPI releases from GitHub Actions
+All issues assigned to this milestone have landed: stub generation
+([#9](https://github.com/mattrobenolt/alloconda/issues/9)), opt-in ABI3
+stable-ABI wheels ([#10](https://github.com/mattrobenolt/alloconda/issues/10)),
+publish workflow docs
+([#11](https://github.com/mattrobenolt/alloconda/issues/11)), automated PyPI
+releases from GitHub Actions
 ([#14](https://github.com/mattrobenolt/alloconda/issues/14)), and removal of
-Windows support ([#15](https://github.com/mattrobenolt/alloconda/issues/15))
-have landed.
+Windows support ([#15](https://github.com/mattrobenolt/alloconda/issues/15)).
+Additional toolkit work in the same area has also landed: `alloconda sdist`
+([#54](https://github.com/mattrobenolt/alloconda/issues/54)), `publish`,
+`generate-ci`, and `new`, source-checkout pinning in `init`
+([#57](https://github.com/mattrobenolt/alloconda/issues/57)), and expanded
+`inspect` wheel validation.
 
 ## Tracking and contributing
 

@@ -11,8 +11,10 @@ This tutorial creates a tiny extension module that exposes `hello(name)`.
 - Network access for `zig fetch` (or pass `--alloconda-path`).
 
 These instructions describe the current `main` branch; the published PyPI
-release predates the Zig 0.17/Python 3.15 tree and automatic `ziglang`
-resolution.
+release predates the Zig 0.17/Python 3.15 tree, its automatic `ziglang`
+resolution, and recent binding and CLI features. Until a new release is
+published, run the CLI from a source checkout or pin the git revision when
+testing current `main`.
 
 ## 1) Initialize a Python project (uv)
 
@@ -35,6 +37,10 @@ From a working directory, run:
 ```bash
 uvx alloconda init
 ```
+
+To skip the manual `uv init` step, `uvx alloconda new hello_alloconda` creates
+the project directory, `pyproject.toml`, and the same scaffolded files in one
+command; then `cd hello_alloconda`.
 
 If you want to use a local alloconda checkout during development, pass
 `--alloconda-path ../alloconda`. Otherwise `alloconda init` will pin the
@@ -76,8 +82,9 @@ If `alloconda build` cannot infer your package directory, pass it explicitly:
 uvx alloconda build --package-dir python/hello_alloconda
 ```
 
-The CLI copies the built extension into the package directory and generates an
-`__init__.py` that re-exports the extension module.
+The CLI copies the built extension into the package directory, generates an
+`__init__.py` that re-exports the extension module, and installs the generated
+`<module>.pyi` stub with a `py.typed` marker.
 
 If you prefer an editable install, use:
 
@@ -106,8 +113,10 @@ Then run the build (headers are fetched automatically by default):
 uvx alloconda wheel-all --python-version 3.15 --include-musllinux
 ```
 
-Windows is not supported; the matrix covers macOS and Linux targets. For
-detailed targeting and configuration, see the cross-compilation chapter.
+Windows is not supported; the matrix covers macOS and Linux targets. Pass
+`--abi3` for stable-ABI wheels, or use `alloconda publish` / `alloconda
+generate-ci` for releases. For detailed targeting and configuration, see the
+cross-compilation and publishing chapters.
 
 Build wheels with Python 3.15 and Zig, then install and test each built wheel
 under its target Python 3.11–3.15. Running `uv sync` or building under Python

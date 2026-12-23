@@ -46,7 +46,9 @@ uvx alloconda build
 ```
 
 Options:
-- `--release`: use `-Doptimize=fast`
+- `--release`: use `-Doptimize=fast` (release is the default)
+- `--debug`: use `-Doptimize=debug`
+- `--optimize`: release optimize mode (`debug`, `safe`, `fast`, or `small`)
 - `--module`: override the `PyInit_*` module name
 - `--lib`: path to a prebuilt library
 - `--package-dir`: where to install the extension
@@ -74,6 +76,10 @@ Options:
 - Tag selection: `--python-tag`, `--abi-tag`, `--platform-tag`
 - Manylinux/musllinux helpers: `--manylinux`, `--musllinux`, `--arch`
 - `--python-version` / `--pbs-target`: use cached python-build-standalone headers
+- `--python-cache`: python-build-standalone cache directory
+- `--project-dir`: project root containing `pyproject.toml`
+- `--module`, `--lib`, `--package-dir`, `--zig-target`: shared build options
+- `--release`, `--debug`, `--optimize`: build optimization (release is default)
 - `--abi3`: build a stable-ABI wheel (`cp3XX-abi3-<platform>`)
 - `--abi3-version` (alias `--abi-version`): minimum Python version for `--abi3`
   (default: `3.11`, or `--python-version` when set)
@@ -106,6 +112,9 @@ Options:
   Python version
 - `--abi3-version` (alias `--abi-version`): minimum Python version for `--abi3`
   (default: `3.11`, lowest requested `--python-version`, or config value)
+- `--project-dir`, `--package-dir`, `--out-dir`, `--cache-dir`: project,
+  output, and header-cache paths
+- `--release`, `--debug`, `--optimize`: build optimization (release is default)
 - `--no-init` / `--force-init`: control `__init__.py` generation in staged
   wheels
 - `--no-fetch` to disable automatic header downloads
@@ -204,9 +213,12 @@ uvx alloconda develop
 
 Options:
 - `--release`: use `-Doptimize=fast`
+- `--debug`: use `-Doptimize=debug`
+- `--optimize`: release optimize mode (`debug`, `safe`, `fast`, or `small`)
 - `--module`: override the `PyInit_*` module name
 - `--lib`: path to a prebuilt library
 - `--package-dir`: where to install the extension
+- `--project-dir`: project root containing `pyproject.toml`
 - `--ext-suffix`: override the extension suffix
 - `--zig-target`: Zig target triple for cross builds
 - `--python-include`: cross-build Python include path
@@ -301,6 +313,7 @@ missing/extra files, and unsafe paths are errors; missing hashes are warnings.
 for one wheel or an array for multiple wheels with sorted keys, including
 `metadata`, `wheel_tags`, `filename_tags`, `dist_info_files`, `extension_files`,
 `record_entries`, `record_verified`, `valid`, `errors`, and `warnings`.
+`inspect-lib` accepts `--module`, `--package-dir`, and `--json`.
 
 ### `alloconda python fetch`
 
@@ -492,9 +505,11 @@ out-dir = "dist"
 use-pypi-zig = true
 ```
 
-Release is the default. Use `--debug` to build with `-Doptimize=debug`. For
-release builds, `--optimize` (or `optimize` in `[tool.alloconda]`) accepts
-`debug`, `safe`, `fast`, or `small`; `optimize` only affects release builds.
+Release builds are the default for `build`, `wheel`, `wheel-all`, and the build
+backend; `develop` builds in debug mode unless `--release` is passed. Use
+`--debug` or `--release` to override. For release builds, `--optimize` (or
+`optimize` in `[tool.alloconda]`) accepts `debug`, `safe`, `fast`, or `small`;
+`optimize` only affects release builds.
 The legacy `Debug`, `ReleaseSafe`, `ReleaseFast`, and `ReleaseSmall` names are
 still accepted as aliases. CLI flags and PEP 517 `--config-settings` override
 these values. `python-version` may be a list for `wheel-all`; `wheel` and the
@@ -513,7 +528,8 @@ Use `build-step` to run a specific Zig build step (e.g. `lib` runs `zig build li
 On the current `main` tree, the CLI resolves Zig in this order: system `zig`
 from `PATH`, an installed `ziglang` PyPI package, then
 `uvx --from ziglang python-zig`. The published PyPI release predates this
-automatic resolution.
+automatic resolution and the recent binding and CLI features; run the CLI from
+a source checkout or pin a git revision to exercise current `main`.
 
 To force the `ziglang` PyPI package, install it with:
 
@@ -521,6 +537,6 @@ To force the `ziglang` PyPI package, install it with:
 pip install ziglang
 ```
 
-Then pass `--use-pypi-zig` to `init`, `build`, `develop`, or `wheel`, or set
-`use-pypi-zig = true` in `[tool.alloconda]`. This invokes Zig via
+Then pass `--use-pypi-zig` to `init`, `new`, `build`, `develop`, or `wheel`, or
+set `use-pypi-zig = true` in `[tool.alloconda]`. This invokes Zig via
 `python -m ziglang` rather than the system `zig` binary.

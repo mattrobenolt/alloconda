@@ -3,8 +3,9 @@
 ## Why does `alloconda init` run `zig fetch`?
 
 The scaffold adds alloconda as a Zig dependency. By default it fetches
-`git+https://github.com/mattrobenolt/alloconda`, which gives you a pinned hash in
-`build.zig.zon`. Use `--alloconda-path` if you want a local checkout instead.
+`git+https://github.com/mattrobenolt/alloconda?ref=main`, which gives you a
+pinned hash in `build.zig.zon`. Use `--alloconda-path` if you want a local
+checkout instead.
 
 ## Why does `alloconda init` pin or warn about the build requirement?
 
@@ -30,6 +31,31 @@ use `--out-dir` or `[tool.alloconda] out-dir` to change the location. The sdist
 contains `PKG-INFO` with the same Core Metadata as wheels plus the project's
 source, metadata, README, and license files. See [Publishing
 wheels](publish.md#build-and-verify-wheels).
+
+## How do I generate type stubs?
+
+`zig build` generates `<module>.pyi` from the module definition. `alloconda
+build`, `develop`, `wheel`, and `wheel-all`, plus PEP 517 builds, install the
+stub (with an empty `py.typed` marker when the stub is generated). Nested
+submodules are included in the same stub file. Hand-written stubs are
+preserved; set `.stub = false` in the `addPythonLibrary` call to skip
+generation. See [Packaging](build-backend.md) and [Writing modules](zig-api.md)
+for the supported metadata and limitations.
+
+## How do I publish wheels or generate a release workflow?
+
+Run `alloconda publish` to build wheels with the `wheel-all` matrix plus an
+sdist, verify with `twine check --strict`, and upload with `uv publish` or
+`twine upload` (pass `--yes` for non-interactive use). `alloconda generate-ci`
+writes a pinned GitHub Actions workflow with a PyPI trusted-publishing job. See
+[Publishing wheels](publish.md) for options, authentication, and examples.
+
+## Can I build stable-ABI (abi3) wheels?
+
+Yes. Pass `--abi3` to `build`, `wheel`, `wheel-all`, or `develop`, or set
+`abi3 = true` (and optionally `abi3-version = "3.11"`) in `[tool.alloconda]`.
+The minimum ABI3 target is Python 3.11; limited-API caveats are documented in
+[Packaging](build-backend.md#stable-abi-abi3-wheels).
 
 ## Why does `alloconda build` ask for a package directory?
 

@@ -320,9 +320,11 @@ optimize = "fast"
 # abi3-version = "3.11"
 ```
 
-Release is the default. Use `--debug` to build with `-Doptimize=debug`. For
-release builds, `--optimize` (or `optimize` in `[tool.alloconda]`) accepts
-`debug`, `safe`, `fast`, or `small`; `optimize` only affects release builds.
+Release builds are the default for `build`, `wheel`, `wheel-all`, and the build
+backend; `develop` builds in debug mode unless `--release` is passed. Use
+`--debug` or `--release` to override. For release builds, `--optimize` (or
+`optimize` in `[tool.alloconda]`) accepts `debug`, `safe`, `fast`, or `small`;
+`optimize` only affects release builds.
 The legacy `Debug`, `ReleaseSafe`, `ReleaseFast`, and `ReleaseSmall` names are
 still accepted as aliases. Any CLI flag can override these defaults.
 `out-dir` sets the default output directory for `wheel` and `sdist`.

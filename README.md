@@ -10,10 +10,14 @@ Alloconda is a Zig-first toolkit for building Python extension modules and
 cross-compiled wheels. It has two parts:
 
 - A Zig library, `@import("alloconda")`, that wraps the CPython C API: module
-  and class definitions, function and method bindings, type conversions, error
-  mapping, and wrappers for common Python objects.
+  and class definitions, functions and methods with defaults, variadic
+  arguments, and options parameters, type conversions and wrappers, errors and
+  exceptions, allocators, buffer protocol slots, IO adapters, nested submodules,
+  and generated type stubs.
 - An `alloconda` CLI and PEP 517 build backend that scaffold projects, build and
-  install extensions, fetch target Python headers, and package wheels.
+  install extensions, fetch target Python headers, build wheels and source
+  distributions, publish, generate CI workflows, inspect wheels, and install
+  generated stubs.
 
 Zig fits this job for two concrete reasons. First, its comptime features take
 the place of a macro layer: bindings are ordinary Zig declarations
@@ -33,9 +37,11 @@ wheels from one machine.
 ## Quickstart
 
 Requires `uv`. These instructions describe the current `main` branch; the
-published PyPI release predates the Zig 0.17/Python 3.15 tree and its automatic
-`ziglang` resolution. On `main`, Zig 0.17 is used from `PATH` when present;
-otherwise the CLI falls back to the `ziglang` PyPI package (or
+published PyPI release predates the Zig 0.17/Python 3.15 tree, its automatic
+`ziglang` resolution, and the current binding and CLI features. Until a new
+release is published, run the CLI from a source checkout or pin the git
+revision when testing current `main`. On `main`, Zig 0.17 is used from `PATH`
+when present; otherwise the CLI falls back to the `ziglang` PyPI package (or
 `uvx --from ziglang python-zig`), and `alloconda init` adds `alloconda[zig]` to
 `build-system.requires` when no system Zig is found. When `alloconda init` is
 run from a source or git checkout, it pins `build-system.requires` to the
@@ -55,7 +61,9 @@ uv run python -c "import hello_alloconda; print(hello_alloconda.hello('alloconda
 `src/root.zig`, `python/<project_name>/`, and a basic `pyproject.toml` (or run
 `alloconda init` inside an existing directory; both add the build backend to
 `pyproject.toml`, creating it when missing). `alloconda develop` builds the
-extension and installs the project in editable mode.
+extension and installs the project in editable mode. `alloconda build`,
+`develop`, `wheel`, and `wheel-all` also install the generated `<module>.pyi`
+stub and a `py.typed` marker when the stub was produced by stub generation.
 
 ## Build wheels
 
@@ -66,12 +74,15 @@ uvx alloconda wheel-all --python-version 3.15 --include-musllinux
 This builds a multi-platform wheel matrix in `dist/`, fetching
 python-build-standalone headers on demand. Use `--dry-run` to inspect the
 matrix, `--target` to override targets, or `uvx alloconda wheel` for a single
-wheel. Build a source distribution with `uvx alloconda sdist` (or `uv build
---sdist`), which writes a `PKG-INFO`-equipped `.tar.gz` to `dist/` by default.
-Publish everything with `uvx alloconda publish --python-version 3.15
---include-musllinux --yes` (builds, runs `twine check --strict`, and uploads
-with `uv publish` or `twine`), or generate a GitHub Actions release workflow
-with `uvx alloconda generate-ci`. See
+wheel. Add `--abi3` (or set `abi3 = true` in `[tool.alloconda]`) to build an
+opt-in stable-ABI wheel (`cp3XX-abi3-<platform>`, Python 3.11 minimum); see
+[Packaging](https://alloconda.withmatt.com/build-backend.html#stable-abi-abi3-wheels)
+for the limited-API limitations. Build a source distribution with `uvx alloconda
+sdist` (or `uv build --sdist`), which writes a `PKG-INFO`-equipped `.tar.gz` to
+`dist/` by default. Publish everything with `uvx alloconda publish
+--python-version 3.15 --include-musllinux --yes` (builds, runs `twine check
+--strict`, and uploads with `uv publish` or `twine`), or generate a GitHub
+Actions release workflow with `uvx alloconda generate-ci`. See
 [Cross-compiling wheels](https://alloconda.withmatt.com/cross-compile.html) and
 [Publishing wheels](https://alloconda.withmatt.com/publish.html).
 
