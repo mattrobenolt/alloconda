@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -159,6 +161,8 @@ def test_local_git_checkout_pins_to_commit(
             return "abcdef1234567890"
         if args == ("remote", "get-url", "origin"):
             return "git@github.com:mattrobenolt/alloconda.git"
+        if args[:2] == ("for-each-ref", "--contains"):
+            return "refs/remotes/origin/main"
         return None
 
     monkeypatch.setattr(cli_init, "_git_output", fake_git_output)
@@ -182,6 +186,151 @@ def test_local_git_checkout_pins_to_commit(
     )
     assert resolved.pinned_revision == "abcdef1234567890"
     assert resolved.warning is None
+
+
+def test_local_git_checkout_unpushed_commit_warns_and_falls_back(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    repo = tmp_path / "repo"
+    package_project = repo / "python" / "alloconda"
+    package_project.mkdir(parents=True)
+    (repo / ".git").mkdir()
+
+    def fake_git_output(git_root: Path, *args: str) -> str | None:
+        assert git_root == repo
+        if args == ("rev-parse", "HEAD"):
+            return "abcdef1234567890"
+        if args == ("remote", "get-url", "origin"):
+            return "git@github.com:mattrobenolt/alloconda.git"
+        if args[:2] == ("for-each-ref", "--contains"):
+            return None
+        return None
+
+    monkeypatch.setattr(cli_init, "_git_output", fake_git_output)
+    monkeypatch.setattr(
+        cli_init,
+        "_read_alloconda_direct_url",
+        lambda: (
+            True,
+            {
+                "url": package_project.as_uri(),
+                "dir_info": {"editable": True},
+            },
+        ),
+    )
+
+    resolved = resolve_alloconda_requirement(use_zig_extra=True)
+
+    assert resolved.requirement == "alloconda[zig]"
+    assert resolved.pinned_revision is None
+    assert resolved.warning is not None
+    assert "not reachable" in resolved.warning
+    assert "unpushed" in resolved.warning
+    assert "alloconda[zig]" in resolved.warning
+
+
+def test_real_git_checkout_reachability_controls_pinning(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    if shutil.which("git") is None:
+        pytest.skip("git is not available")
+    repo = tmp_path / "repo"
+    project = repo / "python" / "alloconda"
+    project.mkdir(parents=True)
+    (project / "pyproject.toml").write_text(
+        '[project]\nname = "alloconda"\nversion = "0.0.1"\n'
+    )
+
+    def git(*args: str) -> str:
+        result = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return result.stdout.strip()
+
+    git("init", "-q")
+    git("config", "user.name", "Alloconda Test")
+    git("config", "user.email", "test@example.com")
+    git("config", "commit.gpgsign", "false")
+    git("add", ".")
+    git("commit", "-q", "-m", "initial")
+    git("remote", "add", "origin", "https://github.com/mattrobenolt/alloconda.git")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    monkeypatch.setattr(
+        cli_init,
+        "_read_alloconda_direct_url",
+        lambda: (
+            True,
+            {
+                "url": project.as_uri(),
+                "dir_info": {"editable": True},
+            },
+        ),
+    )
+
+    head = git("rev-parse", "HEAD")
+    resolved = resolve_alloconda_requirement(use_zig_extra=True)
+    assert resolved.requirement == (
+        "alloconda[zig] @ git+https://github.com/mattrobenolt/alloconda@"
+        f"{head}#subdirectory=python/alloconda"
+    )
+    assert resolved.warning is None
+
+    (project / "note.txt").write_text("unpushed")
+    git("add", ".")
+    git("commit", "-q", "-m", "unpushed")
+
+    resolved = resolve_alloconda_requirement(use_zig_extra=True)
+    assert resolved.requirement == "alloconda[zig]"
+    assert resolved.pinned_revision is None
+    assert resolved.warning is not None
+    assert "not reachable" in resolved.warning
+
+
+@pytest.mark.parametrize("path_kind", ["repo", "project"])
+@pytest.mark.parametrize(
+    ("zig_available", "expected_name"),
+    [(False, "alloconda[zig]"), (True, "alloconda")],
+)
+def test_local_alloconda_path_uses_local_build_requirement(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    path_kind: str,
+    zig_available: bool,
+    expected_name: str,
+) -> None:
+    repo = tmp_path / "repo"
+    project = repo / "python" / "alloconda"
+    project.mkdir(parents=True)
+    (project / "pyproject.toml").write_text(
+        '[project]\nname = "alloconda"\nversion = "0.0.1"\n'
+    )
+    monkeypatch.setattr(cli_init, "_read_alloconda_direct_url", lambda: (True, None))
+    _patch_zig(monkeypatch, available=zig_available)
+    _patch_fingerprint(monkeypatch)
+
+    dest = tmp_path / "demo"
+    _write_dest_with_project(dest)
+    alloconda_path = repo if path_kind == "repo" else project
+
+    result = CliRunner().invoke(
+        init,
+        ["--dir", str(dest), "--alloconda-path", str(alloconda_path)],
+    )
+
+    assert result.exit_code == 0, result.output
+    data = tomllib.loads((dest / "pyproject.toml").read_text())
+    assert data["build-system"]["requires"] == [
+        f"{expected_name} @ {project.resolve().as_uri()}"
+    ]
+    assert "local alloconda build requirement" in result.output
+
+    zon = (dest / "build.zig.zon").read_text()
+    rel_path = os.path.relpath(alloconda_path, dest)
+    assert f'.path = "{rel_path}"' in zon
 
 
 def test_local_source_checkout_without_git_warns(
@@ -271,6 +420,8 @@ def test_source_tree_without_distribution_metadata_pins(
             return "deadbeef"
         if args == ("remote", "get-url", "origin"):
             return "https://github.com/mattrobenolt/alloconda.git"
+        if args[:2] == ("for-each-ref", "--contains"):
+            return "refs/remotes/origin/main"
         return None
 
     monkeypatch.setattr(cli_init, "_read_alloconda_direct_url", lambda: (False, None))

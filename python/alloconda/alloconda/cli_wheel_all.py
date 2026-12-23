@@ -178,6 +178,7 @@ def wheel_all(
     package_dir = package_dir or config_path(config, project_root, "package-dir")
     project_dir = project_dir or config_path(config, project_root, "project-dir")
     out_dir = out_dir or config_path(config, project_root, "out-dir")
+    resolved_out_dir = out_dir or (Path.cwd() / "dist")
     cache_dir = cache_dir or config_path(config, project_root, "python-cache")
     build_step = config_value(config, "build-step")
     no_init = no_init or config_bool(config, "no-init")
@@ -289,7 +290,7 @@ def wheel_all(
                 pbs_target=pbs_target,
                 python_cache=cache_dir,
                 ext_suffix=None,
-                out_dir=out_dir,
+                out_dir=resolved_out_dir,
                 project_dir=project_dir,
                 python_tag=None,
                 abi_tag=None,
@@ -314,7 +315,7 @@ def wheel_all(
             status.persist(success_msg)
 
     out.section("Build complete")
-    out.success(f"Built {len(matrix)} wheels in {out.path_style(out_dir or 'dist/')}")
+    out.success(f"Built {len(matrix)} wheels in {out.path_style(resolved_out_dir)}")
 
 
 def parse_target(value: str) -> WheelTarget:

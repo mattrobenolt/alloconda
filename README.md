@@ -39,8 +39,10 @@ otherwise the CLI falls back to the `ziglang` PyPI package (or
 `uvx --from ziglang python-zig`), and `alloconda init` adds `alloconda[zig]` to
 `build-system.requires` when no system Zig is found. When `alloconda init` is
 run from a source or git checkout, it pins `build-system.requires` to the
-running revision so build isolation matches the CLI; if the revision cannot be
-determined, it warns that PyPI may be behind.
+running revision so build isolation matches the CLI only when that commit is
+reachable from `origin`; if the revision is unpushed or cannot be determined, it
+warns and keeps the plain requirement. A local `--alloconda-path` checkout
+writes a local `file://` build requirement.
 
 ```bash
 mkdir hello_alloconda

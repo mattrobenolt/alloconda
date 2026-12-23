@@ -50,6 +50,7 @@ Options:
 - `--module`: override the `PyInit_*` module name
 - `--lib`: path to a prebuilt library
 - `--package-dir`: where to install the extension
+- `--project-dir`: project root containing `pyproject.toml`
 - `--ext-suffix`: override the extension suffix (useful for cross builds)
 - `--zig-target`: Zig target triple for cross builds
 - `--python-include`: cross-build Python include path
@@ -172,7 +173,8 @@ Options:
 - `--name` to override the project name
 - `--module-name` to override the Python extension module name
 - `--dir` to choose a target directory
-- `--alloconda-path` to use a local checkout or `git+https` URL
+- `--alloconda-path` to use a local checkout (repository root or
+  `python/alloconda`) or a `git+https` URL
 - `--force` to overwrite existing files
 - `--use-pypi-zig`: use the `ziglang` PyPI package instead of system zig
 
@@ -184,7 +186,8 @@ For released installs, `build-system.requires` uses `alloconda` (or
 `alloconda[zig]` when no system Zig is on `PATH`) from PyPI. When `alloconda`
 is running from a source or git checkout (detected through PEP 610
 `direct_url.json` or the source tree), `alloconda init` pins the requirement to
-the running revision, for example:
+the running revision **only when that commit is reachable from an `origin`
+remote-tracking branch**, for example:
 
 ```toml
 [build-system]
@@ -192,10 +195,17 @@ requires = ["alloconda[zig] @ git+https://github.com/mattrobenolt/alloconda@<com
 build-backend = "alloconda.build_backend"
 ```
 
-If the local checkout's git remote or revision cannot be determined, `init`
-emits a warning that PyPI may be behind the running source and keeps the plain
-requirement. `--alloconda-path` continues to control only the Zig dependency in
-`build.zig.zon`.
+If the local checkout's git remote or revision cannot be determined, or the
+current commit has not been pushed to `origin`, `init` warns that the revision
+is not published (and PyPI may be behind the running source) and keeps the
+plain requirement instead of writing an uninstallable git pin. Push the commit
+to publish it, or pass `--alloconda-path` to use local source. When
+`--alloconda-path` points at a local alloconda checkout, the generated
+`build-system.requires` uses a local `file://` requirement to that checkout's
+Python project (for example `alloconda[zig] @
+file:///path/to/alloconda/python/alloconda`), matching the local `.path`
+dependency in `build.zig.zon`. A `git+https` URL for `--alloconda-path` only
+controls the Zig dependency in `build.zig.zon`.
 
 ### `alloconda inspect`
 
@@ -206,6 +216,22 @@ metadata. Useful for quick sanity checks in scripts.
 uvx alloconda inspect dist/allotest-0.1.0-*.whl --verify
 uvx alloconda inspect-lib zig-out/lib/liballotest.dylib
 ```
+
+`inspect` also validates the wheel before reporting its metadata: archive paths
+must be relative and normalized (no absolute paths, `..`, or backslashes, and no
+duplicate entries); a single top-level `.dist-info` directory must contain
+`WHEEL`, `METADATA`, and `RECORD`; `RECORD` must list every archive file (except
+optionally itself), reference no missing files, and match file hashes and sizes
+where provided; `WHEEL` tags must match the wheel filename tags (including
+compressed tags), with valid `Wheel-Version`/`Root-Is-Purelib`; and `METADATA`
+`Name`/`Version` must match the filename and dist-info directory. The wheel must
+contain at least one extension module. Malformed rows, hash/size mismatches,
+missing/extra files, and unsafe paths are errors; missing hashes are warnings.
+
+`--verify` exits non-zero on validation errors. `--json` emits a single object
+for one wheel or an array for multiple wheels with sorted keys, including
+`metadata`, `wheel_tags`, `filename_tags`, `dist_info_files`, `extension_files`,
+`record_entries`, `record_verified`, `valid`, `errors`, and `warnings`.
 
 ### `alloconda python fetch`
 

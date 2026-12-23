@@ -11,12 +11,16 @@ The scaffold adds alloconda as a Zig dependency. By default it fetches
 `alloconda init` writes the build requirement for the project's
 `[build-system]`. Released PyPI installs use `alloconda` (or `alloconda[zig]`
 when no system Zig is found). When the CLI is running from a source or git
-checkout, `init` pins the requirement to the running revision, for example
+checkout, `init` pins the requirement to the running revision when that commit
+is reachable from an `origin` remote-tracking branch, for example
 `alloconda[zig] @ git+https://github.com/mattrobenolt/alloconda@<commit>#subdirectory=python/alloconda`,
 so build isolation uses the same code as the CLI instead of whichever release is
-on PyPI. If the local checkout has no usable git remote or revision, `init`
-warns that PyPI may be behind and keeps the plain requirement. `--alloconda-path`
-still controls only the Zig dependency in `build.zig.zon`.
+on PyPI. If the local checkout has no usable git remote or revision, or the
+commit has not been pushed to `origin`, `init` warns that the revision is not
+published and keeps the plain requirement instead of writing an uninstallable
+git pin. When `--alloconda-path` points at a local alloconda checkout, `init`
+also writes a local `file://` build requirement for its Python project; a
+`git+https` URL still controls only the Zig dependency in `build.zig.zon`.
 
 ## How do I build a source distribution?
 

@@ -36,6 +36,11 @@ from .cli_helpers import (
     help="Python package directory to install the extension",
 )
 @click.option(
+    "--project-dir",
+    type=click.Path(path_type=Path, file_okay=False),
+    help="Project root containing pyproject.toml",
+)
+@click.option(
     "--ext-suffix",
     help="Override extension suffix (default from running Python)",
 )
@@ -66,6 +71,7 @@ def build(
     module_name: str | None,
     lib_path: Path | None,
     package_dir: Path | None,
+    project_dir: Path | None,
     ext_suffix: str | None,
     zig_target: str | None,
     python_include: str | None,
@@ -77,7 +83,14 @@ def build(
 ) -> None:
     """Build a Zig extension and install it into a package directory."""
     out.verbose("Starting build command")
-    project_root = find_project_dir(package_dir or Path.cwd())
+    if project_dir is not None:
+        project_root = project_dir.expanduser().resolve()
+        if not (project_root / "pyproject.toml").is_file():
+            raise click.ClickException(
+                f"pyproject.toml not found in project directory: {project_root}"
+            )
+    else:
+        project_root = find_project_dir(package_dir or Path.cwd())
     build_root = project_root or Path.cwd()
     out.verbose_detail("project root", project_root or "(not found)")
     out.verbose_detail("build root", build_root)

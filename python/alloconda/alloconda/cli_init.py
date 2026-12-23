@@ -120,6 +120,7 @@ class BuildRequirement:
 
     requirement: str
     pinned_revision: str | None = None
+    local_path: Path | None = None
     warning: str | None = None
 
 
@@ -231,6 +232,52 @@ def _source_warning(detail: str) -> str:
     )
 
 
+def _normalized_dist_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "_", name).lower()
+
+
+def _resolve_local_alloconda_project(path_value: str) -> Path | None:
+    """Locate the alloconda Python project inside a local ``--alloconda-path``.
+
+    The path usually points at the repository root (the Zig package), but the
+    build backend requirement is built from the Python project inside it.
+    """
+    try:
+        candidate = Path(path_value).expanduser().resolve()
+    except OSError:
+        return None
+    if candidate.is_file():
+        candidate = candidate.parent
+    if not candidate.is_dir():
+        return None
+    for option in (candidate, candidate / "python" / "alloconda"):
+        pyproject = option / "pyproject.toml"
+        if not pyproject.is_file():
+            continue
+        try:
+            data = tomllib.loads(pyproject.read_text())
+        except OSError, tomllib.TOMLDecodeError:
+            continue
+        project = data.get("project")
+        if not isinstance(project, dict):
+            continue
+        project_name = project.get("name")
+        if (
+            isinstance(project_name, str)
+            and _normalized_dist_name(project_name) == "alloconda"
+        ):
+            return option
+    return None
+
+
+def _requirement_from_local_path(project_dir: Path, name: str) -> BuildRequirement:
+    resolved = project_dir.resolve()
+    return BuildRequirement(
+        requirement=f"{name} @ {resolved.as_uri()}",
+        local_path=resolved,
+    )
+
+
 def _file_url_to_path(value: str) -> Path | None:
     parsed = urlsplit(value)
     if parsed.scheme != "file" or parsed.netloc not in {"", "localhost"}:
@@ -263,6 +310,19 @@ def _git_output(git_root: Path, *args: str) -> str | None:
     return output or None
 
 
+def _revision_reachable_on_origin(git_root: Path, revision: str) -> bool:
+    """Return whether ``revision`` is contained in an ``origin`` remote ref."""
+    refs = _git_output(
+        git_root,
+        "for-each-ref",
+        "--contains",
+        revision,
+        "--format=%(refname)",
+        "refs/remotes/origin/",
+    )
+    return bool(refs)
+
+
 def _requirement_from_local_checkout(source_path: Path, name: str) -> BuildRequirement:
     try:
         resolved = source_path.expanduser().resolve()
@@ -293,12 +353,26 @@ def _requirement_from_local_checkout(source_path: Path, name: str) -> BuildRequi
             ),
         )
 
+    revision = revision.strip()
+    if not _revision_reachable_on_origin(git_root, revision):
+        return BuildRequirement(
+            requirement=name,
+            warning=(
+                f"alloconda is running from a local checkout at {resolved} but "
+                f"commit {revision[:12]} is not reachable from the origin "
+                "remote (it may be unpushed or local-only). Using the plain "
+                f"'{name}' build requirement instead of an uninstallable git "
+                "pin; push the commit to publish it or pass --alloconda-path "
+                "with a local checkout. PyPI may be behind the running source."
+            ),
+        )
+
     try:
         relative = resolved.relative_to(git_root)
     except ValueError:
         relative = Path(".")
     subdirectory = _normalize_subdirectory(relative.as_posix())
-    return _pinned_requirement(name, git_url, revision.strip(), subdirectory)
+    return _pinned_requirement(name, git_url, revision, subdirectory)
 
 
 def _requirement_from_direct_url(data: dict[str, Any], name: str) -> BuildRequirement:
@@ -353,14 +427,24 @@ def _requirement_from_direct_url(data: dict[str, Any], name: str) -> BuildRequir
     )
 
 
-def resolve_alloconda_requirement(use_zig_extra: bool) -> BuildRequirement:
+def resolve_alloconda_requirement(
+    use_zig_extra: bool,
+    alloconda_path: str | None = None,
+) -> BuildRequirement:
     """Resolve the build-system requirement for the running alloconda.
 
     Released index installs keep the plain ``alloconda`` (or
-    ``alloconda[zig]``) requirement. Source/VCS installs are pinned to the
-    running git revision, or carry a warning when no revision can be derived.
+    ``alloconda[zig]``) requirement. An explicit local ``--alloconda-path``
+    checkout uses a ``file://`` requirement when it contains the alloconda
+    Python project. Source/VCS installs are pinned to the running git revision
+    when that revision is reachable from the origin remote, and otherwise fall
+    back to the plain requirement with a warning.
     """
     name = _alloconda_requirement_name(use_zig_extra)
+    if alloconda_path and not is_url(alloconda_path):
+        local_project = _resolve_local_alloconda_project(alloconda_path)
+        if local_project is not None:
+            return _requirement_from_local_path(local_project, name)
     installed, direct_url = _read_alloconda_direct_url()
     if installed:
         if direct_url is None:
@@ -463,7 +547,7 @@ def ensure_package_dir(dest_dir: Path, package_name: str) -> Path:
 @click.option(
     "--alloconda-path",
     default=DEFAULT_ALLOCONDA_URL,
-    help="Path or git+https URL to alloconda source for build.zig.zon",
+    help="Local alloconda checkout or git+https URL for build.zig.zon",
 )
 @click.option("--force", is_flag=True, help="Overwrite existing files")
 @click.option(
@@ -491,10 +575,16 @@ def init(
     out.verbose_detail("destination", dest_dir)
 
     build_requirement = resolve_alloconda_requirement(
-        use_zig_extra=shutil.which("zig") is None
+        use_zig_extra=shutil.which("zig") is None,
+        alloconda_path=alloconda_path,
     )
     if build_requirement.warning:
         out.warning(build_requirement.warning)
+    elif build_requirement.local_path is not None:
+        out.info(
+            "Using local alloconda build requirement: "
+            f"{out.path_style(build_requirement.local_path)}"
+        )
     elif build_requirement.pinned_revision:
         out.info(
             "Pinned alloconda build requirement to source revision "
@@ -510,7 +600,9 @@ def init(
         alloconda_path_obj = Path(alloconda_path).expanduser()
         if not alloconda_path_obj.exists():
             raise click.ClickException(
-                "Could not find alloconda; pass --alloconda-path to a local checkout."
+                f"alloconda checkout not found: {alloconda_path_obj}. Pass "
+                "--alloconda-path pointing to a local alloconda checkout or a "
+                "git+https URL."
             )
         rel_alloconda = os.path.relpath(alloconda_path_obj, dest_dir)
         alloconda_dep = f'.alloconda = .{{\n    .path = "{rel_alloconda}",\n}},'

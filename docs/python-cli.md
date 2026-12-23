@@ -34,10 +34,20 @@ For a released alloconda install, the generated `[build-system] requires` is
 `alloconda init` runs from a source/git checkout, detected through PEP 610
 `direct_url.json` or the source tree, the requirement is pinned to the running
 revision, for example
-`alloconda[zig] @ git+https://github.com/mattrobenolt/alloconda@<commit>#subdirectory=python/alloconda`.
-If the checkout has no usable git remote or revision, `alloconda init` warns
-that PyPI may be behind the running source and keeps the plain requirement.
-`--alloconda-path` only controls the Zig dependency recorded in `build.zig.zon`.
+`alloconda[zig] @ git+https://github.com/mattrobenolt/alloconda@<commit>#subdirectory=python/alloconda`,
+but only when that commit is reachable from an `origin` remote-tracking branch.
+If the checkout has no usable git remote or revision, or the current commit has
+not been pushed to `origin`, `alloconda init` warns that the commit is not
+published (and PyPI may be behind) and falls back to the plain
+`alloconda`/`alloconda[zig]` requirement instead of generating an uninstallable
+git pin. Push the commit or pass `--alloconda-path` to build from local source.
+
+When `--alloconda-path` points at a local alloconda checkout (the repository
+root or its `python/alloconda` project), `alloconda init` uses a local file
+requirement for `[build-system] requires`, for example
+`alloconda[zig] @ file:///path/to/alloconda/python/alloconda`, matching the
+`.path` dependency it records in `build.zig.zon`. A `git+https` URL for
+`--alloconda-path` only controls the Zig dependency in `build.zig.zon`.
 
 ## Build
 
@@ -46,7 +56,8 @@ uvx alloconda build
 ```
 
 Builds the Zig project, detects the `PyInit_*` symbol, and copies the extension
-into the package directory. Use `--package-dir` if the CLI cannot infer it.
+into the package directory. Use `--project-dir` to point at the project root,
+and `--package-dir` if the CLI cannot infer the package directory.
 
 ## Package directory and `__init__.py`
 
@@ -169,7 +180,28 @@ uvx alloconda inspect dist/*.whl --verify
 uvx alloconda inspect-lib zig-out/lib/libhello_alloconda.dylib
 ```
 
-Inspect built wheels (inspect) or libraries (inspect-lib) and print derived metadata.
+Inspect built wheels (`inspect`) or libraries (`inspect-lib`) and print derived
+metadata. `inspect` validates the wheel structure as well as reading metadata:
+
+- archive paths are relative and normalized (absolute paths, `..`, `.`,
+  backslashes, and duplicate entries are reported);
+- a single top-level `.dist-info` directory contains `WHEEL`, `METADATA`, and
+  `RECORD`;
+- `RECORD` lists every archive file (except optionally itself), references no
+  missing files, and its hashes and sizes match the archive bytes. Hash/size
+  mismatches, malformed rows, duplicate paths, and unsafe paths are validation
+  errors; missing hashes are warnings;
+- `WHEEL` `Tag:` entries match the wheel filename tags (including compressed
+  tags such as `cp313.cp314`), and `Wheel-Version`/`Root-Is-Purelib` are valid;
+- `METADATA` `Name` and `Version` match the wheel filename and dist-info
+  directory, and the wheel contains at least one extension module.
+
+Pass `--verify` to exit non-zero when validation errors are found. `--json`
+emits a single JSON object for one wheel or a JSON array for multiple wheels.
+Keys include `wheel`, `extension_suffix`, `metadata`, `wheel_tags`,
+`filename_tags`, `dist_info_dir`, `dist_info_files`, `extension_files`,
+`record_entries`, `record_verified`, `valid`, `errors`, and `warnings`; keys are
+sorted for stable output.
 
 ## Python headers for cross builds
 
