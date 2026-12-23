@@ -8,6 +8,54 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Struct-based options parameters for method bindings
+  ([#58](https://github.com/mattrobenolt/alloconda/issues/58) options half):
+  `MethodOptions.options_param = true` treats the fields of the trailing named
+  struct parameter as keyword-only Python arguments in declaration order, with
+  the struct as the source of truth for names, types, and defaults. Zig field
+  defaults become Python defaults, optional fields without defaults pass `null`
+  (Python `None`) when omitted, explicit `None` maps to `null`, and missing
+  required or unknown keywords raise `TypeError` (unknown keywords are captured
+  by a fixed `**kwargs` parameter when present). Supports nested
+  struct/dict/optional conversions, compile-time validation (including
+  fixed-arity dunder slots), runtime error messages, and generated stubs, and
+  works across `py.function`, `py.method`, `py.classmethod`,
+  `py.staticmethod`, `__init__`, `__new__`, and `__call__`.
+- Typed IO call-boundary adapters
+  ([#47](https://github.com/mattrobenolt/alloconda/issues/47)):
+  `py.IoBufferedReader`, `py.IoUnbufferedReader`, `py.IoBufferedWriter`, and
+  `py.IoUnBufferedWriter` wrap Python binary streams (`readinto`/`write`) as
+  binding parameters, converting through `py.fromPy` with an owned stream
+  reference. Managed parameters are auto-released after the call on success and
+  error; buffered writers auto-flush on successful return, explicit handler
+  `deinit()` is safe and idempotent, and `init`, `initWithBuffer`, and
+  `fromObject` support default (8 KiB) or caller-provided buffers for manual
+  use. Python exceptions (`AttributeError`, `OSError`, and invalid protocol
+  results) propagate through convenience helpers and auto-flush, while raw
+  `std.Io` calls leave the exception set for `py.reraise()`. Existing
+  `py.IoReader` / `py.IoWriter` adapters are preserved.
+- Stub generation follow-ups: nested submodules (including grandchildren) are
+  rendered recursively in `<module>.pyi` as synthetic `types.ModuleType`
+  subclasses referenced from parent module attributes, with child declarations
+  emitted before parents and submodule names added to `__all__`. Sequence
+  parameters (fixed arrays and non-byte slices) render as `Iterable[T]` while
+  return values remain `list[T]`; standard self-returning dunders (`__enter__`,
+  `__aenter__`, `__iter__`, `__aiter__`, and in-place operators) render
+  `py.Object` returns as `Self`; control characters in docstrings are escaped
+  so generated stubs stay valid Python.
+- CLI parity for publishing and scaffolding: `alloconda publish` builds wheels
+  via the `wheel-all` matrix plus an sdist (unless `--no-sdist` or
+  `publish-sdist = false`), verifies with `twine check --strict`, confirms
+  before uploading unless `--yes` is passed (required in non-interactive
+  mode), and uploads with `uv publish` or `twine upload` using credentials
+  passed through environment variables, with repository/URL,
+  token/username/password, skip-build/check, output-dir, sdist, and
+  wheel-forwarding flags. `alloconda generate-ci` writes a pinned GitHub Actions
+  `publish.yml` workflow with trusted publishing and optional build-only mode,
+  and `alloconda new` creates and scaffolds a project directory in one step.
+  `alloconda init` now creates a basic `pyproject.toml` (`[project]` metadata,
+  `requires-python`, empty dependency list, alloconda build backend) when one
+  is missing.
 - Automatic Python type stub generation from module/class metadata
   ([#9](https://github.com/mattrobenolt/alloconda/issues/9)): `Module.stub()`
   renders a `.pyi` stub, and `addPythonLibrary` builds a host helper that writes
@@ -210,6 +258,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Updated Zig API, types, cookbook, CLI, build backend, publish, package, and
+  README documentation for struct-based options parameters, typed IO adapters,
+  stubgen submodule/annotation coverage, and the `publish`/`generate-ci`/`new`
+  commands; updated the roadmap to cover the expanded CLI, and added `allotest`
+  tests for options, IO adapters, and stubs (with `ty` annotation checks) plus
+  `alloconda` CLI tests for publish, generate-ci, new, and init.
 - `alloconda inspect` now validates wheel structure and metadata: archive path
   safety and duplicate entries, top-level `.dist-info` files, `RECORD` file
   coverage with hashes/sizes, `WHEEL`/`METADATA`/filename tags and metadata
@@ -298,6 +352,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Fixed temporary `memoryview` reference leaks in `py.IoReader`/`py.IoWriter`
+  read/write paths and stopped zero-progress Python writes from spinning by
+  reporting `write failed`/`flush failed` instead.
+- Integrated struct-based options parameters with typed IO adapter handling:
+  options dispatch now marks, auto-cleans, and flushes managed IO adapter
+  parameters (including defaults and `*args` paths), and uses parameter
+  annotations (`Iterable[T]`) for option fields and fixed parameters in
+  generated stubs.
 - Made module-name detection resilient when `lief` cannot be imported or loaded
   (for example, a missing `libstdc++.so.6` in NixOS `uv` isolated build
   environments): fall back to `nm` (`readelf` as a secondary on Linux), then to
