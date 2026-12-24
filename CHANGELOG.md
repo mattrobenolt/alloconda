@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Fetch the `translate-c` dependency from a commit-pinned GitHub mirror
+  tarball instead of the Codeberg Git URL
+  ([#73](https://github.com/mattrobenolt/alloconda/issues/73)), avoiding
+  intermittent `ProtocolError` failures while fetching dependencies on GitHub
+  Actions.
+
 ## [0.1.0] - 2026-12-23
 
 ### Added
