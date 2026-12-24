@@ -24,8 +24,10 @@ complete:
   typed IO adapters.
 - Method call handling covers default argument values (`py.default` /
   `.defaults`) including bytes, enum, and tuple literals, positional-only (`/`)
-  and keyword-only (`*`) markers, `*args`/`**kwargs` capture, and struct-based
-  options parameters. Classes
+  and keyword-only (`*`) markers, `*args`/`**kwargs` capture, struct-based
+  options parameters (keyword-only by default or opt-in positional-or-keyword
+  via `.options_positional`), and the `py.Maybe(T)` / `py.Unset` sentinel for
+  omitted-vs-explicit-`None` handling. Classes
   support `__repr__`, `__str__`, `__hash__`, equality and rich comparisons
   returning `?bool` for `NotImplemented`, and dynamic error messages via
   `py.raise`/`py.raiseFmt`.
@@ -109,11 +111,12 @@ complete:
   for interned names and fast method calls
   ([#68](https://github.com/mattrobenolt/alloconda/issues/68)), consuming
   container setters
-  ([#69](https://github.com/mattrobenolt/alloconda/issues/69)), and higher-level
+  ([#69](https://github.com/mattrobenolt/alloconda/issues/69)), higher-level
   `py.Visitor` traverse hooks
-  ([#71](https://github.com/mattrobenolt/alloconda/issues/71)) has landed in the
-  unreleased line, leaving [#72](https://github.com/mattrobenolt/alloconda/issues/72)
-  as the only remaining tracked post-0.1.0 issue.
+  ([#71](https://github.com/mattrobenolt/alloconda/issues/71)), and
+  positional-or-keyword options params with the omitted-vs-explicit-`None`
+  sentinel ([#72](https://github.com/mattrobenolt/alloconda/issues/72)) have
+  landed in the unreleased line. All tracked post-0.1.0 issues have landed.
 - Windows support has been removed; the toolkit targets macOS and Linux only.
 
 `0.1.0` shipped on 2026-12-23. All 12 issues assigned to the
@@ -122,10 +125,11 @@ closed and the [exit criteria](#exit-criteria) are met. The `0.1.x` line is
 covered by the [API stability policy](stability.md): there are no breaking
 changes in `0.1.x`, and breaking changes before `1.0.0` require a minor release
 (`0.2.0`, `0.3.0`, and so on). Reaching `1.0.0`, where breaking changes require
-a major release, is the longer-term stability goal. A small set of documented
-post-0.1.0 gaps remains, with
-[#72](https://github.com/mattrobenolt/alloconda/issues/72) as the only open
-tracked issue, rather than an undifferentiated backlog.
+a major release, is the longer-term stability goal. All tracked post-0.1.0
+issues have landed in the unreleased line; a small set of documented
+post-0.1.0 gaps remains (async runtime support, subinterpreters/lazy
+submodules, Windows, and ABI3 limitations), rather than an undifferentiated
+backlog.
 
 ## Milestone 0.1.0 (shipped 2026-12-23)
 
@@ -229,10 +233,11 @@ These gaps are documented and tracked for post-0.1.0 releases, with priority
 guided by adoption and feedback. Interned names and fast method calls
 ([#68](https://github.com/mattrobenolt/alloconda/issues/68)), consuming
 container setters ([#69](https://github.com/mattrobenolt/alloconda/issues/69)),
-and higher-level `py.Visitor` traverse hooks
-([#71](https://github.com/mattrobenolt/alloconda/issues/71)) have landed in the
-unreleased line, leaving [#72](https://github.com/mattrobenolt/alloconda/issues/72)
-as the only remaining tracked post-0.1.0 issue:
+higher-level `py.Visitor` traverse hooks
+([#71](https://github.com/mattrobenolt/alloconda/issues/71)), and
+positional-or-keyword options params with the omitted-vs-explicit-`None`
+sentinel ([#72](https://github.com/mattrobenolt/alloconda/issues/72)) have all
+landed in the unreleased line:
 
 - Async support beyond protocol slots: there is no async runtime or event-loop
   integration, and `am_send` / async generators are not implemented.
@@ -251,11 +256,6 @@ as the only remaining tracked post-0.1.0 issue:
   use, `__del__` finalization, and pickling classes with `__del__` or inline
   payloads. See
   [Packaging](build-backend.md#stable-abi-abi3-wheels).
-- Positional-or-keyword options params and omitted-vs-`None` sentinel
-  ([#72](https://github.com/mattrobenolt/alloconda/issues/72)): support
-  preserving positional callers alongside options-struct fields, and provide a
-  `py.Unset` / `py.Maybe(T)` style sentinel for omitted-vs-explicit-`None`
-  handling without custom binders.
 - Adoption and feedback: adoption is early compared with PyO3 and maturin, and
   post-0.1.0 priorities will follow consumer feedback and issues.
 

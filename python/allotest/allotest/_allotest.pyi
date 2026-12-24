@@ -87,6 +87,63 @@ def options_varargs(
 ) -> tuple[Any, ...]: ...
 def options_empty() -> int: ...
 
+# Positional-or-keyword options parameters and Maybe sentinel
+def options_pos_connect(
+    target: str,
+    host: str,
+    port: int = ...,
+    server_name: str | None = ...,
+    trust: bool = ...,
+    note: str | None = ...,
+) -> tuple[Any, ...]: ...
+def options_pos_mixed(
+    a: int,
+    /,
+    b: int = ...,
+    flag: bool = ...,
+    mode: str = ...,
+    level: int | None = ...,
+) -> tuple[Any, ...]: ...
+def options_pos_captures(
+    a: int,
+    tag: str = ...,
+    count: int = ...,
+    *args: Any,
+    b: int = ...,
+    **kwargs: Any,
+) -> tuple[Any, ...]: ...
+def options_pos_kwonly(
+    a: int, tag: str = ..., count: int = ..., *, b: int = ...
+) -> tuple[Any, ...]: ...
+def options_pos_unnamed(
+    arg0: int, /, flag: bool = ..., label: str = ...
+) -> tuple[Any, ...]: ...
+def options_maybe(
+    *,
+    name: str | None = ...,
+    nickname: str | None = ...,
+    port: int | None = ...,
+    note: str | None = ...,
+    payload: Any | None = ...,
+) -> tuple[Any, ...]: ...
+def options_maybe_pos(
+    name: str | None = ...,
+    nickname: str | None = ...,
+    port: int | None = ...,
+    note: str | None = ...,
+    payload: Any | None = ...,
+) -> tuple[Any, ...]: ...
+def maybe_fixed_string(value: str | None = ...) -> str: ...
+def maybe_fixed_noargs(arg0: str | None = ..., /) -> str: ...
+def maybe_default_string(value: str | None = ...) -> str: ...
+def maybe_default_none(value: str | None = ...) -> str: ...
+def maybe_default_int(value: int | None = ...) -> int: ...
+def maybe_object_echo(value: Any | None = ...) -> Any | None: ...
+def maybe_manual_null() -> str: ...
+def maybe_helper_from_py(value: Any) -> str: ...
+def maybe_binary_echo(value: bytes | None = ...) -> bytes | None: ...
+def maybe_alloc_state(value: Any | None = ...) -> int: ...
+
 # Type conversions
 def identity_int(x: int) -> int: ...
 def identity_float(x: float) -> float: ...
@@ -812,6 +869,25 @@ class OptionsCallable:
     def __init__(self) -> None: ...
     def __call__(self, *, value: int, multiplier: int = ...) -> int: ...
 
+class OptionsPosBox:
+    value: int
+    label: str
+    def __init__(self, value: int, label: str = ...) -> None: ...
+    def scale(self, factor: int = ..., offset: int = ...) -> int: ...
+    def __call__(self, factor: int = ..., offset: int = ...) -> int: ...
+    @classmethod
+    def class_connect(
+        cls, prefix: str, value: int, label: str = ...
+    ) -> tuple[str, str, int, str]: ...
+    @staticmethod
+    def static_add(base: int, factor: int = ..., offset: int = ...) -> int: ...
+
+class OptionsPosNewBox:
+    value: int
+    extra: int
+    def __new__(cls, value: int, extra: int = ...) -> Self: ...
+    def summary(self) -> tuple[int, int]: ...
+
 class NullableCompare:
     value: int
     def __init__(self, value: int) -> None: ...
@@ -970,6 +1046,8 @@ __all__ = [
     "OptionsBox",
     "OptionsCallable",
     "OptionsNewBox",
+    "OptionsPosBox",
+    "OptionsPosNewBox",
     "PayloadBox",
     "PropertyBox",
     "QualifiedError",
@@ -1174,6 +1252,16 @@ __all__ = [
     "mapping_items",
     "mask_u32",
     "mask_u64",
+    "maybe_alloc_state",
+    "maybe_binary_echo",
+    "maybe_default_int",
+    "maybe_default_none",
+    "maybe_default_string",
+    "maybe_fixed_noargs",
+    "maybe_fixed_string",
+    "maybe_helper_from_py",
+    "maybe_manual_null",
+    "maybe_object_echo",
     "mixed_args_kwargs",
     "mixed_args_no_kwargs",
     "module_state_fail_next_init",
@@ -1224,8 +1312,15 @@ __all__ = [
     "options_empty",
     "options_extended",
     "options_kwargs",
+    "options_maybe",
+    "options_maybe_pos",
     "options_mixed",
     "options_nested",
+    "options_pos_captures",
+    "options_pos_connect",
+    "options_pos_kwonly",
+    "options_pos_mixed",
+    "options_pos_unnamed",
     "options_positional_only",
     "options_varargs",
     "payloadbox_expect",

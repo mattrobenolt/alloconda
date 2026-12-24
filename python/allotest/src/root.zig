@@ -171,6 +171,91 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
         .options_param = true,
     }),
 
+    // Positional-or-keyword options parameters and Maybe sentinel
+    .options_pos_connect = py.function(optionsPosConnect, .{
+        .doc = "Exercise positional-or-keyword options fields with defaults and optional None",
+        .args = &.{"target"},
+        .options_param = true,
+        .options_positional = true,
+    }),
+    .options_pos_mixed = py.function(optionsMixed, .{
+        .doc = "Exercise positional-or-keyword options after fixed positional-only/defaulted args",
+        .args = &.{ "a", "/", "b" },
+        .defaults = &.{py.default(7)},
+        .options_param = true,
+        .options_positional = true,
+    }),
+    .options_pos_captures = py.function(optionsPosCaptures, .{
+        .doc = "Exercise positional-or-keyword options with *args, keyword-only fixed, and **kwargs",
+        .args = &.{ "a", "*args", "b", "**kwargs" },
+        .defaults = &.{py.default(10)},
+        .options_param = true,
+        .options_positional = true,
+    }),
+    .options_pos_kwonly = py.function(optionsPosKwOnly, .{
+        .doc = "Exercise positional-or-keyword options before a keyword-only fixed argument",
+        .args = &.{ "a", "*", "b" },
+        .defaults = &.{py.default(10)},
+        .options_param = true,
+        .options_positional = true,
+    }),
+    .options_pos_unnamed = py.function(optionsPosUnnamed, .{
+        .doc = "Exercise positional-or-keyword options with unnamed positional-only fixed args",
+        .options_param = true,
+        .options_positional = true,
+    }),
+    .options_maybe = py.function(optionsMaybe, .{
+        .doc = "Exercise py.Maybe options fields distinguishing omitted, None, and values",
+        .options_param = true,
+    }),
+    .options_maybe_pos = py.function(optionsMaybe, .{
+        .doc = "Exercise positional-or-keyword py.Maybe options fields",
+        .options_param = true,
+        .options_positional = true,
+    }),
+    .maybe_fixed_string = py.function(maybeFixedString, .{
+        .doc = "Return state of a py.Maybe fixed string parameter",
+        .args = &.{"value"},
+    }),
+    .maybe_fixed_noargs = py.function(maybeFixedString, .{
+        .doc = "Return state of an unnamed py.Maybe string parameter",
+    }),
+    .maybe_default_string = py.function(maybeDefaultString, .{
+        .doc = "Return state of a defaulted py.Maybe string parameter",
+        .args = &.{"value"},
+        .defaults = &.{py.default("fallback")},
+    }),
+    .maybe_default_none = py.function(maybeDefaultString, .{
+        .doc = "Return state of a py.Maybe string parameter with a None default",
+        .args = &.{"value"},
+        .defaults = &.{py.default(null)},
+    }),
+    .maybe_default_int = py.function(maybeDefaultInt, .{
+        .doc = "Return state code of a defaulted py.Maybe integer parameter",
+        .args = &.{"value"},
+        .defaults = &.{py.default(5)},
+    }),
+    .maybe_object_echo = py.function(maybeObjectEcho, .{
+        .doc = "Echo a py.Maybe object parameter",
+        .args = &.{"value"},
+    }),
+    .maybe_manual_null = py.function(maybeManualNull, .{
+        .doc = "Read a py.Maybe object through py.fromPy with a null pointer",
+    }),
+    .maybe_helper_from_py = py.function(maybeHelperFromPy, .{
+        .doc = "Classify a Python object through manual py.fromPy(py.Maybe(py.Object))",
+        .args = &.{"value"},
+    }),
+    .maybe_binary_echo = py.function(maybeBinaryEcho, .{
+        .doc = "Echo a py.Maybe byte slice with the opt-in bytes mapping",
+        .args = &.{"value"},
+        .bytes = true,
+    }),
+    .maybe_alloc_state = py.function(maybeAllocState, .{
+        .doc = "Allocate and free a py.Maybe payload through py.fromPyAlloc/py.freePyAlloc",
+        .args = &.{"value"},
+    }),
+
     // Type conversions
     .identity_int = py.function(identityInt, .{ .doc = "Return an integer unchanged" }),
     .identity_float = py.function(identityFloat, .{ .doc = "Return a float unchanged" }),
@@ -1147,6 +1232,8 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .OptionsBox = OptionsBox,
     .OptionsNewBox = OptionsNewBox,
     .OptionsCallable = OptionsCallable,
+    .OptionsPosBox = OptionsPosBox,
+    .OptionsPosNewBox = OptionsPosNewBox,
     .NullableCompare = NullableCompare,
     .DirectPayload = DirectPayload,
     .NoPayloadReceiver = NoPayloadReceiver,
@@ -3379,6 +3466,248 @@ const EmptyOptions = struct {};
 fn optionsEmpty(_: EmptyOptions) i64 {
     return 123;
 }
+
+const ConnectPosOptions = struct {
+    host: []const u8,
+    port: u16 = 5432,
+    server_name: ?[]const u8 = "server",
+    trust: bool = true,
+    note: ?[]const u8,
+};
+
+fn optionsPosConnect(target: []const u8, opts: ConnectPosOptions) !py.OwnedTuple {
+    return py.Tuple.from(.{
+        target,
+        opts.host,
+        opts.port,
+        opts.server_name,
+        opts.trust,
+        opts.note,
+    });
+}
+
+const PosCaptureOptions = struct {
+    tag: []const u8 = "tag",
+    count: i64 = 1,
+};
+
+fn optionsPosCaptures(
+    a: i64,
+    args: py.Tuple,
+    b: i64,
+    kwargs: py.Dict,
+    opts: PosCaptureOptions,
+) !py.OwnedTuple {
+    return py.Tuple.from(.{ a, opts.tag, opts.count, args, b, kwargs });
+}
+
+fn optionsPosKwOnly(a: i64, b: i64, opts: PosCaptureOptions) !py.OwnedTuple {
+    return py.Tuple.from(.{ a, opts.tag, opts.count, b });
+}
+
+const PosUnnamedOptions = struct {
+    flag: bool = false,
+    label: []const u8 = "x",
+};
+
+fn optionsPosUnnamed(value: i64, opts: PosUnnamedOptions) !py.OwnedTuple {
+    return py.Tuple.from(.{ value, opts.flag, opts.label });
+}
+
+const MaybeOptions = struct {
+    name: py.Maybe([]const u8),
+    nickname: py.Maybe([]const u8) = .{ .value = "fallback" },
+    port: py.Maybe(u16) = .unset,
+    note: py.Maybe([]const u8) = .none,
+    payload: py.Maybe(py.Object),
+};
+
+fn maybeStringState(value: py.Maybe([]const u8)) []const u8 {
+    return switch (value) {
+        .unset => "unset",
+        .none => "none",
+        .value => |inner| inner,
+    };
+}
+
+fn maybeIntState(value: py.Maybe(u16)) i64 {
+    return switch (value) {
+        .unset => -1,
+        .none => -2,
+        .value => |inner| @intCast(inner),
+    };
+}
+
+fn maybeObjectState(value: py.Maybe(py.Object)) []const u8 {
+    return switch (value) {
+        .unset => "unset",
+        .none => "none",
+        .value => |obj| if (obj.isNone()) "value-none" else "value-object",
+    };
+}
+
+fn optionsMaybe(opts: MaybeOptions) !py.OwnedTuple {
+    return py.Tuple.from(.{
+        maybeStringState(opts.name),
+        maybeStringState(opts.nickname),
+        maybeIntState(opts.port),
+        maybeStringState(opts.note),
+        maybeObjectState(opts.payload),
+    });
+}
+
+fn maybeFixedString(value: py.Maybe([]const u8)) []const u8 {
+    return maybeStringState(value);
+}
+
+fn maybeDefaultString(value: py.Maybe([]const u8)) []const u8 {
+    return maybeStringState(value);
+}
+
+fn maybeDefaultInt(value: py.Maybe(i64)) i64 {
+    return switch (value) {
+        .unset => -1,
+        .none => -2,
+        .value => |inner| inner,
+    };
+}
+
+fn maybeObjectEcho(value: py.Maybe(py.Object)) py.Maybe(py.Object) {
+    return value;
+}
+
+fn maybeManualNull() []const u8 {
+    const value = py.fromPy(py.Maybe(py.Object), null) catch return "error";
+    return maybeObjectState(value);
+}
+
+fn maybeHelperFromPy(value: py.Object) ![]const u8 {
+    const maybe = try py.fromPy(py.Maybe(py.Object), value.ptr);
+    return maybeObjectState(maybe);
+}
+
+fn maybeBinaryEcho(value: py.Maybe([]const u8)) py.Maybe([]const u8) {
+    return value;
+}
+
+fn maybeAllocState(value: py.Maybe(py.Object)) !i64 {
+    const raw: ?*py.PyObject = switch (value) {
+        .value => |obj| obj.ptr,
+        .none => py.none().ptr,
+        .unset => null,
+    };
+    const maybe_bytes = try py.fromPyAlloc(py.Maybe([]u8), raw, py.allocator);
+    defer py.freePyAlloc(py.Maybe([]u8), maybe_bytes, py.allocator);
+    return switch (maybe_bytes) {
+        .unset => -1,
+        .none => -2,
+        .value => |slice| blk: {
+            var sum: i64 = 0;
+            for (slice) |byte| sum += byte;
+            break :blk sum;
+        },
+    };
+}
+
+const PosBoxOptions = struct {
+    value: i64,
+    label: []const u8 = "box",
+};
+
+const PosScaleOptions = struct {
+    factor: i64 = 2,
+    offset: i64 = 0,
+};
+
+fn optionsPosBoxInit(self: py.Object, opts: PosBoxOptions) !void {
+    try self.setAttr("value", opts.value);
+    try self.setAttr("label", opts.label);
+}
+
+fn optionsPosBoxScale(self: py.Object, opts: PosScaleOptions) !i64 {
+    const value_obj = try self.getAttr("value");
+    defer value_obj.deinit();
+    return @as(i64, try value_obj.as(i64)) * opts.factor + opts.offset;
+}
+
+fn optionsPosBoxCall(_: py.Object, opts: PosScaleOptions) i64 {
+    return opts.factor * 10 + opts.offset;
+}
+
+fn optionsPosBoxClassConnect(cls: py.Object, prefix: []const u8, opts: PosBoxOptions) !py.OwnedTuple {
+    const name_obj = try cls.getAttr("__name__");
+    defer name_obj.deinit();
+    return py.Tuple.from(.{
+        try name_obj.as([]const u8),
+        prefix,
+        opts.value,
+        opts.label,
+    });
+}
+
+fn optionsPosBoxStaticAdd(base: i64, opts: PosScaleOptions) i64 {
+    return base + opts.factor + opts.offset;
+}
+
+const OptionsPosBox = py.Class("OptionsPosBox", "Class exercising positional-or-keyword options parameters.", .{
+    .__init__ = py.method(optionsPosBoxInit, .{
+        .doc = "Initialize from positional-or-keyword options",
+        .options_param = true,
+        .options_positional = true,
+    }),
+    .scale = py.method(optionsPosBoxScale, .{
+        .doc = "Scale the stored value with positional-or-keyword options",
+        .options_param = true,
+        .options_positional = true,
+    }),
+    .__call__ = py.method(optionsPosBoxCall, .{
+        .doc = "Compute from positional-or-keyword call options",
+        .options_param = true,
+        .options_positional = true,
+    }),
+    .class_connect = py.classmethod(optionsPosBoxClassConnect, .{
+        .doc = "Return class name, prefix, and positional-or-keyword options",
+        .args = &.{"prefix"},
+        .options_param = true,
+        .options_positional = true,
+    }),
+    .static_add = py.staticmethod(optionsPosBoxStaticAdd, .{
+        .doc = "Add a base value and positional-or-keyword options",
+        .args = &.{"base"},
+        .options_param = true,
+        .options_positional = true,
+    }),
+});
+
+const PosNewOptions = struct {
+    value: i64,
+    extra: i64 = 9,
+};
+
+fn optionsPosNewboxNew(cls: py.Object, opts: PosNewOptions) !py.OwnedObject {
+    var instance = try cls.newInstance(null, null);
+    errdefer instance.deinit();
+    try instance.setAttr("value", opts.value);
+    try instance.setAttr("extra", opts.extra);
+    return instance;
+}
+
+fn optionsPosNewboxSummary(self: py.Object) !py.OwnedTuple {
+    const value_obj = try self.getAttr("value");
+    defer value_obj.deinit();
+    const extra_obj = try self.getAttr("extra");
+    defer extra_obj.deinit();
+    return py.Tuple.from(.{ try value_obj.as(i64), try extra_obj.as(i64) });
+}
+
+const OptionsPosNewBox = py.Class("OptionsPosNewBox", "Class exercising positional-or-keyword options in __new__.", .{
+    .__new__ = py.classmethod(optionsPosNewboxNew, .{
+        .doc = "Allocate from positional-or-keyword options",
+        .options_param = true,
+        .options_positional = true,
+    }),
+    .summary = py.method(optionsPosNewboxSummary, .{ .doc = "Return stored value and extra" }),
+});
 
 const BoxOptions = struct {
     value: i64,

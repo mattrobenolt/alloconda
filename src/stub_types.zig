@@ -61,6 +61,15 @@ fn annotationImpl(comptime T: type, comptime is_param: bool, comptime bytes: boo
     @setEvalBranchQuota(200000);
     if (comptime T == void or T == noreturn) return "None";
     if (comptime T == bool) return "bool";
+    if (comptime types.isMaybeType(T)) {
+        const Inner = types.MaybePayload(T);
+        if (comptime types.isOptionalType(Inner) or types.isMaybeType(Inner)) {
+            return annotationImpl(Inner, is_param, bytes);
+        }
+        return fmt.comptimePrint("{s} | None", .{
+            comptime annotationImpl(Inner, is_param, bytes),
+        });
+    }
 
     // Wrapper types must be matched before their underlying struct shape.
     if (comptime T == types.Object or T == types.OwnedObject) return "Any";
@@ -171,6 +180,16 @@ pub inline fn formatDefaultValueWithBytes(
         if (T == bool) return if (value) "True" else "False";
         if (T == []const u8 or T == [:0]const u8) {
             return if (bytes) formatPythonBytes(value) else formatPythonString(value);
+        }
+        if (types.isMaybeType(T)) {
+            return switch (value) {
+                .unset, .none => "None",
+                .value => |inner| formatDefaultValueWithBytes(
+                    types.MaybePayload(T),
+                    inner,
+                    bytes,
+                ),
+            };
         }
         if (@typeInfo(T) == .optional) {
             const Inner = @typeInfo(T).optional.child;
@@ -342,6 +361,24 @@ test "annotation maps scalar and wrapper types" {
     try t.expectEqualStrings("int", annotation(ErrUnion));
     try t.expectEqualStrings("str | None", annotation(?[]const u8));
     try t.expectEqualStrings("str", annotation(*const [5:0]u8));
+    try t.expectEqualStrings("int | None", annotation(types.Maybe(i64)));
+    try t.expectEqualStrings("Any | None", annotation(types.Maybe(types.Object)));
+    try t.expectEqualStrings("str | None", annotation(types.Maybe(?[]const u8)));
+}
+
+test "Maybe defaults format as None or the payload literal" {
+    const t = std.testing;
+    const MaybeInt = types.Maybe(i64);
+    try t.expectEqualStrings("None", formatDefaultValue(MaybeInt, .unset));
+    try t.expectEqualStrings("None", formatDefaultValue(MaybeInt, .none));
+    try t.expectEqualStrings("7", formatDefaultValue(MaybeInt, .{ .value = 7 }));
+    const MaybeStr = types.Maybe([]const u8);
+    try t.expectEqualStrings("\"hi\"", formatDefaultValue(MaybeStr, .{ .value = "hi" }));
+    try t.expectEqualStrings(
+        "b\"hi\"",
+        formatDefaultValueWithBytes(MaybeStr, .{ .value = "hi" }, true),
+    );
+    try t.expectEqualStrings("None", formatDefaultValueWithBytes(MaybeStr, .unset, true));
 }
 
 test "formatDefaultValue formats scalar, optional, collection, and struct defaults" {

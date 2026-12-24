@@ -41,6 +41,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ownership with `intoObject()` semantics (owned wrappers transfer without an
   extra incref; borrowed wrappers are incref'd once) and consume the reference
   on success and error. `set` remains non-consuming.
+- Positional-or-keyword options parameters and the omitted-vs-explicit-`None`
+  sentinel ([#72](https://github.com/mattrobenolt/alloconda/issues/72)):
+  `MethodOptions.options_positional = true` opts options-struct fields into
+  positional-or-keyword binding in declaration order (after fixed positional
+  parameters and before `*`/`*args` keyword-only sections and `**kwargs`),
+  with Python-compatible duplicate-argument `TypeError` detection, required /
+  default / optional semantics and trailing-order validation, fixed-parameter
+  interactions, `*args`/`**kwargs` capture interactions, and generated stubs
+  that place positional options fields before variadic captures. Keyword-only
+  options fields remain the default. `py.Maybe(T)` (with exported `py.Unset` /
+  `py.unset`) adds a three-state `.unset` / `.none` / `.value: T` representation
+  for fixed parameters, options fields, returns, and manual
+  `py.fromPy`/`py.fromPyAlloc`/`py.toPy` binders, preserving omitted-vs-explicit-
+  `None` semantics (including object parameters without `??py.Object` hacks),
+  Zig field and `.defaults` values, bytes mode, and `T | None` stub
+  annotations. Documented in `docs/zig-api.md` and `docs/types.md`.
 
 ### Fixed
 

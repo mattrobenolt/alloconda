@@ -14,6 +14,9 @@ Available wrappers include:
 - `py.Sequence` for `PySequence_Fast` materialization and `py.Iterator` for
   Python iteration.
 - `py.DictIter` for iterating dictionaries (yields `py.DictIter.Entry` key/value pairs).
+- `py.Maybe(T)` (three-state `.unset` / `.none` / `.value`) and `py.Unset` /
+  `py.unset` for omitted-vs-explicit-`None` handling; see
+  [Omitted vs explicit `None`](#omitted-vs-explicit-none).
 
 Use these wrappers to construct values, inspect contents, and manage ownership.
 If you need lower-level access, `py.ffi.c` exposes the CPython API.
@@ -241,13 +244,79 @@ arguments and return values.
 | `u8`–`u64` | `int` | both | OverflowError if out of range |
 | `f32`, `f64` | `float` | both | |
 | Zig `enum` | `str` | both | Tag name via `@tagName`/`std.meta.stringToEnum`; unknown names raise `TypeError` |
-| `?T` | `T` or `None` | both | Optional types map to None |
+| `?T` | `T` or `None` | both | Optional types map to None; omission and explicit None both become `null` |
+| `py.Maybe(T)` | `T` or `None` | both | Three-state omitted-vs-explicit-`None` wrapper; see [Omitted vs explicit `None`](#omitted-vs-explicit-none) |
 
 `Zig` enum values map to Python `str` tag names (`@tagName` on the way out,
 `std.meta.stringToEnum` on the way in); unknown Python names raise `TypeError`.
 Tuple literals and enum/bytes defaults in `MethodOptions.defaults` are
 validated at compile time and rendered into generated stubs; see [Default
 argument values](zig-api.md#default-argument-values).
+
+### Omitted vs explicit `None`
+
+`py.Maybe(T)` is a three-state tagged union that keeps omission separate from
+an explicitly passed Python `None`:
+
+```zig
+switch (opts.server_name) {
+    .unset => {},             // keyword/argument omitted
+    .none => {},              // explicit Python None
+    .value => |name| _ = name,
+}
+```
+
+- `.unset`: not supplied. In bindings, omission without a default produces
+  `.unset`; in manual conversions, a null object pointer passed to
+  `py.fromPy`/`py.fromPyAlloc` produces `.unset`.
+- `.none`: Python `None` supplied explicitly. This maps to `.none` even when a
+  `py.Maybe(T)` parameter has `.defaults` or an options field has a Zig default.
+- `.value: T`: a non-`None` value converted with the normal `fromPy` rules for
+  `T`.
+
+Helpers on `py.Maybe(T)`: `isUnset()`, `isNone()`, `get()`, `getOr(fallback)`,
+`fromOptional(?T)` (null becomes `.none`), and `toOptional()` (both `.unset`
+and `.none` become null). The exported `py.Unset` type and `py.unset` value
+provide the standalone unset sentinel for manual code.
+
+Binding behavior:
+
+- Fixed parameters and options fields of type `py.Maybe(T)` without a default
+  are optional-like for positional ordering and produce `.unset` when
+  omitted, `.none` for explicit `None`, and `.value` for other inputs.
+- A fixed `py.Maybe(T)` parameter with `.defaults` uses the default on
+  omission (`py.default(null)` produces `.none`, other defaults produce
+  `.value`), while explicit `None` still produces `.none`. An options field
+  Zig default can be `.unset`, `.none`, or `.{ .value = ... }`; explicit
+  `None` still produces `.none`.
+- `py.Maybe(py.Object)` stores a borrowed `py.Object` in `.value` for any
+  non-`None` object, `.none` for explicit `None`, and `.unset` for omission,
+  replacing the `??py.Object` non-null default binder workaround.
+- Return values convert `.unset` and `.none` to Python `None` and `.value`
+  through the normal conversion for `T`. Generated stubs annotate
+  `py.Maybe(T)` as `T | None`, with `= None` when no explicit default is set
+  (`py.Maybe(py.Object)` renders `Any | None`).
+- Manual binders can call `py.fromPy(py.Maybe(T), obj)` (and the `Bytes`/*Alloc*
+  variants): a null pointer yields `.unset`, Python `None` yields `.none`, and
+  any other object yields `.value`. `py.toPy(py.Maybe(T), value)` maps `.unset`
+  and `.none` to Python `None` and `.value` to the converted payload.
+  `py.fromPyAlloc` allocates nested payload slices normally, and `py.freePyAlloc`
+  frees payload allocations held in `.value`.
+
+Limitations:
+
+- Existing `?T` optional types remain two-state; only `py.Maybe(T)` tracks
+  omitted vs explicit `None`.
+- `py.Maybe(T)` is a Zig-side conversion shape, not a Python runtime sentinel
+  object; Python stubs can only express it as `T | None`.
+- The payload type `T` is normally non-optional. `py.Maybe(?T)` is accepted,
+  but explicit `None` is still classified as `.none` and only non-`None`
+  values become `.value`.
+- Variadic capture parameters (`*args`/`**kwargs`) and fixed-arity dunder slot
+  parameters retain their existing types and do not use `py.Maybe(T)`.
+- `py.Maybe(T)` fields/parameters work with positional-or-keyword options
+  (`MethodOptions.options_positional = true`); see
+  [Struct-based options parameters](zig-api.md#struct-based-options-parameters).
 
 ### Opt-in `bytes` mapping for byte slices
 

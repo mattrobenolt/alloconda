@@ -427,3 +427,79 @@ def test_generated_stub_covers_nested_submodules() -> None:
     exported = ast.literal_eval(all_node.value)
     assert "sub" in exported
     assert "extra" in exported
+
+
+def test_generated_stub_positional_options_and_maybe_sentinel() -> None:
+    if not STUB_PATH.is_file():
+        pytest.skip("generated stub not present; run `alloconda build` first")
+    source = STUB_PATH.read_text()
+    compile(source, str(STUB_PATH), "exec")
+
+    # Positional-or-keyword options fields render in declaration order after
+    # fixed positional parameters and before *args/keyword-only sections.
+    assert (
+        'def options_pos_connect(target: str, host: str, port: int = 5432, '
+        'server_name: str | None = "server", trust: bool = True, '
+        "note: str | None = None) -> tuple[Any, ...]:"
+    ) in source
+    assert (
+        "def options_pos_mixed(a: int, /, b: int = 7, flag: bool = False, "
+        'mode: str = "auto", level: int | None = None) -> tuple[Any, ...]:'
+    ) in source
+    assert (
+        'def options_pos_captures(a: int, tag: str = "tag", count: int = 1, '
+        "*args: Any, b: int = 10, **kwargs: Any) -> tuple[Any, ...]:"
+    ) in source
+    assert (
+        'def options_pos_kwonly(a: int, tag: str = "tag", count: int = 1, *, '
+        "b: int = 10) -> tuple[Any, ...]:"
+    ) in source
+    assert (
+        "def options_pos_unnamed(arg0: int, /, flag: bool = False, "
+        'label: str = "x") -> tuple[Any, ...]:'
+    ) in source
+
+    # py.Maybe(T) renders as T | None with None defaults and preserves
+    # keyword-only mode unless positional options are opted into.
+    assert (
+        "def options_maybe(*, name: str | None = None, "
+        'nickname: str | None = "fallback", port: int | None = None, '
+        "note: str | None = None, payload: Any | None = None) "
+        "-> tuple[Any, ...]:"
+    ) in source
+    assert (
+        "def options_maybe_pos(name: str | None = None, "
+        'nickname: str | None = "fallback", port: int | None = None, '
+        "note: str | None = None, payload: Any | None = None) "
+        "-> tuple[Any, ...]:"
+    ) in source
+    assert "def maybe_fixed_string(value: str | None = None) -> str:" in source
+    assert "def maybe_fixed_noargs(arg0: str | None = None, /) -> str:" in source
+    assert (
+        'def maybe_default_string(value: str | None = "fallback") -> str:'
+    ) in source
+    assert "def maybe_default_none(value: str | None = None) -> str:" in source
+    assert "def maybe_default_int(value: int | None = 5) -> int:" in source
+    assert (
+        "def maybe_object_echo(value: Any | None = None) -> Any | None:"
+    ) in source
+    assert "def maybe_manual_null() -> str:" in source
+    assert "def maybe_helper_from_py(value: Any) -> str:" in source
+    assert (
+        "def maybe_binary_echo(value: bytes | None = None) -> bytes | None:"
+    ) in source
+    assert "def maybe_alloc_state(value: Any | None = None) -> int:" in source
+
+    # Positional options propagate through classes, __init__, __new__,
+    # methods, __call__, classmethods, and staticmethods.
+    assert '    def __init__(self, value: int, label: str = "box") -> None:' in source
+    assert "    def scale(self, factor: int = 2, offset: int = 0) -> int:" in source
+    assert "    def __call__(self, factor: int = 2, offset: int = 0) -> int:" in source
+    assert (
+        '    def class_connect(cls, prefix: str, value: int, label: str = "box") '
+        "-> tuple[Any, ...]:"
+    ) in source
+    assert (
+        "    def static_add(base: int, factor: int = 2, offset: int = 0) -> int:"
+    ) in source
+    assert "    def __new__(cls, value: int, extra: int = 9) -> Self:" in source

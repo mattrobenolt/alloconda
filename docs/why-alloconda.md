@@ -123,8 +123,10 @@ The binding library covers the common shape of a CPython extension:
   `py.moduleState`).
 - Method signatures with default argument values (`py.default` / `.defaults`)
   including bytes, enum, and tuple literals, positional-only (`/`) and
-  keyword-only (`*`) markers, `*args`/`**kwargs` capture, and struct-based
-  options parameters (`options_param`).
+  keyword-only (`*`) markers, `*args`/`**kwargs` capture, struct-based options
+  parameters (`options_param`, keyword-only by default or positional-or-keyword
+  with `.options_positional`), and the `py.Maybe(T)` / `py.Unset` sentinel for
+  omitted-vs-explicit-`None` handling.
 - Object call and inspection helpers: keyword calls (`Object.callKw` /
   `Object.callMethodKw`), interned method names (`py.InternedName`) with fast
   `Object.callMethodObj` / `callMethodObjNoArgs` / `callMethodObjOneArg`
@@ -146,7 +148,8 @@ The binding library covers the common shape of a CPython extension:
   accessors, `*Payload` receivers, and optional `init`/`deinit`/`traverse`/`clear`
   lifecycle and GC hooks (`py.Visitor` bool/error hooks and raw
   `py.VisitProc`/`py.VisitArg` signatures).
-- Conversions for booleans, integers, floats, optional types, strings
+- Conversions for booleans, integers, floats, optional types, `py.Maybe(T)`
+  three-state omitted-vs-`None` values, strings
   (`[]const u8`), Zig tuple structs, fixed arrays, returned non-byte slices,
   and named structs ↔ dicts, plus `py.fromPyAlloc` for allocator-owned slices,
   including recursive allocation of nested slices inside arrays, tuples, and
@@ -227,11 +230,12 @@ literals ([#63](https://github.com/mattrobenolt/alloconda/issues/63)),
 interned names and fast method calls
 ([#68](https://github.com/mattrobenolt/alloconda/issues/68)), consuming
 container setters ([#69](https://github.com/mattrobenolt/alloconda/issues/69)),
-and the higher-level `py.Visitor` traversal API
-([#71](https://github.com/mattrobenolt/alloconda/issues/71)) have also landed,
-leaving positional-or-keyword options and the omitted-vs-`None` sentinel
-([#72](https://github.com/mattrobenolt/alloconda/issues/72)) as the only
-remaining tracked post-0.1.0 issue.
+the higher-level `py.Visitor` traversal API
+([#71](https://github.com/mattrobenolt/alloconda/issues/71)), and
+positional-or-keyword options with the omitted-vs-explicit-`None`
+`py.Maybe(T)` sentinel
+([#72](https://github.com/mattrobenolt/alloconda/issues/72)) have also landed.
+All tracked post-0.1.0 issues have landed.
 
 ## Current gaps
 
@@ -240,10 +244,11 @@ remaining tracked post-0.1.0 issue.
 and the exit criteria met. The `0.1.x` line is stable under the
 [API stability policy](stability.md): there are no breaking changes in `0.1.x`,
 and breaking changes before `1.0.0` require a minor release (`0.2.0`,
-`0.3.0`, ...). Reaching `1.0.0` is the longer-term stability goal. A small set
-of documented post-0.1.0 gaps remains, with
-[#72](https://github.com/mattrobenolt/alloconda/issues/72) as the only open
-tracked issue, rather than an undifferentiated backlog.
+`0.3.0`, ...). Reaching `1.0.0` is the longer-term stability goal. All tracked
+post-0.1.0 issues have landed in the unreleased line; a small set of documented
+post-0.1.0 gaps remains (async runtime support, subinterpreters/lazy
+submodules, Windows, and ABI3 limitations), rather than an undifferentiated
+backlog.
 
 ### 0.1.0 release status
 
@@ -298,11 +303,6 @@ adoption and feedback:
   documented limited-API limitations apply to direct `py.c`/`py.ffi.c` use,
   `__del__` finalization, and pickling classes with `__del__` or inline
   payloads. See [Packaging](build-backend.md#stable-abi-abi3-wheels).
-- Positional-or-keyword options params and omitted-vs-`None` sentinel
-  ([#72](https://github.com/mattrobenolt/alloconda/issues/72)): support
-  preserving positional callers alongside options-struct fields, and provide a
-  `py.Unset` / `py.Maybe(T)` style sentinel for omitted-vs-explicit-`None`
-  handling without custom binders.
 - Adoption and maturity: adoption is early compared with PyO3 and maturin, and
   post-0.1.0 priorities will be guided by feedback from users and downstream
   projects.
@@ -320,7 +320,7 @@ the latest PyO3 or maturin releases.
 | Binding mechanism | Rust attribute macros and traits | Zig comptime declarations and wrapper types |
 | Build and packaging | maturin CLI, PEP 517 backend, wheel/sdist/publish workflows | alloconda CLI, PEP 517 backend; new/init/build/develop/wheel/wheel-all/sdist/publish/generate-ci/inspect/python fetch/cache; trusted publishing and token uploads |
 | Cross-compilation | Supported through maturin workflows and external toolchains, including Zig via `--zig` | Built into the build path with Zig targets, translated Python headers, and fetched python-build-standalone headers |
-| Argument handling | Defaults, keyword-only and positional-only parameters, and `*args`/`**kwargs` via signatures | Defaults (`py.default`/`.defaults`), `/` and `*` markers, `*args`/`**kwargs`, and struct-based options parameters; positional-or-keyword options and an omitted-vs-`None` sentinel ([#72](https://github.com/mattrobenolt/alloconda/issues/72)) are post-0.1.0 |
+| Argument handling | Defaults, keyword-only and positional-only parameters, and `*args`/`**kwargs` via signatures | Defaults (`py.default`/`.defaults`), `/` and `*` markers, `*args`/`**kwargs`, struct-based options parameters with opt-in positional-or-keyword fields ([#72](https://github.com/mattrobenolt/alloconda/issues/72)), and the `py.Maybe(T)`/`py.Unset` omitted-vs-`None` sentinel |
 | Calling Python objects | Safe call, type, and extraction APIs throughout PyO3 | Keyword call helpers (`Object.callKw`/`callMethodKw`, [#64](https://github.com/mattrobenolt/alloconda/issues/64)), arbitrary runtime `isInstance` ([#65](https://github.com/mattrobenolt/alloconda/issues/65)), overflow-checked integer extraction ([#66](https://github.com/mattrobenolt/alloconda/issues/66)), and interned names with fast method-call helpers ([#68](https://github.com/mattrobenolt/alloconda/issues/68)) |
 | Classes and memory | `#[pyclass]` types with Python GC integration | `py.Class`/`py.BaseClass`, inline payloads, no-dict/slots layouts (`.withNoDict()`/`.withSlots()`), lifecycle/GC hooks, buffer slots, Python memory-domain allocators, traverse-hook aliases (`py.VisitProc`/`py.VisitArg`, [#67](https://github.com/mattrobenolt/alloconda/issues/67)), `py.Visitor` bool/error hooks ([#71](https://github.com/mattrobenolt/alloconda/issues/71)), and consuming `setOwned` setters ([#69](https://github.com/mattrobenolt/alloconda/issues/69)) |
 | Automatic type conversions | Broad built-in conversions plus ecosystem crates | Primitives, strings, optionals, tuples, fixed arrays, returned slices, struct↔dict, `py.fromPyAlloc` with recursive nested-slice allocation and `py.freePyAlloc`, opt-in `[]u8`/`[]const u8` ↔ `bytes` mappings, and explicit wrappers for common Python objects |
@@ -352,10 +352,11 @@ the rest of the 0.1.0 issue work; subinterpreter support and
 lazy/`__path__` submodules remain documented post-0.1.0 gaps. The `0.1.x` API
 is stable under the [API stability policy](stability.md), while breaking
 changes before `1.0.0` require a minor release. ABI3 and stub generation have
-documented limitations, and [Roadmap](roadmap.md) covers post-0.1.0 work (such
-as positional-or-keyword options and an omitted-vs-`None` sentinel,
-[#72](https://github.com/mattrobenolt/alloconda/issues/72)); the issue tracker
-is where the details live.
+documented limitations, and post-0.1.0 work such as positional-or-keyword
+options and the omitted-vs-`None` sentinel
+([#72](https://github.com/mattrobenolt/alloconda/issues/72)) has landed in the
+unreleased line; [Roadmap](roadmap.md) and the issue tracker cover remaining
+work.
 
 ## Where to go next
 

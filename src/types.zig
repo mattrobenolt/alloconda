@@ -445,6 +445,95 @@ pub const BorrowedObject = ObjectBase(false);
 /// Borrowed object wrapper used for Python parameters and borrowed views.
 pub const Object = BorrowedObject;
 
+/// Sentinel type for the "not supplied" state of `Maybe(T)`.
+///
+/// `py.unset` is the singleton value of this type. Most code matches the
+/// `.unset` tag of a `py.Maybe(T)` directly; `py.Unset` is exported for manual
+/// binders that need a standalone sentinel type.
+pub const Unset = enum { unset };
+
+/// Singleton value of `py.Unset`.
+pub const unset: Unset = .unset;
+
+/// Three-state wrapper that distinguishes omitted, explicit Python `None`, and
+/// supplied values.
+///
+/// `Maybe(T)` is a tagged union with three states:
+/// - `.unset`: the argument or keyword was not supplied (or a manual
+///   `py.fromPy`/`py.fromPyAlloc` call passed a null object pointer).
+/// - `.none`: Python `None` was supplied explicitly.
+/// - `.value`: a non-`None` Python value was converted to `T`.
+///
+/// Use `py.Maybe(T)` as a fixed binding parameter type, an options-struct
+/// field type, or with `py.fromPy`/`py.fromPyAlloc`/`py.toPy` in manual
+/// binders. When a binding parameter or options field has no default, omission
+/// produces `.unset`; when it has a default, omission applies the default
+/// while an explicit Python `None` still produces `.none`. Converting a
+/// `Maybe(T)` back to Python maps both `.unset` and `.none` to `None`, and
+/// `.value` to the converted payload.
+///
+/// The payload type `T` is normally non-optional. An optional payload is
+/// accepted, but conversion still classifies explicit `None` as `.none` and
+/// maps non-`None` values to `.value`.
+pub fn Maybe(comptime T: type) type {
+    if (comptime T == void) {
+        @compileError("py.Maybe(T) requires a payload type");
+    }
+    return union(enum) {
+        unset,
+        none,
+        value: T,
+
+        const Self = @This();
+
+        /// Marker/accessors used by alloconda's conversion and stub helpers.
+        pub const is_maybe = true;
+        pub const Payload = T;
+
+        /// Return true when the value represents an omitted argument.
+        pub fn isUnset(self: Self) bool {
+            return switch (self) {
+                .unset => true,
+                else => false,
+            };
+        }
+
+        /// Return true when the value represents explicit Python `None`.
+        pub fn isNone(self: Self) bool {
+            return switch (self) {
+                .none => true,
+                else => false,
+            };
+        }
+
+        /// Return the supplied payload, or null for `.unset` and `.none`.
+        pub fn get(self: Self) ?T {
+            return switch (self) {
+                .value => |payload| payload,
+                else => null,
+            };
+        }
+
+        /// Return the supplied payload or `fallback`.
+        pub fn getOr(self: Self, fallback: T) T {
+            return switch (self) {
+                .value => |payload| payload,
+                else => fallback,
+            };
+        }
+
+        /// Convert an optional value to `Maybe(T)`: null becomes `.none`.
+        pub fn fromOptional(value: ?T) Self {
+            return if (value) |payload| .{ .value = payload } else .none;
+        }
+
+        /// Convert to an optional value; `.unset` and `.none` both become null.
+        pub fn toOptional(self: Self) ?T {
+            return self.get();
+        }
+    };
+}
+
 /// A strong reference to an interned Python `str` used as a method name.
 ///
 /// `InternedName` owns one strong reference to the interned string. Treat it
@@ -3226,6 +3315,13 @@ pub fn fromPyBytes(comptime T: type, obj: ?*c.PyObject) PyError!T {
 
 /// Convert a Python object to a Zig value with an explicit byte-slice mode.
 pub fn fromPyMode(comptime T: type, obj: ?*c.PyObject, comptime mode: ByteMode) PyError!T {
+    if (comptime isMaybeType(T)) {
+        const ptr = obj orelse return @as(T, .unset);
+        if (checkNone(ptr)) return @as(T, .none);
+        const Payload = MaybePayload(T);
+        return @as(T, .{ .value = try fromPyMode(Payload, ptr, mode) });
+    }
+
     // Non-optional types require a valid object.
     const ptr = obj orelse {
         if (comptime isOptionalType(T)) return @as(T, null);
@@ -3363,6 +3459,13 @@ pub fn fromPyAllocMode(
     allocator: Allocator,
     comptime mode: ByteMode,
 ) PyError!T {
+    if (comptime isMaybeType(T)) {
+        const ptr = obj orelse return @as(T, .unset);
+        if (checkNone(ptr)) return @as(T, .none);
+        const Payload = MaybePayload(T);
+        return @as(T, .{ .value = try fromPyAllocMode(Payload, ptr, allocator, mode) });
+    }
+
     const ptr = obj orelse {
         if (comptime isOptionalType(T)) return @as(T, null);
         return raise(.TypeError, "missing argument");
@@ -3415,6 +3518,13 @@ pub fn freePyAlloc(comptime T: type, value: T, allocator: Allocator) void {
 }
 
 fn cleanupAlloc(comptime T: type, value: T, allocator: Allocator) void {
+    if (comptime isMaybeType(T)) {
+        switch (value) {
+            .value => |inner| cleanupAlloc(MaybePayload(T), inner, allocator),
+            else => {},
+        }
+        return;
+    }
     if (comptime isOptionalType(T)) {
         if (value) |inner| cleanupAlloc(@typeInfo(T).optional.child, inner, allocator);
         return;
@@ -3479,6 +3589,17 @@ pub fn toPyBytes(comptime T: type, value: T) PyError!*c.PyObject {
 
 /// Convert a Zig value to Python with an explicit byte-slice mode.
 pub fn toPyMode(comptime T: type, value: T, comptime mode: ByteMode) PyError!*c.PyObject {
+    // Maybe: unset/none -> None, otherwise unwrap the payload.
+    if (comptime isMaybeType(T)) {
+        return switch (value) {
+            .value => |payload| toPyMode(MaybePayload(T), payload, mode),
+            .unset, .none => blk: {
+                PyObject.incRef(ffi.pyNone());
+                break :blk ffi.pyNone();
+            },
+        };
+    }
+
     // Handle optional: null -> None, otherwise unwrap.
     if (comptime isOptionalType(T)) {
         if (value) |v| {
@@ -3643,6 +3764,16 @@ fn ownedSetValuePtr(value: anytype) PyError!*c.PyObject {
 }
 
 fn toPyNewRefMode(comptime T: type, value: T, comptime mode: ByteMode) PyError!*c.PyObject {
+    if (comptime isMaybeType(T)) {
+        return switch (value) {
+            .value => |payload| toPyNewRefMode(MaybePayload(T), payload, mode),
+            .unset, .none => blk: {
+                PyObject.incRef(ffi.pyNone());
+                break :blk ffi.pyNone();
+            },
+        };
+    }
+
     // Handle optional: null -> None, otherwise unwrap recursively so optional
     // owned wrappers also get a fresh reference.
     if (comptime isOptionalType(T)) {
@@ -3689,6 +3820,13 @@ fn toPyNewRefMode(comptime T: type, value: T, comptime mode: ByteMode) PyError!*
 /// failure. Owned wrappers are released; borrowed wrappers (and wrappers
 /// without a compile-time `is_owned = false` marker) are no-ops.
 pub fn deinitConverted(comptime T: type, value: T) void {
+    if (comptime isMaybeType(T)) {
+        switch (value) {
+            .value => |inner| deinitConverted(MaybePayload(T), inner),
+            else => {},
+        }
+        return;
+    }
     switch (T) {
         []const u8, [:0]const u8, []u8, [:0]u8 => {},
         else => switch (@typeInfo(T)) {
@@ -4309,6 +4447,20 @@ pub fn isOptionalType(comptime T: type) bool {
     return @typeInfo(T) == .optional;
 }
 
+/// Return true for types produced by `Maybe(T)`.
+pub fn isMaybeType(comptime T: type) bool {
+    if (comptime @typeInfo(T) != .@"union") return false;
+    return @hasDecl(T, "is_maybe");
+}
+
+/// Return the payload type `T` of a `Maybe(T)` type.
+pub fn MaybePayload(comptime T: type) type {
+    if (comptime !isMaybeType(T)) {
+        @compileError(fmt.comptimePrint("expected py.Maybe(T), got {s}", .{@typeName(T)}));
+    }
+    return T.Payload;
+}
+
 test "visit helpers handle null callbacks and optional objects" {
     const Probe = struct {
         var calls: usize = 0;
@@ -4453,6 +4605,29 @@ test "freePyAlloc frees nested slices recursively" {
     freePyAlloc(Nested, value, allocator);
     freePyAlloc(?[]u8, null, allocator);
     freePyAlloc(?[]u8, try allocator.dupe(u8, "x"), allocator);
+}
+
+test "Maybe distinguishes unset, none, and value states" {
+    const MaybeInt = Maybe(i64);
+    try std.testing.expect(isMaybeType(MaybeInt));
+    try std.testing.expect(!isMaybeType(?i64));
+    try std.testing.expectEqual(i64, MaybePayload(MaybeInt));
+
+    const unset_value: MaybeInt = .unset;
+    const none_value: MaybeInt = .none;
+    const payload_value: MaybeInt = .{ .value = 7 };
+    try std.testing.expect(unset_value.isUnset());
+    try std.testing.expect(!unset_value.isNone());
+    try std.testing.expect(none_value.isNone());
+    try std.testing.expectEqual(@as(?i64, null), none_value.get());
+    try std.testing.expectEqual(@as(?i64, 7), payload_value.get());
+    try std.testing.expectEqual(@as(i64, 9), unset_value.getOr(9));
+    try std.testing.expectEqual(@as(i64, 7), payload_value.getOr(9));
+    try std.testing.expect(MaybeInt.fromOptional(null).isNone());
+    try std.testing.expectEqual(@as(?i64, 4), MaybeInt.fromOptional(4).get());
+    try std.testing.expectEqual(@as(?i64, null), unset_value.toOptional());
+    try std.testing.expectEqual(@as(?i64, 7), payload_value.toOptional());
+    try std.testing.expectEqual(Unset.unset, unset);
 }
 
 test "asObject normalizes borrowed, owned, and raw pointers" {

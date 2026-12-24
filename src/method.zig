@@ -25,7 +25,9 @@ const PyUnicode = ffi.PyUnicode;
 const stub_types = @import("stub_types.zig");
 const types = @import("types.zig");
 const fromPy = types.fromPy;
+const isMaybeType = types.isMaybeType;
 const isOptionalType = types.isOptionalType;
+const MaybePayload = types.MaybePayload;
 const Object = types.Object;
 const toPy = types.toPy;
 
@@ -79,6 +81,12 @@ pub const DefaultValue = union(enum) {
     /// Materialize this default as a new Python reference. String defaults
     /// materialize as `bytes` when the target parameter uses `.bytes = true`.
     fn toPyObject(comptime self: DefaultValue, comptime T: type, comptime bytes: bool) PyError!*c.PyObject {
+        if (comptime isMaybeType(T)) {
+            return switch (self) {
+                .none => pyNoneOwned(),
+                else => self.toPyObject(MaybePayload(T), bytes),
+            };
+        }
         return switch (self) {
             .none => pyNoneOwned(),
             .boolean => |value| PyBool.fromBool(value),
@@ -283,6 +291,19 @@ pub const MethodOptions = struct {
     /// options fields. The options struct is built from the supplied keywords
     /// (or field defaults) and appended to the handler arguments.
     options_param: bool = false,
+    /// Allow options-struct fields to be supplied positionally in declaration
+    /// order as well as by keyword. Requires `.options_param = true`; the
+    /// default `false` preserves keyword-only options fields.
+    ///
+    /// Fields become positional-or-keyword parameters appended after the fixed
+    /// positional parameters and before any fixed `*`/`*args` keyword-only
+    /// section (or `**kwargs` capture). Positional and keyword values for the
+    /// same field raise `TypeError` (duplicate argument), and required/default
+    /// ordering follows Python rules: a required positional parameter may not
+    /// follow an optional or defaulted one. Passing positional arguments beyond
+    /// all fixed positional parameters and options fields is captured by a
+    /// fixed `*args` when present, otherwise rejected.
+    options_positional: bool = false,
     /// Default values for trailing named parameters, excluding `self`/`cls`,
     /// `py_self`, and variadic capture parameters. The array maps to the last
     /// `defaults.len` named parameters in declaration order (including
@@ -812,7 +833,15 @@ pub fn callSlotFromSpec(
     const func = spec.func;
     const options = spec.options;
     rejectModuleState(options, "__call__");
-    validateArgNames(func, options.args, kind, options.py_self, false, options.options_param);
+    validateArgNames(
+        func,
+        options.args,
+        kind,
+        options.py_self,
+        false,
+        options.options_param,
+        options.options_positional,
+    );
     validateDefaultsFor(
         func,
         options.args,
@@ -822,6 +851,7 @@ pub fn callSlotFromSpec(
         false,
         options.name orelse "__call__",
         options.options_param,
+        options.options_positional,
         options.bytes,
     );
 
@@ -832,6 +862,7 @@ pub fn callSlotFromSpec(
         true,
         options.py_self,
         options.options_param,
+        options.options_positional,
         layout,
         options.bytes,
     );
@@ -852,6 +883,7 @@ pub fn newSlotFromSpec(
         spec.options.defaults,
         spec.options.py_self,
         spec.options.options_param,
+        spec.options.options_positional,
         layout,
         spec.options.bytes,
     );
@@ -884,6 +916,7 @@ pub fn initSlotFromSpec(
         spec.options.defaults,
         spec.options.py_self,
         spec.options.options_param,
+        spec.options.options_positional,
         layout,
         spec.options.bytes,
     );
@@ -1258,7 +1291,15 @@ fn buildMethodDef(
 
     const name = options.name orelse cstr(field_name);
     const include_self = kind.includesSelf();
-    validateArgNames(func, options.args, kind, options.py_self, options.module_state, options.options_param);
+    validateArgNames(
+        func,
+        options.args,
+        kind,
+        options.py_self,
+        options.module_state,
+        options.options_param,
+        options.options_positional,
+    );
     validateDefaultsFor(
         func,
         options.args,
@@ -1268,6 +1309,7 @@ fn buildMethodDef(
         options.module_state,
         name,
         options.options_param,
+        options.options_positional,
         options.bytes,
     );
     const mode = comptime compareMethodMode(field_name);
@@ -1279,6 +1321,7 @@ fn buildMethodDef(
         options.py_self,
         options.module_state,
         options.options_param,
+        options.options_positional,
         mode,
         layout,
         options.bytes,
@@ -1299,6 +1342,7 @@ fn CallWrapperType(
     comptime include_self: bool,
     comptime py_self: bool,
     comptime options_param: bool,
+    comptime options_positional: bool,
     comptime layout: ClassLayout,
     comptime bytes: bool,
 ) type {
@@ -1319,6 +1363,7 @@ fn CallWrapperType(
                     py_self,
                     false,
                     defaults,
+                    options_positional,
                     .python,
                     layout,
                     bytes,
@@ -1380,6 +1425,7 @@ fn WrapperType(
     comptime py_self: bool,
     comptime module_state: bool,
     comptime options_param: bool,
+    comptime options_positional: bool,
     comptime mode: CallMode,
     comptime layout: ClassLayout,
     comptime bytes: bool,
@@ -1401,6 +1447,7 @@ fn WrapperType(
                     py_self,
                     module_state,
                     defaults,
+                    options_positional,
                     mode,
                     layout,
                     bytes,
@@ -1469,6 +1516,7 @@ fn InitWrapperType(
     comptime defaults: ?[]const DefaultValue,
     comptime py_self: bool,
     comptime options_param: bool,
+    comptime options_positional: bool,
     comptime layout: ClassLayout,
     comptime bytes: bool,
 ) type {
@@ -1489,6 +1537,7 @@ fn InitWrapperType(
                     py_self,
                     false,
                     defaults,
+                    options_positional,
                     .python,
                     layout,
                     bytes,
@@ -1553,6 +1602,7 @@ fn NewWrapperType(
     comptime defaults: ?[]const DefaultValue,
     comptime py_self: bool,
     comptime options_param: bool,
+    comptime options_positional: bool,
     comptime layout: ClassLayout,
     comptime bytes: bool,
 ) type {
@@ -1573,6 +1623,7 @@ fn NewWrapperType(
                     py_self,
                     false,
                     defaults,
+                    options_positional,
                     .python,
                     layout,
                     bytes,
@@ -2519,8 +2570,40 @@ fn finishAutoResult(
 
 fn defaultBytesMode(comptime T: type, comptime bytes: bool) bool {
     if (!bytes) return false;
+    if (comptime isMaybeType(T)) return defaultBytesMode(MaybePayload(T), bytes);
     if (comptime isOptionalType(T)) return defaultBytesMode(@typeInfo(T).optional.child, bytes);
     return T == []const u8 or T == [:0]const u8;
+}
+
+fn isOptionalLike(comptime T: type) bool {
+    return isOptionalType(T) or isMaybeType(T);
+}
+
+/// Convert a comptime default value for parameter type `T`, preserving the
+/// three-state `py.Maybe(T)` representation (`.none` for a Python None default
+/// and `.value` for any other default).
+fn convertDefaultValue(
+    comptime T: type,
+    comptime default_value: DefaultValue,
+    comptime bytes: bool,
+    comptime byte_mode: types.ByteMode,
+    default_obj: *?*c.PyObject,
+) PyError!T {
+    if (comptime isMaybeType(T)) {
+        return switch (default_value) {
+            .none => @as(T, .none),
+            else => blk: {
+                const Payload = MaybePayload(T);
+                const obj = try default_value.toPyObject(Payload, bytes);
+                default_obj.* = obj;
+                break :blk @as(T, .{ .value = try types.fromPyMode(Payload, obj, byte_mode) });
+            },
+        };
+    }
+    const obj = try default_value.toPyObject(T, bytes);
+    default_obj.* = obj;
+    const value = try types.fromPyMode(T, obj, byte_mode);
+    return value;
 }
 
 fn callImpl(
@@ -2584,10 +2667,16 @@ fn callImpl(
             if (markAutoAdapter(T, &tuple[param_index])) auto_done[param_index] = true;
         } else if (comptime hasDefault(defaults, arg_count, i)) {
             const default_value = comptime defaultForParam(defaults, arg_count, i).?;
-            const default_obj = try default_value.toPyObject(T, bytes);
-            default_objs[i - first_default] = default_obj;
-            tuple[param_index] = try types.fromPyMode(T, default_obj, byte_mode);
+            tuple[param_index] = try convertDefaultValue(
+                T,
+                default_value,
+                bytes,
+                byte_mode,
+                &default_objs[i - first_default],
+            );
             if (markAutoAdapter(T, &tuple[param_index])) auto_done[param_index] = true;
+        } else if (comptime isMaybeType(T)) {
+            tuple[param_index] = .unset;
         } else if (comptime isOptionalType(T)) {
             tuple[param_index] = null;
         } else {
@@ -2729,12 +2818,18 @@ fn callImplKw(
                 } else if (comptime param.named_index >= first_default) {
                     const default_index = comptime param.named_index - first_default;
                     const default_value = comptime defaults.?[default_index];
-                    const default_obj = try default_value.toPyObject(param_type, bytes);
-                    default_objs[default_index] = default_obj;
-                    tuple[tuple_index] = try types.fromPyMode(param_type, default_obj, byte_mode);
+                    tuple[tuple_index] = try convertDefaultValue(
+                        param_type,
+                        default_value,
+                        bytes,
+                        byte_mode,
+                        &default_objs[default_index],
+                    );
                     if (markAutoAdapter(param_type, &tuple[tuple_index])) {
                         auto_done[tuple_index] = true;
                     }
+                } else if (comptime isMaybeType(param_type)) {
+                    tuple[tuple_index] = .unset;
                 } else if (comptime isOptionalType(param_type)) {
                     tuple[tuple_index] = null;
                 } else if (comptime param.kind == .keyword_only) {
@@ -2774,6 +2869,77 @@ fn callImplKw(
     return finishAutoResult(func, &tuple, auto_done[0..], result);
 }
 
+fn requiredPositionalCountWithOptions(
+    options_type: type,
+    comptime fixed_types: []const type,
+    comptime sig: anytype,
+    comptime defaults: ?[]const DefaultValue,
+) usize {
+    const defaults_len = comptime defaultsCount(defaults);
+    const first_default = sig.named_count - defaults_len;
+    const st = @typeInfo(options_type).@"struct";
+    var count: usize = 0;
+    var seen_defaultable = false;
+    inline for (sig.entries) |entry| {
+        if (comptime (entry.is_param and
+            (entry.kind == .positional_only or entry.kind == .positional_or_keyword)))
+        {
+            const param_type = fixed_types[entry.param_index];
+            const defaultable = comptime (isOptionalLike(param_type) or
+                entry.named_index >= first_default);
+            if (defaultable) {
+                seen_defaultable = true;
+            } else if (!seen_defaultable) {
+                count += 1;
+            }
+        }
+    }
+    inline for (st.field_types, st.field_attrs) |FT, attrs| {
+        if (comptime !attrs.@"comptime") {
+            const default_value = comptime attrs.defaultValue(FT);
+            const defaultable = comptime (isOptionalLike(FT) or default_value != null);
+            if (defaultable) {
+                seen_defaultable = true;
+            } else if (!seen_defaultable) {
+                count += 1;
+            }
+        }
+    }
+    return count;
+}
+
+fn requiredArgCountWithOptions(
+    options_type: type,
+    comptime fixed_types: []const type,
+    comptime defaults: ?[]const DefaultValue,
+) usize {
+    const defaults_len = comptime defaultsCount(defaults);
+    const first_default = fixed_types.len - defaults_len;
+    const st = @typeInfo(options_type).@"struct";
+    var count: usize = 0;
+    var seen_defaultable = false;
+    inline for (fixed_types, 0..) |T, i| {
+        const defaultable = comptime (isOptionalLike(T) or i >= first_default);
+        if (defaultable) {
+            seen_defaultable = true;
+        } else if (!seen_defaultable) {
+            count += 1;
+        }
+    }
+    inline for (st.field_types, st.field_attrs) |FT, attrs| {
+        if (comptime !attrs.@"comptime") {
+            const default_value = comptime attrs.defaultValue(FT);
+            const defaultable = comptime (isOptionalLike(FT) or default_value != null);
+            if (defaultable) {
+                seen_defaultable = true;
+            } else if (!seen_defaultable) {
+                count += 1;
+            }
+        }
+    }
+    return count;
+}
+
 fn callImplOptions(
     comptime func: anytype,
     self_obj: ?*c.PyObject,
@@ -2784,6 +2950,7 @@ fn callImplOptions(
     comptime py_self: bool,
     comptime module_state: bool,
     comptime defaults: ?[]const DefaultValue,
+    comptime options_positional: bool,
     comptime mode: CallMode,
     comptime layout: ClassLayout,
     comptime bytes: bool,
@@ -2800,6 +2967,7 @@ fn callImplOptions(
     const options_type = visible_types[visible_types.len - 1];
     const fixed_types = visible_types[0 .. visible_types.len - 1];
     const st = @typeInfo(options_type).@"struct";
+    const option_count = comptime optionsFieldCount(options_type);
 
     const args_obj = args;
     const got: usize = if (args_obj) |obj| try PyTuple.size(obj) else 0;
@@ -2820,8 +2988,13 @@ fn callImplOptions(
 
         const defaults_len = comptime defaultsCount(defaults);
         const first_default = sig.named_count - defaults_len;
-        const min_args = comptime minRequiredPositional(fixed_types, sig, defaults);
-        const max_positional = sig.positional_count;
+        const fixed_positional_count = sig.positional_count;
+        const max_positional = fixed_positional_count +
+            (if (comptime options_positional) option_count else 0);
+        const min_positional = if (comptime options_positional)
+            comptime requiredPositionalCountWithOptions(options_type, fixed_types, sig, defaults)
+        else
+            comptime minRequiredPositional(fixed_types, sig, defaults);
 
         var default_objs: [defaults_len]?*c.PyObject = undefined;
         inline for (&default_objs) |*slot| slot.* = null;
@@ -2837,17 +3010,36 @@ fn callImplOptions(
         inline for (&filled) |*slot| slot.* = false;
 
         if (got > max_positional and sig.varargs_entry == null) {
-            if (comptime firstKeywordOnlyNameWithOptions(sig, options_type)) |kw_name| {
+            if (comptime firstKeywordOnlyNameWithOptions(sig, options_type, options_positional)) |kw_name| {
                 return setKeywordOnlyPositionalError(kw_name);
             }
-            return setArgCountError(min_args, max_positional, got);
+            return setArgCountError(min_positional, max_positional, got);
         }
 
-        const positional_take = @min(got, max_positional);
-        for (0..positional_take) |i| {
+        const fixed_positional_take = @min(got, fixed_positional_count);
+        for (0..fixed_positional_take) |i| {
             const item = try PyTuple.getItem(args_obj.?, i);
             values[i] = item;
             filled[i] = true;
+        }
+        if (comptime options_positional) {
+            const option_take = if (got > fixed_positional_count)
+                @min(got - fixed_positional_count, option_count)
+            else
+                0;
+            var option_index: usize = 0;
+            inline for (st.field_names, st.field_attrs, 0..) |_, attrs, fi| {
+                if (comptime !attrs.@"comptime") {
+                    if (option_index < option_take) {
+                        const item = try PyTuple.getItem(
+                            args_obj.?,
+                            fixed_positional_count + option_index,
+                        );
+                        option_values[fi] = item;
+                    }
+                    option_index += 1;
+                }
+            }
         }
 
         var capture: ?*c.PyObject = null;
@@ -2931,12 +3123,18 @@ fn callImplOptions(
                     } else if (comptime param.named_index >= first_default) {
                         const default_index = comptime param.named_index - first_default;
                         const default_value = comptime defaults.?[default_index];
-                        const default_obj = try default_value.toPyObject(param_type, bytes);
-                        default_objs[default_index] = default_obj;
-                        tuple[tuple_index] = try types.fromPyMode(param_type, default_obj, byte_mode);
+                        tuple[tuple_index] = try convertDefaultValue(
+                            param_type,
+                            default_value,
+                            bytes,
+                            byte_mode,
+                            &default_objs[default_index],
+                        );
                         if (markAutoAdapter(param_type, &tuple[tuple_index])) {
                             auto_done[tuple_index] = true;
                         }
+                    } else if (comptime isMaybeType(param_type)) {
+                        tuple[tuple_index] = .unset;
                     } else if (comptime isOptionalType(param_type)) {
                         tuple[tuple_index] = null;
                     } else if (comptime param.kind == .keyword_only) {
@@ -2973,18 +3171,39 @@ fn callImplOptions(
         }
 
         const options_index = arg_offset + fixed_types.len;
-        tuple[options_index] = try buildOptionsValue(options_type, option_values, bytes);
+        tuple[options_index] = try buildOptionsValue(options_type, option_values, bytes, options_positional);
         const result = callAndConvert(func, tuple, mode, bytes);
         return finishAutoResult(func, &tuple, auto_done[0..], result);
     }
 
     const min_args = comptime requiredArgCount(fixed_types, defaults);
-    const max_args = fixed_types.len;
-    if (got > max_args) {
-        if (comptime firstOptionFieldName(options_type)) |field_name| {
-            return setKeywordOnlyPositionalError(field_name);
+    const max_fixed = fixed_types.len;
+    const max_positional = max_fixed + (if (comptime options_positional) option_count else 0);
+    if (got > max_positional) {
+        if (comptime !options_positional) {
+            if (comptime firstOptionFieldName(options_type)) |field_name| {
+                return setKeywordOnlyPositionalError(field_name);
+            }
         }
-        return setArgCountError(min_args, max_args, got);
+        const error_min = if (comptime options_positional)
+            comptime requiredArgCountWithOptions(options_type, fixed_types, defaults)
+        else
+            min_args;
+        return setArgCountError(error_min, max_positional, got);
+    }
+
+    if (comptime options_positional) {
+        const option_take = if (got > max_fixed) @min(got - max_fixed, option_count) else 0;
+        var option_index: usize = 0;
+        inline for (st.field_names, st.field_attrs, 0..) |_, attrs, fi| {
+            if (comptime !attrs.@"comptime") {
+                if (option_index < option_take) {
+                    const item = try PyTuple.getItem(args_obj.?, max_fixed + option_index);
+                    option_values[fi] = item;
+                }
+                option_index += 1;
+            }
+        }
     }
 
     if (kwargs) |kw| {
@@ -3011,7 +3230,7 @@ fn callImplOptions(
     }
 
     const defaults_len = comptime defaultsCount(defaults);
-    const first_default = max_args - defaults_len;
+    const first_default = max_fixed - defaults_len;
     var default_objs: [defaults_len]?*c.PyObject = undefined;
     inline for (&default_objs) |*slot| slot.* = null;
     defer {
@@ -3028,23 +3247,29 @@ fn callImplOptions(
             if (markAutoAdapter(param_type, &tuple[tuple_index])) {
                 auto_done[tuple_index] = true;
             }
-        } else if (comptime hasDefault(defaults, max_args, i)) {
-            const default_value = comptime defaultForParam(defaults, max_args, i).?;
-            const default_obj = try default_value.toPyObject(param_type, bytes);
-            default_objs[i - first_default] = default_obj;
-            tuple[tuple_index] = try types.fromPyMode(param_type, default_obj, byte_mode);
+        } else if (comptime hasDefault(defaults, max_fixed, i)) {
+            const default_value = comptime defaultForParam(defaults, max_fixed, i).?;
+            tuple[tuple_index] = try convertDefaultValue(
+                param_type,
+                default_value,
+                bytes,
+                byte_mode,
+                &default_objs[i - first_default],
+            );
             if (markAutoAdapter(param_type, &tuple[tuple_index])) {
                 auto_done[tuple_index] = true;
             }
+        } else if (comptime isMaybeType(param_type)) {
+            tuple[tuple_index] = .unset;
         } else if (comptime isOptionalType(param_type)) {
             tuple[tuple_index] = null;
         } else {
-            return setArgCountError(min_args, max_args, got);
+            return setArgCountError(min_args, max_fixed, got);
         }
     }
 
     const options_index = arg_offset + fixed_types.len;
-    tuple[options_index] = try buildOptionsValue(options_type, option_values, bytes);
+    tuple[options_index] = try buildOptionsValue(options_type, option_values, bytes, options_positional);
     const result = callAndConvert(func, tuple, mode, bytes);
     return finishAutoResult(func, &tuple, auto_done[0..], result);
 }
@@ -3053,6 +3278,7 @@ fn buildOptionsValue(
     comptime T: type,
     values: [@typeInfo(T).@"struct".field_names.len]?*c.PyObject,
     comptime bytes: bool,
+    comptime options_positional: bool,
 ) PyError!T {
     const st = @typeInfo(T).@"struct";
     var result: T = undefined;
@@ -3076,8 +3302,12 @@ fn buildOptionsValue(
                 const default_value = comptime attrs.defaultValue(FT);
                 if (default_value) |default_field_value| {
                     @field(result, name) = default_field_value;
+                } else if (comptime isMaybeType(FT)) {
+                    @field(result, name) = .unset;
                 } else if (comptime isOptionalType(FT)) {
                     @field(result, name) = null;
+                } else if (comptime options_positional) {
+                    return setMissingArgError(name);
                 } else {
                     return setMissingOptionsKeywordError(name);
                 }
@@ -3388,12 +3618,17 @@ fn firstKeywordOnlyName(comptime sig: anytype) []const u8 {
     @compileError("signature has no keyword-only parameter");
 }
 
-fn firstKeywordOnlyNameWithOptions(comptime sig: anytype, comptime options_type: type) ?[]const u8 {
+fn firstKeywordOnlyNameWithOptions(
+    comptime sig: anytype,
+    comptime options_type: type,
+    comptime options_positional: bool,
+) ?[]const u8 {
     inline for (sig.entries) |entry| {
         if (comptime (entry.is_param and entry.kind == .keyword_only)) {
             return entry.name;
         }
     }
+    if (comptime options_positional) return null;
     return firstOptionFieldName(options_type);
 }
 
@@ -3439,7 +3674,7 @@ fn minRequiredPositional(
     inline for (sig.entries) |entry| {
         if (comptime (entry.is_param and (entry.kind == .positional_only or entry.kind == .positional_or_keyword))) {
             const param_type = arg_types[entry.param_index];
-            const defaultable = comptime (isOptionalType(param_type) or entry.named_index >= first_default);
+            const defaultable = comptime (isOptionalLike(param_type) or entry.named_index >= first_default);
             if (defaultable) {
                 seen_defaultable = true;
             } else if (!seen_defaultable) {
@@ -3469,7 +3704,7 @@ fn validateDefaultsForSig(
     inline for (sig.entries) |entry| {
         if (comptime (entry.is_param and isNamedParamKind(entry.kind))) {
             const param_type = arg_types[entry.param_index];
-            const defaultable = comptime (isOptionalType(param_type) or entry.named_index >= first);
+            const defaultable = comptime (isOptionalLike(param_type) or entry.named_index >= first);
             if (defaultable) {
                 seen_defaultable = true;
             } else if (seen_defaultable) {
@@ -3548,8 +3783,12 @@ fn rejectModuleState(comptime options: MethodOptions, comptime name: []const u8)
     }
 }
 
-fn rejectOptionsParam(comptime options_param: bool, comptime name: []const u8) void {
-    if (options_param) {
+fn rejectOptionsParam(
+    comptime options_param: bool,
+    comptime options_positional: bool,
+    comptime name: []const u8,
+) void {
+    if (options_param or options_positional) {
         @compileError(fmt.comptimePrint(
             "{s} does not support options_param; use py.function, py.method, " ++
                 "__init__, __new__, or __call__",
@@ -3570,10 +3809,10 @@ fn validateUnarySpec(
     requireInstanceMethod(kind, name);
     rejectPySelf(spec.options, name);
     rejectModuleState(spec.options, name);
-    rejectOptionsParam(spec.options.options_param, name);
+    rejectOptionsParam(spec.options.options_param, spec.options.options_positional, name);
     const info = comptime receiverInfo(spec.func, kind, false, false);
     requireParamCount(Func, info.hidden, name);
-    validateArgNames(spec.func, spec.options.args, kind, false, false, false);
+    validateArgNames(spec.func, spec.options.args, kind, false, false, false, false);
     rejectSignatureFeatures(spec.options.args, name);
     rejectDefaults(spec.options.defaults, name);
 }
@@ -3590,10 +3829,10 @@ fn validateBinarySpec(
     requireInstanceMethod(kind, name);
     rejectPySelf(spec.options, name);
     rejectModuleState(spec.options, name);
-    rejectOptionsParam(spec.options.options_param, name);
+    rejectOptionsParam(spec.options.options_param, spec.options.options_positional, name);
     const info = comptime receiverInfo(spec.func, kind, false, false);
     requireParamCount(Func, info.hidden + 1, name);
-    validateArgNames(spec.func, spec.options.args, kind, false, false, false);
+    validateArgNames(spec.func, spec.options.args, kind, false, false, false, false);
     rejectSignatureFeatures(spec.options.args, name);
     rejectDefaults(spec.options.defaults, name);
 }
@@ -3610,10 +3849,10 @@ fn validateTernarySpec(
     requireInstanceMethod(kind, name);
     rejectPySelf(spec.options, name);
     rejectModuleState(spec.options, name);
-    rejectOptionsParam(spec.options.options_param, name);
+    rejectOptionsParam(spec.options.options_param, spec.options.options_positional, name);
     const info = comptime receiverInfo(spec.func, kind, false, false);
     requireParamCount(Func, info.hidden + 2, name);
-    validateArgNames(spec.func, spec.options.args, kind, false, false, false);
+    validateArgNames(spec.func, spec.options.args, kind, false, false, false, false);
     rejectSignatureFeatures(spec.options.args, name);
     rejectDefaults(spec.options.defaults, name);
 }
@@ -3632,7 +3871,15 @@ fn validateInitSpec(
     const py_self = spec.options.py_self;
     const info = comptime receiverInfo(spec.func, kind, py_self, false);
     requireMinParamCount(Func, info.hidden, name);
-    validateArgNames(spec.func, spec.options.args, kind, py_self, false, spec.options.options_param);
+    validateArgNames(
+        spec.func,
+        spec.options.args,
+        kind,
+        py_self,
+        false,
+        spec.options.options_param,
+        spec.options.options_positional,
+    );
     validateDefaultsFor(
         spec.func,
         spec.options.args,
@@ -3642,6 +3889,7 @@ fn validateInitSpec(
         false,
         name,
         spec.options.options_param,
+        spec.options.options_positional,
         spec.options.bytes,
     );
 }
@@ -3660,7 +3908,15 @@ fn validateNewSpec(
     const py_self = spec.options.py_self;
     const info = comptime receiverInfo(spec.func, kind, py_self, false);
     requireMinParamCount(Func, info.hidden, name);
-    validateArgNames(spec.func, spec.options.args, kind, py_self, false, spec.options.options_param);
+    validateArgNames(
+        spec.func,
+        spec.options.args,
+        kind,
+        py_self,
+        false,
+        spec.options.options_param,
+        spec.options.options_positional,
+    );
     validateDefaultsFor(
         spec.func,
         spec.options.args,
@@ -3670,6 +3926,7 @@ fn validateNewSpec(
         false,
         name,
         spec.options.options_param,
+        spec.options.options_positional,
         spec.options.bytes,
     );
 }
@@ -4115,7 +4372,11 @@ pub fn validateArgNames(
     comptime py_self: bool,
     comptime module_state: bool,
     comptime options_param: bool,
+    comptime options_positional: bool,
 ) void {
+    if (comptime options_positional and !options_param) {
+        @compileError(".options_positional requires .options_param = true");
+    }
     @setEvalBranchQuota(200000);
     const params = @typeInfo(@TypeOf(func)).@"fn".param_types;
     const info = comptime receiverInfo(func, kind, py_self, module_state);
@@ -4300,6 +4561,10 @@ fn isUnsupportedWrapperType(comptime T: type) bool {
 
 fn validateConvertibleFieldType(comptime T: type, comptime field_name: []const u8) void {
     @setEvalBranchQuota(200000);
+    if (comptime isMaybeType(T)) {
+        validateConvertibleFieldType(MaybePayload(T), field_name);
+        return;
+    }
     if (comptime isSupportedFromPyWrapper(T)) return;
     if (comptime T == []const u8 or T == [:0]const u8) return;
     if (comptime T == bool) return;
@@ -4362,7 +4627,7 @@ fn requiredArgCount(
     const first_default = param_types.len - defaults_len;
     var first_optional: ?usize = null;
     inline for (param_types, 0..) |T, i| {
-        const defaultable = isOptionalType(T) or i >= first_default;
+        const defaultable = isOptionalLike(T) or i >= first_default;
         if (defaultable) {
             if (first_optional == null) {
                 first_optional = i;
@@ -4420,8 +4685,12 @@ pub fn validateDefaultsFor(
     comptime module_state: bool,
     comptime name: []const u8,
     comptime options_param: bool,
+    comptime options_positional: bool,
     comptime bytes: bool,
 ) void {
+    if (comptime options_positional and !options_param) {
+        @compileError(".options_positional requires .options_param = true");
+    }
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
     const all_types = comptime paramTypes(fn_info.param_types);
     const offset = comptime receiverInfo(func, kind, py_self, module_state).hidden;
@@ -4436,8 +4705,78 @@ pub fn validateDefaultsFor(
     if (arg_names) |names| {
         const sig = comptime parseSignature(names);
         validateDefaultsForSig(arg_type_list, sig, defaults, name, bytes);
+        if (comptime options_positional) {
+            const options_type = visible_types[visible_types.len - 1];
+            const st = @typeInfo(options_type).@"struct";
+            const defaults_len = comptime defaultsCount(defaults);
+            const first_default = sig.named_count - defaults_len;
+            var seen_defaultable = false;
+            inline for (sig.entries) |entry| {
+                if (comptime (entry.is_param and
+                    (entry.kind == .positional_only or entry.kind == .positional_or_keyword)))
+                {
+                    const param_type = arg_type_list[entry.param_index];
+                    const defaultable = comptime (isOptionalLike(param_type) or
+                        entry.named_index >= first_default);
+                    if (defaultable) {
+                        seen_defaultable = true;
+                    } else if (seen_defaultable) {
+                        @compileError(fmt.comptimePrint(
+                            "{s}: optional or defaulted parameters must be trailing",
+                            .{name},
+                        ));
+                    }
+                }
+            }
+            inline for (st.field_names, st.field_types, st.field_attrs) |_, FT, attrs| {
+                if (comptime !attrs.@"comptime") {
+                    const default_value = comptime attrs.defaultValue(FT);
+                    const defaultable = comptime (isOptionalLike(FT) or default_value != null);
+                    if (defaultable) {
+                        seen_defaultable = true;
+                    } else if (seen_defaultable) {
+                        @compileError(fmt.comptimePrint(
+                            "{s}: optional or defaulted parameters must be trailing",
+                            .{name},
+                        ));
+                    }
+                }
+            }
+        }
     } else {
         validateDefaultsForTypes(arg_type_list, defaults, name, bytes);
+        if (comptime options_positional) {
+            const options_type = visible_types[visible_types.len - 1];
+            const st = @typeInfo(options_type).@"struct";
+            const defaults_len = comptime defaultsCount(defaults);
+            const first_default = arg_type_list.len - defaults_len;
+            var seen_defaultable = false;
+            inline for (arg_type_list, 0..) |T, i| {
+                const defaultable = comptime (isOptionalLike(T) or i >= first_default);
+                if (defaultable) {
+                    seen_defaultable = true;
+                } else if (seen_defaultable) {
+                    @compileError(fmt.comptimePrint(
+                        "{s}: optional or defaulted parameters must be trailing",
+                        .{name},
+                    ));
+                }
+            }
+            inline for (st.field_names, st.field_types, st.field_attrs) |_, FT, attrs| {
+                if (comptime !attrs.@"comptime") {
+                    const default_value = comptime attrs.defaultValue(FT);
+                    const defaultable = comptime (isOptionalLike(FT) or default_value != null);
+                    if (defaultable) {
+                        seen_defaultable = true;
+                    } else if (seen_defaultable) {
+                        @compileError(fmt.comptimePrint(
+                            "{s}: optional or defaulted parameters must be trailing",
+                            .{name},
+                        ));
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -4464,7 +4803,7 @@ fn validateDefaultsForTypes(
 
     var seen_defaultable = false;
     inline for (arg_type_list, 0..) |T, i| {
-        const defaultable = isOptionalType(T) or i >= first;
+        const defaultable = isOptionalLike(T) or i >= first;
         if (defaultable) {
             seen_defaultable = true;
         } else if (seen_defaultable) {
@@ -4483,6 +4822,12 @@ fn validateDefaultForType(
     comptime index: usize,
     comptime bytes: bool,
 ) void {
+    if (comptime isMaybeType(T)) {
+        switch (value) {
+            .none => return,
+            else => return validateDefaultForType(MaybePayload(T), value, name, index, bytes),
+        }
+    }
     const optional = comptime isOptionalType(T);
     const param_type = comptime if (optional) @typeInfo(T).optional.child else T;
     if (param_type == Object or param_type == types.OwnedObject) return;
@@ -4829,6 +5174,7 @@ test "validateDefaultsFor accepts extended default categories" {
         false,
         false,
         "extended",
+        false,
         false,
         true,
     );

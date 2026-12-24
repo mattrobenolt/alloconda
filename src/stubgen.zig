@@ -258,6 +258,7 @@ fn methodMeta(comptime field_name: []const u8, comptime spec: anytype) Method {
         options.py_self,
         options.module_state,
         options.options_param,
+        options.options_positional,
     );
     method_mod.validateDefaultsFor(
         spec.func,
@@ -268,6 +269,7 @@ fn methodMeta(comptime field_name: []const u8, comptime spec: anytype) Method {
         options.module_state,
         name,
         options.options_param,
+        options.options_positional,
         options.bytes,
     );
 
@@ -288,13 +290,14 @@ fn paramCount(comptime options: anytype, comptime visible_types: []const type) u
         const opt_count = comptime method_mod.optionsFieldCount(options_type);
         const fixed_len = visible_types.len - 1;
         if (comptime options.args) |names| {
-            if (opt_count == 0) return names.len;
+            if (opt_count == 0 or comptime options.options_positional) return names.len + opt_count;
             const sig = comptime method_mod.parseSignature(names);
             const keyword_context = sig.keyword_only_count > 0 or sig.varargs_entry != null;
             return names.len + opt_count + @intFromBool(!keyword_context);
         }
         const fixed_count = fixed_len + @intFromBool(fixed_len > 0);
         if (opt_count == 0) return fixed_count;
+        if (comptime options.options_positional) return fixed_count + opt_count;
         return fixed_count + 1 + opt_count;
     }
     if (comptime options.args) |names| return names.len;
@@ -363,7 +366,7 @@ fn buildParamArray(
                         );
                     }
                 }
-                if (default_text == null and @typeInfo(visible_type) == .optional) {
+                if (default_text == null and isDefaultNoneType(visible_type)) {
                     default_text = "None";
                 }
             }
@@ -393,7 +396,7 @@ fn buildParamArray(
                     default_text = formatDefaultWithBytes(visible_type, list[i - first_default], options.bytes);
                 }
             }
-            if (default_text == null and @typeInfo(visible_type) == .optional) {
+            if (default_text == null and isDefaultNoneType(visible_type)) {
                 default_text = "None";
             }
             out[index] = .{
@@ -415,6 +418,111 @@ fn buildParamArray(
     return out;
 }
 
+fn markerParam(comptime marker: method_mod.SignatureMarker) Param {
+    return .{
+        .kind = switch (marker) {
+            .positional_only => .positional_only_marker,
+            .keyword_only => .keyword_only_marker,
+            .none => .positional_only_marker,
+        },
+    };
+}
+
+fn appendFixedEntry(
+    out: anytype,
+    index: *usize,
+    comptime entry: method_mod.SignatureEntry,
+    comptime fixed_types: []const type,
+    comptime defaults: ?[]const DefaultValue,
+    comptime first_default: usize,
+    comptime bytes: bool,
+) void {
+    if (comptime !entry.is_param) {
+        out[index.*] = markerParam(entry.marker);
+        index.* += 1;
+        return;
+    }
+    const visible_type = fixed_types[entry.param_index];
+    const is_capture = comptime (entry.kind == .varargs or entry.kind == .varkw);
+    var default_text: ?[]const u8 = null;
+    if (comptime (entry.kind == .positional_only or
+        entry.kind == .positional_or_keyword or
+        entry.kind == .keyword_only))
+    {
+        if (defaults) |list| {
+            if (entry.named_index >= first_default) {
+                default_text = formatDefaultWithBytes(
+                    visible_type,
+                    list[entry.named_index - first_default],
+                    bytes,
+                );
+            }
+        }
+        if (default_text == null and comptime isDefaultNoneType(visible_type)) {
+            default_text = "None";
+        }
+    }
+    out[index.*] = .{
+        .kind = switch (entry.kind) {
+            .positional_only => .positional_only,
+            .positional_or_keyword => .positional_or_keyword,
+            .keyword_only => .keyword_only,
+            .varargs => .varargs,
+            .varkw => .varkw,
+        },
+        .name = entry.name,
+        .annotation = if (is_capture)
+            "Any"
+        else
+            stub_types.paramAnnotationWithBytes(visible_type, bytes),
+        .default = default_text,
+    };
+    index.* += 1;
+}
+
+fn appendOptionFields(
+    out: anytype,
+    index: *usize,
+    comptime st: anytype,
+    comptime options: anytype,
+    comptime kind: ParamKind,
+) void {
+    inline for (st.field_names, st.field_types, st.field_attrs) |field_name, FT, attrs| {
+        if (comptime !attrs.@"comptime") {
+            var default_text: ?[]const u8 = null;
+            const default_value = comptime attrs.defaultValue(FT);
+            if (default_value) |value| {
+                default_text = comptime stub_types.formatDefaultValueWithBytes(FT, value, options.bytes);
+            } else if (comptime isDefaultNoneType(FT)) {
+                default_text = "None";
+            }
+            out[index.*] = .{
+                .kind = kind,
+                .name = field_name[0..field_name.len],
+                .annotation = stub_types.paramAnnotationWithBytes(FT, options.bytes),
+                .default = default_text,
+            };
+            index.* += 1;
+        }
+    }
+}
+
+/// Index in `.args` entries where positional-or-keyword options fields are
+/// inserted: after fixed positional parameters (and `/`) and before `*`,
+/// `*args`, keyword-only fixed parameters, and `**kwargs`.
+fn positionalOptionsInsertionIndex(comptime sig: anytype) usize {
+    return comptime blk: {
+        var boundary: usize = 0;
+        for (sig.entries, 0..) |entry, idx| {
+            if (entry.is_param and (entry.kind == .varargs or entry.kind == .varkw)) break;
+            if (!entry.is_param and entry.marker == .keyword_only) break;
+            if (entry.is_param and entry.kind == .keyword_only) break;
+            boundary = idx + 1;
+        }
+        break :blk boundary;
+    };
+}
+
 fn buildOptionsParamArray(
     comptime name: []const u8,
     comptime options: anytype,
@@ -428,64 +536,61 @@ fn buildOptionsParamArray(
     const st = @typeInfo(options_type).@"struct";
     const defaults = options.defaults;
     const defaults_len: usize = if (defaults) |list| list.len else 0;
+    const opt_count = comptime method_mod.optionsFieldCount(options_type);
+    const options_positional = comptime options.options_positional;
     var out: [count]Param = undefined;
     var index: usize = 0;
 
-    const keyword_context = if (comptime options.args) |arg_names| blk: {
+    if (comptime options.args) |arg_names| {
         const sig = comptime method_mod.parseSignature(arg_names);
         const first_default = sig.named_count - defaults_len;
-        inline for (sig.entries) |entry| {
-            if (comptime entry.is_param and entry.kind == .varkw) continue;
-            if (!entry.is_param) {
-                out[index] = .{
-                    .kind = switch (entry.marker) {
-                        .positional_only => .positional_only_marker,
-                        .keyword_only => .keyword_only_marker,
-                        .none => .positional_only_marker,
-                    },
-                };
+        if (comptime options_positional) {
+            const insert_index = comptime positionalOptionsInsertionIndex(sig);
+            inline for (sig.entries[0..insert_index]) |entry| {
+                appendFixedEntry(
+                    &out,
+                    &index,
+                    entry,
+                    fixed_types,
+                    defaults,
+                    first_default,
+                    options.bytes,
+                );
+            }
+            appendOptionFields(&out, &index, st, options, .positional_or_keyword);
+            inline for (sig.entries[insert_index..]) |entry| {
+                if (comptime entry.is_param and entry.kind == .varkw) continue;
+                appendFixedEntry(
+                    &out,
+                    &index,
+                    entry,
+                    fixed_types,
+                    defaults,
+                    first_default,
+                    options.bytes,
+                );
+            }
+        } else {
+            const keyword_context = sig.keyword_only_count > 0 or sig.varargs_entry != null;
+            inline for (sig.entries) |entry| {
+                if (comptime entry.is_param and entry.kind == .varkw) continue;
+                appendFixedEntry(
+                    &out,
+                    &index,
+                    entry,
+                    fixed_types,
+                    defaults,
+                    first_default,
+                    options.bytes,
+                );
+            }
+            if (opt_count > 0 and !keyword_context) {
+                out[index] = .{ .kind = .keyword_only_marker };
                 index += 1;
-                continue;
             }
-            const visible_type = fixed_types[entry.param_index];
-            const is_capture = entry.kind == .varargs;
-            var default_text: ?[]const u8 = null;
-            if (entry.kind == .positional_only or
-                entry.kind == .positional_or_keyword or
-                entry.kind == .keyword_only)
-            {
-                if (defaults) |list| {
-                    if (entry.named_index >= first_default) {
-                        default_text = formatDefaultWithBytes(
-                            visible_type,
-                            list[entry.named_index - first_default],
-                            options.bytes,
-                        );
-                    }
-                }
-                if (default_text == null and @typeInfo(visible_type) == .optional) {
-                    default_text = "None";
-                }
-            }
-            out[index] = .{
-                .kind = switch (entry.kind) {
-                    .positional_only => .positional_only,
-                    .positional_or_keyword => .positional_or_keyword,
-                    .keyword_only => .keyword_only,
-                    .varargs => .varargs,
-                    .varkw => .varkw,
-                },
-                .name = entry.name,
-                .annotation = if (is_capture)
-                    "Any"
-                else
-                    stub_types.paramAnnotationWithBytes(visible_type, options.bytes),
-                .default = default_text,
-            };
-            index += 1;
+            appendOptionFields(&out, &index, st, options, .keyword_only);
         }
-        break :blk sig.keyword_only_count > 0 or sig.varargs_entry != null;
-    } else blk: {
+    } else {
         const first_default = fixed_len - defaults_len;
         inline for (fixed_types, 0..) |visible_type, i| {
             var default_text: ?[]const u8 = null;
@@ -494,7 +599,7 @@ fn buildOptionsParamArray(
                     default_text = formatDefaultWithBytes(visible_type, list[i - first_default], options.bytes);
                 }
             }
-            if (default_text == null and @typeInfo(visible_type) == .optional) {
+            if (default_text == null and isDefaultNoneType(visible_type)) {
                 default_text = "None";
             }
             out[index] = .{
@@ -509,30 +614,14 @@ fn buildOptionsParamArray(
             out[index] = .{ .kind = .positional_only_marker };
             index += 1;
         }
-        break :blk false;
-    };
-
-    const opt_count = comptime method_mod.optionsFieldCount(options_type);
-    if (opt_count > 0 and !keyword_context) {
-        out[index] = .{ .kind = .keyword_only_marker };
-        index += 1;
-    }
-    inline for (st.field_names, st.field_types, st.field_attrs) |field_name, FT, attrs| {
-        if (comptime !attrs.@"comptime") {
-            var default_text: ?[]const u8 = null;
-            const default_value = comptime attrs.defaultValue(FT);
-            if (default_value) |value| {
-                default_text = comptime stub_types.formatDefaultValueWithBytes(FT, value, options.bytes);
-            } else if (comptime @typeInfo(FT) == .optional) {
-                default_text = "None";
+        if (comptime options_positional) {
+            appendOptionFields(&out, &index, st, options, .positional_or_keyword);
+        } else {
+            if (opt_count > 0) {
+                out[index] = .{ .kind = .keyword_only_marker };
+                index += 1;
             }
-            out[index] = .{
-                .kind = .keyword_only,
-                .name = field_name[0..field_name.len],
-                .annotation = stub_types.paramAnnotationWithBytes(FT, options.bytes),
-                .default = default_text,
-            };
-            index += 1;
+            appendOptionFields(&out, &index, st, options, .keyword_only);
         }
     }
     if (comptime options.args) |arg_names| {
@@ -690,8 +779,15 @@ inline fn formatDefault(comptime value: DefaultValue) []const u8 {
     return formatDefaultWithBytes(types.Object, value, false);
 }
 
+fn isDefaultNoneType(comptime T: type) bool {
+    return @typeInfo(T) == .optional or types.isMaybeType(T);
+}
+
 fn defaultBytesMode(comptime T: type, comptime bytes: bool) bool {
     if (!bytes) return false;
+    if (comptime types.isMaybeType(T)) {
+        return defaultBytesMode(types.MaybePayload(T), bytes);
+    }
     if (comptime @typeInfo(T) == .optional) {
         return defaultBytesMode(@typeInfo(T).optional.child, bytes);
     }
@@ -716,6 +812,12 @@ inline fn formatDefaultWithBytes(
     comptime bytes: bool,
 ) []const u8 {
     comptime {
+        if (types.isMaybeType(T)) {
+            return switch (value) {
+                .none => "None",
+                else => formatDefaultWithBytes(types.MaybePayload(T), value, bytes),
+            };
+        }
         return switch (value) {
             .none => "None",
             .boolean => |flag| if (flag) "True" else "False",

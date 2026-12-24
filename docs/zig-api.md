@@ -285,8 +285,11 @@ Stub generation covers:
 - module docstrings and attributes (`withAttrs`)
 - functions and methods with docstrings, `.args` parameter names, `/` and `*`
   markers, `*args`/`**kwargs` captures, `.defaults` values, and `options_param`
-  struct fields (rendered as keyword-only parameters with Zig field defaults;
-  optional Zig parameters/fields without an explicit default render as `= None`)
+  struct fields (rendered as keyword-only parameters with Zig field defaults,
+  or positional-or-keyword parameters in declaration order when
+  `options_positional = true`; optional Zig parameters/fields and
+  `py.Maybe(T)` parameters/fields without an explicit default render as
+  `= None`)
 - `@classmethod`, `@staticmethod`, `__new__` (rendered as `cls` returning
   `Self`), and common dunder slots (`__repr__`/`__str__` returning `py.Object`
   render as `str`, comparison dunders render `bool`, `__init__`/`__del__`
@@ -319,8 +322,8 @@ Zig types map to built-in Python annotations where possible (`int`, `float`,
 `bool`, `str`, `bytes`, `bytearray`, `bytes | bytearray | memoryview`,
 `str | bytes | bytearray | memoryview`, `list[T]`, `dict[K, V]`,
 `tuple[...]`, `set[...]`, `frozenset[...]`, named structs to `dict[str, Any]`,
-tuple structs to `tuple[...]`, Zig enums to `str`, `?T` to `T | None`, and
-`py.Object`/`py.OwnedObject` to `Any`). Byte slices and sentinel variants
+tuple structs to `tuple[...]`, Zig enums to `str`, `?T` to `T | None`,
+`py.Maybe(T)` to `T | None`, and `py.Object`/`py.OwnedObject` to `Any`). Byte slices and sentinel variants
 render as `str` by default and as
 `bytes` when the binding sets `MethodOptions.bytes = true`, including nested
 tuple/array/struct field annotations and options-struct fields.
@@ -582,16 +585,16 @@ them. Unsupported combinations are compile errors.
 
 | Binding form | Definition and receiver | Supported `MethodOptions` | `.py_self` |
 |--------------|------------------------|--------------------------|------------|
-| Function | `py.function(fn, .{...})`; no receiver | `.name`, `.doc`, `.returns`, `.args` (names, `/`, `*`, `*args`, `**kwargs`), `.defaults`, `.options_param`, `.bytes`; `.module_state` for module-level state injection | No |
-| Instance method | `py.method(fn, .{...})`; `self: py.Object`/`?py.Object` or `*Payload` | `.name`, `.doc`, `.returns`, `.args`, `.defaults`, `.options_param`, `.bytes`; `.py_self` with a `*Payload` receiver | Yes, with `*Payload` only |
-| Class method | `py.classmethod(fn, .{...})`; `cls: py.Object` or `?py.Object` | `.name`, `.doc`, `.returns`, `.args`, `.defaults`, `.options_param`, `.bytes` | No |
-| Static method | `py.staticmethod(fn, .{...})`; no receiver | `.name`, `.doc`, `.returns`, `.args`, `.defaults`, `.options_param`, `.bytes` | No |
-| `__init__` | Must be `py.method`; instance receiver (`self: py.Object`/`?py.Object` or `*Payload`); name fixed | `.doc`, `.returns`, `.args`, `.defaults`, `.options_param`, `.bytes`; `.py_self` with `*Payload` | Yes, with `*Payload` only |
-| `__new__` | Must be `py.classmethod`; `cls: py.Object` or `?py.Object`; name fixed | `.doc`, `.returns`, `.args`, `.defaults`, `.options_param`, `.bytes` | No (classmethod) |
-| `__call__` | Must be `py.method`; instance receiver (`self: py.Object`/`?py.Object` or `*Payload`); name fixed | `.doc`, `.returns`, `.args`, `.defaults`, `.options_param`, `.bytes`; `.py_self` with `*Payload` | Yes, with `*Payload` only |
-| Property (`py.property`) | `py.property(.{ .doc, .get, .set, .del })`; each handler is an instance `py.method` with fixed `(self)`/`(self, value)`/`(self)` or `*Payload` receiver | Property accepts `.doc`, `.get`, `.set`, `.del`; getter `py.method` handlers accept `.returns`, and getter/setter `py.method` handlers accept `.bytes`; handlers are fixed-arity and reject `.args` markers/variadic captures, `.defaults`, `.options_param`, and `.py_self` | No |
-| Fixed-arity dunder slots | `py.method` on an instance; exact handler arity; name fixed | `.doc`, `.returns`, `.bytes`, and optional plain `.args` names matching the arity (no `/`/`*` markers or variadic captures); `.defaults`, `.options_param`, and `.py_self` are rejected | No |
-| Options parameter | Trailing named struct parameter with `.options_param = true` on a function, method, classmethod, staticmethod, `__init__`, `__new__`, or `__call__` | `.options_param = true`; fixed parameters are described by `.args`/`.defaults`; `.bytes` applies to fixed args, options fields, and the return value; options fields are keyword-only | Inherits the receiver rules; rejected on properties and fixed-arity dunders |
+| Function | `py.function(fn, .{...})`; no receiver | `.name`, `.doc`, `.returns`, `.args` (names, `/`, `*`, `*args`, `**kwargs`), `.defaults`, `.options_param`, `.options_positional`, `.bytes`; `.module_state` for module-level state injection | No |
+| Instance method | `py.method(fn, .{...})`; `self: py.Object`/`?py.Object` or `*Payload` | `.name`, `.doc`, `.returns`, `.args`, `.defaults`, `.options_param`, `.options_positional`, `.bytes`; `.py_self` with a `*Payload` receiver | Yes, with `*Payload` only |
+| Class method | `py.classmethod(fn, .{...})`; `cls: py.Object` or `?py.Object` | `.name`, `.doc`, `.returns`, `.args`, `.defaults`, `.options_param`, `.options_positional`, `.bytes` | No |
+| Static method | `py.staticmethod(fn, .{...})`; no receiver | `.name`, `.doc`, `.returns`, `.args`, `.defaults`, `.options_param`, `.options_positional`, `.bytes` | No |
+| `__init__` | Must be `py.method`; instance receiver (`self: py.Object`/`?py.Object` or `*Payload`); name fixed | `.doc`, `.returns`, `.args`, `.defaults`, `.options_param`, `.options_positional`, `.bytes`; `.py_self` with `*Payload` | Yes, with `*Payload` only |
+| `__new__` | Must be `py.classmethod`; `cls: py.Object` or `?py.Object`; name fixed | `.doc`, `.returns`, `.args`, `.defaults`, `.options_param`, `.options_positional`, `.bytes` | No (classmethod) |
+| `__call__` | Must be `py.method`; instance receiver (`self: py.Object`/`?py.Object` or `*Payload`); name fixed | `.doc`, `.returns`, `.args`, `.defaults`, `.options_param`, `.options_positional`, `.bytes`; `.py_self` with `*Payload` | Yes, with `*Payload` only |
+| Property (`py.property`) | `py.property(.{ .doc, .get, .set, .del })`; each handler is an instance `py.method` with fixed `(self)`/`(self, value)`/`(self)` or `*Payload` receiver | Property accepts `.doc`, `.get`, `.set`, `.del`; getter `py.method` handlers accept `.returns`, and getter/setter `py.method` handlers accept `.bytes`; handlers are fixed-arity and reject `.args` markers/variadic captures, `.defaults`, `.options_param`, `.options_positional`, and `.py_self` | No |
+| Fixed-arity dunder slots | `py.method` on an instance; exact handler arity; name fixed | `.doc`, `.returns`, `.bytes`, and optional plain `.args` names matching the arity (no `/`/`*` markers or variadic captures); `.defaults`, `.options_param`, `.options_positional`, and `.py_self` are rejected | No |
+| Options parameter | Trailing named struct parameter with `.options_param = true` on a function, method, classmethod, staticmethod, `__init__`, `__new__`, or `__call__` | `.options_param = true`; fixed parameters are described by `.args`/`.defaults`; `.bytes` applies to fixed args, options fields, and the return value; options fields are keyword-only by default, or positional-or-keyword in declaration order with `.options_positional = true` | Inherits the receiver rules; rejected on properties and fixed-arity dunders |
 
 Notes:
 
@@ -712,28 +715,36 @@ property handlers.
 
 - The trailing Python-visible handler parameter must be a named (non-tuple)
   struct; its non-`comptime` fields become keyword-only Python arguments in
-  declaration order. An empty options struct is allowed.
+  declaration order, or positional-or-keyword parameters in declaration order
+  when `.options_positional = true`. An empty options struct is allowed.
 - `.args` describes only the fixed parameters before the options struct, and
   `.defaults` applies only to those fixed parameters. `.args` still supports
   `/`, `*`, `*args`, and `**kwargs` for fixed parameters, and `.defaults`
   continues to map to trailing fixed parameters.
 - A fixed `**kwargs` capture receives only keywords that match neither a fixed
-  parameter nor an options field. Extra positional arguments always belong to a
-  fixed `*args` capture (when present), never to options fields.
+  parameter nor an options field. In keyword-only mode extra positional
+  arguments always belong to a fixed `*args` capture (when present), never to
+  options fields; in positional mode fixed positional parameters are filled
+  first, then options fields, and only remaining positionals go to `*args`.
 - Options field names must be valid Python identifiers and cannot duplicate a
   fixed parameter name; duplicates are compile errors. Missing required fields
-  raise `TypeError: missing required keyword argument '...'`; unknown keywords
-  raise `TypeError: unexpected keyword argument '...'` unless captured by
-  `**kwargs`.
+  raise `TypeError: missing required keyword argument '...'` in keyword-only
+  mode and `TypeError: missing required argument '...'` in positional mode;
+  unknown keywords raise `TypeError: unexpected keyword argument '...'` unless
+  captured by the fixed `**kwargs`.
 - Options fields support the normal `fromPy` conversions (scalars, optionals,
-  nested named structs from dicts, tuple structs, fixed arrays, and supported
-  wrapper types). Pointer/reference fields other than `[]const u8`/`[:0]const u8`,
-  non-byte slices requiring an allocator, and unsupported wrapper types are
-  compile errors naming the field. `comptime` fields are skipped.
+  `py.Maybe(T)` omitted-vs-`None` sentinels, nested named structs from dicts,
+  tuple structs, fixed arrays, and supported wrapper types).
+  Pointer/reference fields other than `[]const u8`/`[:0]const u8`, non-byte
+  slices requiring an allocator, and unsupported wrapper types are compile
+  errors naming the field. `comptime` fields are skipped.
 - Optional fields without an explicit Zig default default to `None`; explicit
-  `None` maps to `null` even when the field has a non-null default. Generated
-  stubs render options fields as keyword-only parameters with annotations and
-  defaults from the struct.
+  `None` maps to `null` even when the field has a non-null default. A
+  `py.Maybe(T)` field without a default instead maps omission to `.unset` and
+  explicit `None` to `.none`, even when a Zig default `.value(...)` is present.
+  Generated stubs render options fields as keyword-only parameters by default,
+  or positional-or-keyword parameters with `.options_positional = true`, with
+  annotations and defaults from the struct.
 
 ### Default argument values
 
@@ -820,6 +831,86 @@ Optional parameters without a default keep their existing behavior: omitting
 them passes `null`. The same distinction applies to enum, bytes, and tuple
 defaults: an omitted argument uses the default, while an explicitly passed
 `None` maps an optional parameter to `null`.
+
+### Omitted vs explicit `None`: `py.Maybe(T)`
+
+Optional `?T` parameters collapse an omitted argument and an explicit Python
+`None` into the same Zig `null`. To distinguish both from a supplied value,
+use the opt-in three-state `py.Maybe(T)` type (and the exported `py.Unset` /
+`py.unset` sentinel):
+
+```zig
+const ConnectOptions = struct {
+    server_name: py.Maybe([]const u8),           // omitted -> .unset
+    trust: py.Maybe(py.Object),                  // explicit None -> .none
+    timeout: py.Maybe(f64) = .{ .value = 30.0 }, // omitted -> .value(30.0)
+};
+
+fn connect(server_name: py.Maybe([]const u8), opts: ConnectOptions) void {
+    switch (server_name) {
+        .unset => {},       // argument omitted
+        .none => {},        // explicit Python None
+        .value => |name| _ = name,
+    }
+    _ = opts;
+}
+```
+
+`py.Maybe(T)` is a tagged union with three states and small helpers:
+
+- `.unset`: argument not supplied (no default), or a manual conversion passed
+  a null object pointer.
+- `.none`: Python `None` was supplied explicitly.
+- `.value: T`: a non-`None` Python value converted to `T`.
+- Methods: `isUnset()`, `isNone()`, `get()`, `getOr(fallback)`,
+  `fromOptional(?T)`, and `toOptional()`. `get()`/`toOptional()` return `null`
+  for both `.unset` and `.none`.
+
+`py.Maybe(T)` works as a fixed binding parameter type, an options-struct field
+type, a return type, and with the manual conversion helpers:
+
+- Fixed parameters and options fields without a default accept omission: an
+  omitted argument produces `.unset`, explicit `None` produces `.none`, and
+  any other value produces `.value`. A `py.Maybe(T)` parameter or field is
+  optional-like for positional ordering (it may be omitted), just like `?T`.
+- With `.defaults`, omission applies the default: a non-`None` default
+  produces `.value(default)`, while `py.default(null)` produces `.none`.
+  Explicit Python `None` still produces `.none`. For options structs, a Zig
+  field default can be `.unset`, `.none`, or `.{ .value = ... }`; omitted uses
+  the field default while explicit `None` still produces `.none`.
+- `py.Maybe(py.Object)` is the clean replacement for the old `??py.Object`
+  non-null-default binder trick: `.value` holds a borrowed `py.Object` for any
+  non-`None` object, `.none` records explicit `None`, and `.unset` records
+  omission. Nested payloads convert through normal `fromPy` rules (for example
+  `py.Maybe(?[]const u8)` or `py.Maybe(py.Tuple)`).
+- Return values: `.unset` and `.none` convert to Python `None`, and `.value`
+  converts the payload through the normal return conversion. Generated stubs
+  render `py.Maybe(T)` as `T | None` (or `Any | None` for `py.Object`) with a
+  `= None` default when no explicit default is present; an options field
+  defaulted to `.value(x)` renders `= x`, while `.unset`/`.none` render
+  `= None`. Python stubs cannot express a three-state default, so the stub is
+  intentionally the same as an optional parameter.
+- Manual binders: `py.fromPy(py.Maybe(T), obj)` (also `fromPyBytes`,
+  `fromPyAlloc`, and `fromPyAllocBytes`) returns `.unset` when `obj` is `null`,
+  `.none` when `obj` is Python `None`, and `.value` for any other object.
+  `py.toPy(py.Maybe(T), value)` maps `.unset` and `.none` to Python `None` and
+  `.value` to the converted payload. `py.Maybe(T)` is a Zig-side type only; it
+  does not introduce a runtime sentinel object visible to Python.
+
+Limitations and notes:
+
+- Existing `?T` parameters/fields keep their two-state behavior; only types
+  explicitly written as `py.Maybe(T)` opt into omitted vs `None` tracking.
+- The payload `T` is normally non-optional. An optional payload such as
+  `py.Maybe(?[]const u8)` is accepted, but explicit `None` is still classified
+  as `.none` and non-`None` values become `.value`; code that wants a plain
+  two-state optional should use `?T`.
+- `py.Maybe(T)` is supported for fixed parameters, options fields, returns,
+  and public conversion helpers. Variadic capture types (`*args`/`**kwargs`)
+  and fixed-arity dunder slot arguments still use their existing types.
+- `comptime` options fields are skipped as usual; a `py.Maybe(T)` options
+  field with a Zig default must be written as a comptime value (`.unset`,
+  `.none`, or `.{ .value = ... }`).
 
 ### Variadic arguments and keyword-only parameters
 
@@ -928,17 +1019,21 @@ parameters.
 Field semantics:
 
 - Field names are passed as keywords and must be valid Python identifiers (and
-  not Python keywords).
+  not Python keywords). With `.options_positional = true` they are also
+  accepted positionally in declaration order, as described below.
 - Field types use the normal `fromPy` conversion rules, including nested
-  structs from dicts, tuple structs, arrays, optionals, strings, and wrapper
-  types. Pointer/reference fields (other than `[]const u8`/`[:0]const u8`),
-  non-byte slices requiring an allocator, and wrapper types unsupported by
-  `fromPy` are rejected at compile time with the field name.
+  structs from dicts, tuple structs, arrays, optionals, `py.Maybe(T)`, strings,
+  and wrapper types. Pointer/reference fields (other than
+  `[]const u8`/`[:0]const u8`), non-byte slices requiring an allocator, and
+  wrapper types unsupported by `fromPy` are rejected at compile time with the
+  field name.
 - Zig field defaults (`field: T = value`) become Python defaults and are used
   when the keyword is omitted. Fields without a default are required unless
-  their type is optional (`?T`): omitting an optional field without an explicit
-  default passes `null` (Python `None`). Explicitly passing `None` maps to
-  `null` for any optional field, including one with a non-null default.
+  their type is optional (`?T`) or `py.Maybe(T)`: omitting an optional field
+  without an explicit default passes `null` (Python `None`), while omitting a
+  `py.Maybe(T)` field produces `.unset`. Explicitly passing `None` maps to
+  `null` for any optional field, including one with a non-null default, and to
+  `.none` for a `py.Maybe(T)` field.
 - Unknown keywords are rejected with `TypeError: got unexpected keyword
   argument '...'` unless the fixed signature has a `**kwargs` capture; in that
   case the capture receives only keywords that matched neither fixed parameters
@@ -959,6 +1054,84 @@ fields are still keyword-only. Fixed-arity dunder slots (such as `__repr__`,
 Generated stubs render the options fields as keyword-only parameters after a
 `*` marker when one is needed, with annotations and defaults derived from the
 struct fields (optional fields without a default render as `= None`).
+
+#### Positional-or-keyword options fields (`.options_positional`)
+
+By default options fields are keyword-only. Set
+`MethodOptions.options_positional = true` alongside `.options_param = true`
+to make the same fields positional-or-keyword in declaration order:
+
+```zig
+const ConnectOptions = struct {
+    host: []const u8,
+    port: u16 = 5432,
+    server_name: ?[]const u8 = "default",
+    trust: bool = true,
+};
+
+fn connect(opts: ConnectOptions) !void {
+    _ = opts;
+}
+
+.connect = py.function(connect, .{
+    .options_param = true,
+    .options_positional = true,
+}),
+// Python signature:
+// def connect(host: str, port: int = 5432,
+//             server_name: str | None = "default",
+//             trust: bool = True) -> None
+```
+
+Callers can now use either form, including mixed positional and keyword
+arguments; duplicate values for a field raise `TypeError: got multiple values
+for argument '...'`:
+
+```python
+connect("localhost")                         # defaults
+connect("localhost", 5432, None, False)       # positional
+connect("localhost", port=6432, trust=False)  # mixed
+connect("localhost", host="other")            # TypeError: duplicate 'host'
+```
+
+Positional option fields are inserted into the Python signature after the
+fixed positional parameters and before any fixed `*`/`*args` keyword-only
+section or `**kwargs` capture. With `.args = &.{ "a", "*args", "b", "**kwargs" }`
+and options fields `tag = "tag"` and `count = 1`, the signature is
+`def f(a, tag="tag", count=1, *args, b=<default>, **kwargs)`: positional
+arguments fill `a`, then `tag`, then `count`, and any remaining positional
+values are captured by `*args` (as in Python). Keyword-only fixed parameters
+such as `b` stay keyword-only. With a bare `*` marker, options fields are
+inserted before the `*` and fixed keyword-only parameters after it remain
+keyword-only. When `.args` is omitted, fixed parameters remain positional-only
+(`arg0, /`) and options fields follow as positional-or-keyword parameters.
+
+Rules and interactions:
+
+- `.options_positional = true` requires `.options_param = true` and works with
+  the same binding forms as `.options_param`; properties and fixed-arity dunder
+  slots reject it at compile time.
+- Required/default/optional ordering follows Python's positional rules: a
+  required (non-optional, non-defaulted) fixed positional or options field may
+  not follow any optional or defaulted one; such a declaration is a compile
+  error (`optional or defaulted parameters must be trailing`). Optional `?T`
+  and `py.Maybe(T)` fields are defaultable, as are fields with a Zig default.
+  Keyword-only fixed parameters after `*`/`*args` are not part of this
+  positional ordering and may be required.
+- Missing required option fields in positional mode raise `TypeError: missing
+  required argument '...'` (keyword-only mode keeps `missing required keyword
+  argument '...'`). Passing too many positional arguments names the first
+  fixed keyword-only parameter when one exists, otherwise reports an argument
+  count error; extra positionals are captured by a fixed `*args` when present.
+- Fixed `.args` duplicate/positional-only/keyword-only rules are unchanged;
+  options field names still cannot duplicate fixed parameter names, and
+  `**kwargs` still receives only keywords matching neither fixed parameters
+  nor options fields.
+- Generated stubs place positional-or-keyword options fields in declaration
+  order without a preceding `*`, before any `*args`/`*` keyword-only section
+  and before `**kwargs`, with defaults and annotations derived from the struct
+  fields. Keyword-only mode remains the default when `.options_positional` is
+  `false` or omitted.
 
 ### Rich comparison bindings
 
