@@ -21,6 +21,13 @@ see [Customizing the generated Python and target matrix](publish.md#customizing-
 - `alloconda wheel-all` coordinates a build matrix across Python versions and
   platforms.
 
+Python 3.13+ headers select between multiple atomic-operation backends.
+Alloconda translates them with CPython's GCC builtin atomics
+(`_Py_USE_GCC_BUILTIN_ATOMICS=1`) because translate-c's Aro frontend cannot
+represent the C11 `_Atomic(void*)` helpers used by the fallback path on Darwin
+targets. This is automatic for macOS and Linux builds; older Python headers and
+ABI3 builds are unaffected.
+
 ## Fetch target headers
 
 For cross builds, fetch headers for the target Python version and platform:

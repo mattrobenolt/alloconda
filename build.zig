@@ -3,6 +3,8 @@ const Optimize = std.lang.Optimize;
 
 const Translator = @import("translate_c").Translator;
 
+const python_header = @import("src/python_header.zig");
+
 /// The alloconda package's own builder. Saved during `build` so helpers called
 /// from a consumer's build script can resolve alloconda's transitive
 /// dependencies.
@@ -40,43 +42,13 @@ fn setModuleNameOption(options: *std.Build.Step.Options, name: []const u8) void 
     options.addOption([]const u8, "module_name", name);
 }
 
-const python_header = "#define PY_SSIZE_T_CLEAN\n#include <Python.h>\n";
+const default_abi3_min_version = python_header.default_abi3_min_version;
 
-const default_abi3_min_version = "3.11";
-
-fn parseLimitedApiVersion(version: []const u8) u32 {
-    if (std.mem.startsWith(u8, version, "0x") or std.mem.startsWith(u8, version, "0X")) {
-        return std.fmt.parseInt(u32, version[2..], 16) catch
-            std.debug.panic("alloconda: invalid ABI3 version '{s}'", .{version});
-    }
-    const first_dot = std.mem.findScalar(u8, version, '.') orelse
-        std.debug.panic("alloconda: ABI3 version must be 'major.minor', got '{s}'", .{version});
-    const major = std.fmt.parseInt(u32, version[0..first_dot], 10) catch
-        std.debug.panic("alloconda: invalid ABI3 version '{s}'", .{version});
-    const rest = version[first_dot + 1 ..];
-    const minor_end = std.mem.findScalar(u8, rest, '.') orelse rest.len;
-    const minor = std.fmt.parseInt(u32, rest[0..minor_end], 10) catch
-        std.debug.panic("alloconda: invalid ABI3 version '{s}'", .{version});
-    if (major != 3) {
-        std.debug.panic("alloconda: ABI3 only supports Python 3, got '{s}'", .{version});
-    }
-    if (minor < 11) {
-        std.debug.panic("alloconda: ABI3 requires Python 3.11 or newer, got '{s}'", .{version});
-    }
-    return (major << 24) | (minor << 16);
-}
-
-fn pythonHeader(b: *std.Build, options: Options) []const u8 {
-    if (!options.abi3) return python_header;
-    const min_version = parseLimitedApiVersion(options.abi3_min_version);
-    return b.fmt(
-        "#define PY_SSIZE_T_CLEAN\n" ++
-            "#define Py_LIMITED_API 0x{X:0>8}\n" ++
-            "#define ALLOCONDA_ABI3 1\n" ++
-            "#define ALLOCONDA_ABI3_MIN_VERSION 0x{X:0>8}\n" ++
-            "#include <Python.h>\n",
-        .{ min_version, min_version },
-    );
+fn pythonHeader(b: *std.Build, target: std.Build.ResolvedTarget, options: Options) []const u8 {
+    return python_header.render(b.allocator, target.result.os.tag, .{
+        .abi3 = options.abi3,
+        .abi3_min_version = options.abi3_min_version,
+    });
 }
 
 /// Translate the Python headers for `target` into a Zig module named
@@ -91,7 +63,7 @@ fn createPythonModule(
         "alloconda: addPythonLibrary requires the alloconda dependency to be resolved first",
     );
     const translate_c = builder.dependency("translate_c", .{});
-    const header = b.addWriteFiles().add("python.h", pythonHeader(b, python));
+    const header = b.addWriteFiles().add("python.h", pythonHeader(b, target, python));
     const translator: Translator = .init(translate_c, .{
         .name = "python_c",
         .c_source_file = header,
@@ -108,6 +80,65 @@ fn pythonModule(b: *std.Build, mod: *std.Build.Module, python: Options) void {
     if (mod.import_table.get("python_c") == null) {
         mod.addImport("python_c", createPythonModule(b, target, optimize, python));
     }
+}
+
+// Minimal reproduction of CPython 3.13+ `cpython/pyatomic.h` selection. Without
+// `_Py_USE_GCC_BUILTIN_ATOMICS`, Darwin translation falls into the C11 `_Atomic`
+// branch that panics in Aro's `childType`/`castToPointer`.
+const pyatomic_fixture_header =
+    \\#include <stdatomic.h>
+    \\typedef int alloconda_fixture_probe_marker;
+    \\#if !defined(_Py_USE_GCC_BUILTIN_ATOMICS)
+    \\#  if defined(__GNUC__) && (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 8))
+    \\#    define _Py_USE_GCC_BUILTIN_ATOMICS 1
+    \\#  elif defined(__clang__)
+    \\#    if __has_builtin(__atomic_load)
+    \\#      define _Py_USE_GCC_BUILTIN_ATOMICS 1
+    \\#    endif
+    \\#  endif
+    \\#endif
+    \\#if _Py_USE_GCC_BUILTIN_ATOMICS
+    \\static inline void *_Py_atomic_load_ptr_acquire(const void *obj) {
+    \\  return (void *)__atomic_load_n((void *const *)obj, __ATOMIC_ACQUIRE);
+    \\}
+    \\#else
+    \\static inline void *_Py_atomic_load_ptr_acquire(const void *obj) {
+    \\  return atomic_load_explicit((const _Atomic(void *)*)obj, memory_order_acquire);
+    \\}
+    \\#endif
+;
+
+const pyatomic_fixture_probe =
+    \\const c = @import("python_c");
+    \\export fn allocondaFixtureProbe() c.alloconda_fixture_probe_marker {
+    \\    return 0;
+    \\}
+;
+
+/// Compile a Darwin-target probe importing a fixture `Python.h` to ensure
+/// header rendering never selects the Aro-incompatible C11 atomic path.
+fn addPythonHeaderTranslationTest(b: *std.Build, test_step: *std.Build.Step, optimize: Optimize) void {
+    const files = b.addWriteFiles();
+    const fixture = files.add("fixture/Python.h", pyatomic_fixture_header);
+    const probe_source = files.add("probe.zig", pyatomic_fixture_probe);
+    const darwin_target = b.resolveTargetQuery(.{
+        .cpu_arch = .aarch64,
+        .os_tag = .macos,
+    });
+    const python_c = createPythonModule(b, darwin_target, optimize, .{
+        .include_path = fixture.dirname(),
+    });
+    const probe_module = b.createModule(.{
+        .root_source_file = probe_source,
+        .target = darwin_target,
+        .optimize = optimize,
+    });
+    probe_module.addImport("python_c", python_c);
+    const probe = b.addObject(.{
+        .name = "python-header-probe",
+        .root_module = probe_module,
+    });
+    test_step.dependOn(&probe.step);
 }
 
 pub fn build(b: *std.Build) void {
@@ -134,8 +165,19 @@ pub fn build(b: *std.Build) void {
     const mod_tests = b.addTest(.{ .root_module = mod });
     const run_mod_tests = b.addRunArtifact(mod_tests);
 
+    const python_header_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/python_header.zig"),
+            .target = b.graph.host,
+            .optimize = optimize,
+        }),
+    });
+    const run_python_header_tests = b.addRunArtifact(python_header_tests);
+
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&run_mod_tests.step);
+    test_step.dependOn(&run_python_header_tests.step);
+    addPythonHeaderTranslationTest(b, test_step, optimize);
 }
 
 pub const Options = struct {

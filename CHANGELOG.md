@@ -29,6 +29,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Cross-compiling macOS wheels against Python 3.13–3.15 headers no longer
+  panics in translate-c/Aro while translating `cpython/pyatomic.h`. Generated
+  headers now define `_Py_USE_GCC_BUILTIN_ATOMICS=1` for non-Windows targets,
+  selecting CPython's GCC builtin atomics instead of the C11 `_Atomic` path
+  that Aro cannot lower
+  ([#74](https://github.com/mattrobenolt/alloconda/issues/74)).
 - Always include the wheel `RECORD` file's own `<dist-info>/RECORD,,` entry with
   an empty hash and size in emitted wheel `RECORD` files, keeping entries
   deterministically sorted, for CLI, PEP 517, and editable wheel builds. This
