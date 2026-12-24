@@ -23,8 +23,9 @@ complete:
   objects, richer conversions, Python memory allocators, error mapping, and
   typed IO adapters.
 - Method call handling covers default argument values (`py.default` /
-  `.defaults`), positional-only (`/`) and keyword-only (`*`) markers,
-  `*args`/`**kwargs` capture, and struct-based options parameters. Classes
+  `.defaults`) including bytes, enum, and tuple literals, positional-only (`/`)
+  and keyword-only (`*`) markers, `*args`/`**kwargs` capture, and struct-based
+  options parameters. Classes
   support `__repr__`, `__str__`, `__hash__`, equality and rich comparisons
   returning `?bool` for `NotImplemented`, and dynamic error messages via
   `py.raise`/`py.raiseFmt`.
@@ -55,8 +56,11 @@ complete:
   ([#65](https://github.com/mattrobenolt/alloconda/issues/65)),
   overflow-checked integer extraction
   ([#66](https://github.com/mattrobenolt/alloconda/issues/66)), traverse-hook
-  aliases ([#67](https://github.com/mattrobenolt/alloconda/issues/67)), typed
-  IO adapters ([#47](https://github.com/mattrobenolt/alloconda/issues/47)),
+  aliases ([#67](https://github.com/mattrobenolt/alloconda/issues/67)) and
+  higher-level `py.Visitor` traverse hooks
+  ([#71](https://github.com/mattrobenolt/alloconda/issues/71)), extended
+  default literals ([#63](https://github.com/mattrobenolt/alloconda/issues/63)),
+  typed IO adapters ([#47](https://github.com/mattrobenolt/alloconda/issues/47)),
   generated stub precision
   ([#59](https://github.com/mattrobenolt/alloconda/issues/59)), and nested
   submodules ([#27](https://github.com/mattrobenolt/alloconda/issues/27)) have
@@ -155,6 +159,14 @@ All issues assigned to the `0.1.0` milestone landed in or before `0.1.0`:
 - Traverse-hook aliases
   ([#67](https://github.com/mattrobenolt/alloconda/issues/67)):
   `py.VisitProc` and `py.VisitArg`.
+- Extended default-value literals
+  ([#63](https://github.com/mattrobenolt/alloconda/issues/63)): `py.default`
+  supports bytes, Zig enums (as Python `str` tag names), and tuple literals.
+- Higher-level traverse-hook API
+  ([#71](https://github.com/mattrobenolt/alloconda/issues/71)): `py.Visitor`
+  with `visit`/`visitOptional` and `visitOrError`/`visitOptionalOrError`
+  methods plus alternate `bool` / `py.VisitError!void` hook forms, while the
+  raw `py.VisitProc`/`py.VisitArg` signature remains compatible.
 - Stabilization and documentation tasks
   ([#60](https://github.com/mattrobenolt/alloconda/issues/60),
   [#61](https://github.com/mattrobenolt/alloconda/issues/61),
@@ -217,10 +229,6 @@ guided by adoption and feedback:
   use, `__del__` finalization, and pickling classes with `__del__` or inline
   payloads. See
   [Packaging](build-backend.md#stable-abi-abi3-wheels).
-- Default-value literals: `py.default` covers `None` (`null`), boolean,
-  integer, float, and string literals; bytes, enum, and tuple literal defaults
-  ([#63](https://github.com/mattrobenolt/alloconda/issues/63)) are post-0.1.0
-  enhancements.
 - Interned names and fast method calls
   ([#68](https://github.com/mattrobenolt/alloconda/issues/68)): add
   `py.InternedName` plus object call-method helpers
@@ -232,12 +240,6 @@ guided by adoption and feedback:
   `List.setOwned(index, obj)` and `Tuple.setOwned(index, obj)` to transfer
   ownership into a container slot and avoid the extra incref/decref of `set()`
   plus `deinit()` in tight decoding loops; `set()` remains non-consuming.
-- Higher-level traverse-hook API
-  ([#71](https://github.com/mattrobenolt/alloconda/issues/71)): add a
-  `py.Visitor` wrapper with `visit`/`visitOptional` methods and a Zig-friendly
-  result, or an alternate hook shape, while keeping the raw signature
-  compatible; [#67](https://github.com/mattrobenolt/alloconda/issues/67) is the
-  0.1.0 minimum.
 - Positional-or-keyword options params and omitted-vs-`None` sentinel
   ([#72](https://github.com/mattrobenolt/alloconda/issues/72)): support
   preserving positional callers alongside options-struct fields, and provide a

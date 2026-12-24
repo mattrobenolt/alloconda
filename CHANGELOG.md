@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Extended method default literals for `py.default` / `py.DefaultValue`
+  ([#63](https://github.com/mattrobenolt/alloconda/issues/63)): byte defaults
+  via `py.defaultBytes(...)` (plus byte-array literals and existing
+  `.bytes = true` string defaults), Zig enum defaults mapped to Python `str`
+  tag names with matching `fromPy`/`toPy` enum conversions, and recursively
+  validated tuple literal defaults for tuple structs, fixed arrays, and
+  `py.Tuple`. Runtime materialization, options-struct field defaults, generated
+  stub defaults/annotations, and compile-time validation support the new
+  categories while preserving existing defaults and omitted-vs-explicit-`None`
+  behavior.
+- Higher-level GC traversal Visitor API for payload and module-state hooks
+  ([#71](https://github.com/mattrobenolt/alloconda/issues/71)): public
+  `py.Visitor` with bool `visit`/`visitOptional` methods and
+  `py.VisitError!void` `visitOrError`/`visitOptionalOrError` helpers, plus
+  compile-time validation for `fn (*State, py.Visitor) bool` and
+  `fn (*State, py.Visitor) py.VisitError!void` traverse hooks alongside the
+  existing raw `fn (*State, py.VisitProc, py.VisitArg) c_int` form.
+  `py.visit`/`py.visitOptional`/`py.VisitProc`/`py.VisitArg` remain supported.
+
 ### Fixed
 
 - Always include the wheel `RECORD` file's own `<dist-info>/RECORD,,` entry with

@@ -268,6 +268,7 @@ fn methodMeta(comptime field_name: []const u8, comptime spec: anytype) Method {
         options.module_state,
         name,
         options.options_param,
+        options.bytes,
     );
 
     const param_count = comptime paramCount(options, visible_types);
@@ -686,14 +687,7 @@ fn sentinelSlice(comptime value: [:0]const u8) []const u8 {
 // ============================================================================
 
 inline fn formatDefault(comptime value: DefaultValue) []const u8 {
-    return switch (value) {
-        .none => "None",
-        .boolean => |flag| if (flag) "True" else "False",
-        .int => |number| fmt.comptimePrint("{d}", .{number}),
-        .uint => |number| fmt.comptimePrint("{d}", .{number}),
-        .float => |number| stub_types.formatFloat(number),
-        .string => |text| stub_types.formatPythonString(text),
-    };
+    return formatDefaultWithBytes(types.Object, value, false);
 }
 
 fn defaultBytesMode(comptime T: type, comptime bytes: bool) bool {
@@ -704,22 +698,52 @@ fn defaultBytesMode(comptime T: type, comptime bytes: bool) bool {
     return T == []const u8 or T == [:0]const u8;
 }
 
+fn DefaultTupleElementType(comptime T: type, comptime index: usize) type {
+    const U = if (comptime @typeInfo(T) == .optional) @typeInfo(T).optional.child else T;
+    return switch (@typeInfo(U)) {
+        .@"struct" => |st| if (st.is_tuple and index < st.field_names.len)
+            st.field_types[index]
+        else
+            types.Object,
+        .array => |arr| if (index < arr.len) arr.child else types.Object,
+        else => types.Object,
+    };
+}
+
 inline fn formatDefaultWithBytes(
     comptime T: type,
     comptime value: DefaultValue,
     comptime bytes: bool,
 ) []const u8 {
-    return switch (value) {
-        .none => "None",
-        .boolean => |flag| if (flag) "True" else "False",
-        .int => |number| fmt.comptimePrint("{d}", .{number}),
-        .uint => |number| fmt.comptimePrint("{d}", .{number}),
-        .float => |number| stub_types.formatFloat(number),
-        .string => |text| if (defaultBytesMode(T, bytes))
-            stub_types.formatPythonBytes(text)
-        else
-            stub_types.formatPythonString(text),
-    };
+    comptime {
+        return switch (value) {
+            .none => "None",
+            .boolean => |flag| if (flag) "True" else "False",
+            .int => |number| fmt.comptimePrint("{d}", .{number}),
+            .uint => |number| fmt.comptimePrint("{d}", .{number}),
+            .float => |number| stub_types.formatFloat(number),
+            .string => |text| if (defaultBytesMode(T, bytes))
+                stub_types.formatPythonBytes(text)
+            else
+                stub_types.formatPythonString(text),
+            .bytes => |data| stub_types.formatPythonBytes(data),
+            .enum_literal => |name| stub_types.formatPythonString(name),
+            .tuple => |items| blk: {
+                var out: []const u8 = "(";
+                var count: usize = 0;
+                for (items, 0..) |item, i| {
+                    if (count > 0) out = fmt.comptimePrint("{s}, ", .{out});
+                    out = fmt.comptimePrint("{s}{s}", .{
+                        out,
+                        formatDefaultWithBytes(DefaultTupleElementType(T, i), item, bytes),
+                    });
+                    count += 1;
+                }
+                if (count == 1) break :blk fmt.comptimePrint("{s},)", .{out});
+                break :blk fmt.comptimePrint("{s})", .{out});
+            },
+        };
+    }
 }
 
 // ============================================================================
@@ -1522,4 +1546,27 @@ test "render emits nested submodule module types" {
     try std.testing.expect(leaf_index < deep_index);
     try std.testing.expect(deep_index < child_index);
     try std.testing.expect(child_index < attr_index);
+}
+
+test "default formatting supports bytes, enum, and tuples" {
+    try std.testing.expectEqualStrings("b\"hi\"", formatDefault(.{ .bytes = "hi" }));
+    try std.testing.expectEqualStrings("\"fast\"", formatDefault(.{ .enum_literal = "fast" }));
+    const items = [_]DefaultValue{
+        .{ .int = 1 },
+        .{ .string = "x" },
+        .{ .enum_literal = "fast" },
+    };
+    try std.testing.expectEqualStrings(
+        "(1, \"x\", \"fast\")",
+        formatDefault(.{ .tuple = &items }),
+    );
+    const one = [_]DefaultValue{.{ .int = 7 }};
+    try std.testing.expectEqualStrings("(7,)", formatDefault(.{ .tuple = &one }));
+    const none: []const DefaultValue = &.{};
+    try std.testing.expectEqualStrings("()", formatDefault(.{ .tuple = none }));
+    const byte_items = [_]DefaultValue{ .{ .string = "a" }, .{ .bytes = "b" } };
+    try std.testing.expectEqualStrings(
+        "(b\"a\", b\"b\")",
+        formatDefaultWithBytes(struct { []const u8, []const u8 }, .{ .tuple = &byte_items }, true),
+    );
 }

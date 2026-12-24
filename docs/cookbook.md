@@ -208,14 +208,11 @@ const StreamState = struct {
         self.teardown();
     }
 
-    pub fn traverse(self: *StreamState, visit: py.VisitProc, arg: py.VisitArg) c_int {
-        const rc = py.visitOptional(self.loop, visit, arg);
-        if (rc != 0) return rc;
-        const rc2 = py.visitOptional(self.future, visit, arg);
-        if (rc2 != 0) return rc2;
-        const rc3 = py.visitOptional(self.timer, visit, arg);
-        if (rc3 != 0) return rc3;
-        return py.visitOptional(self.socket, visit, arg);
+    pub fn traverse(self: *StreamState, visitor: py.Visitor) bool {
+        return visitor.visitOptional(self.loop) and
+            visitor.visitOptional(self.future) and
+            visitor.visitOptional(self.timer) and
+            visitor.visitOptional(self.socket);
     }
 
     pub fn clear(self: *StreamState) void {
@@ -385,9 +382,9 @@ map until `remove_reader`/`remove_writer`, and `call_later` stores `_on_timer`
 in the loop's timer heap until it fires or `cancel()` is called. If the payload
 also owns the loop, Future, timer handle, or socket, the result is the cycle
 `loop -> bound method -> self -> payload -> loop`. Reference counting cannot
-break it. Implement payload `traverse` and `clear` with `py.visitOptional` and
-`py.clearOptional` (as shown) so the cyclic GC can see and break the payload's
-owned references; without hooks, payload fields are invisible to GC and the
+break it. Implement payload `traverse` and `clear` with `py.Visitor` /
+`py.visitOptional` and `py.clearOptional` (as shown) so the cyclic GC can see
+and break the payload's owned references; without hooks, payload fields are invisible to GC and the
 loop/callback/instance cycle can survive until the loop is closed.
 
 GC hooks are necessary but not sufficient for timely cleanup: a running loop is
@@ -446,12 +443,11 @@ const State = struct {
         py.clearOptional(&self.owner);
     }
 
-    pub fn traverse(self: *State, visit: py.VisitProc, arg: py.VisitArg) c_int {
+    pub fn traverse(self: *State, visitor: py.Visitor) bool {
         if (self.stream) |stream| {
-            const rc = py.visit(stream.obj, visit, arg);
-            if (rc != 0) return rc;
+            if (!visitor.visit(stream.obj)) return false;
         }
-        return py.visitOptional(self.owner, visit, arg);
+        return visitor.visitOptional(self.owner);
     }
 
     pub fn clear(self: *State) void {
@@ -476,11 +472,15 @@ before releasing the old reference (`Py_CLEAR`/`Py_SETREF` order) with
 `py.clearOptional` so a reentrant `__del__` cannot observe a dangling field;
 `clear` and `deinit` must never release borrowed references. If
 `traverse`/`clear` are present the class is GC-tracked on every supported Python
-version, including 3.11, and `traverse` must visit every owned Python reference
-with `py.visit`/`py.visitOptional` and propagate a nonzero result. A payload
-holding Python references needs both `deinit` and `traverse`/`clear`;
-`traverse`/`clear` without `deinit` leaks on ordinary deallocation, while
-`deinit` without `traverse`/`clear` leaves cycles hidden from GC.
+version, including 3.11, and `traverse` must visit every owned Python reference.
+Use `py.Visitor` (`visitor.visit`/`visitor.visitOptional` returning `bool`, or
+`try visitor.visitOrError`/`visitOptionalOrError` in a
+`py.VisitError!void`-returning hook); the raw
+`fn (*State, py.VisitProc, py.VisitArg) c_int` form with
+`py.visit`/`py.visitOptional` remains supported. A payload holding Python
+references needs both `deinit` and `traverse`/`clear`; `traverse`/`clear`
+without `deinit` leaks on ordinary deallocation, while `deinit` without
+`traverse`/`clear` leaves cycles hidden from GC.
 
 ## Error handling patterns
 

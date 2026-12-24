@@ -55,6 +55,35 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
         .args = &.{"value"},
         .defaults = &.{py.default(11)},
     }),
+    .defaults_enum = py.function(defaultsEnum, .{
+        .doc = "Return enum tag names with enum defaults, preserving explicit None",
+        .args = &.{ "mode", "optional_mode" },
+        .defaults = &.{ py.default(DefaultMode.fast), py.default(DefaultMode.slow) },
+    }),
+    .defaults_bytes = py.function(defaultsBytes, .{
+        .doc = "Return bytes wrapper arguments with explicit bytes defaults",
+        .args = &.{ "data", "optional_data" },
+        .defaults = &.{ py.defaultBytes("fallback\x00\xff"), py.defaultBytes("opt") },
+    }),
+    .defaults_tuple = py.function(defaultsTuple, .{
+        .doc = "Return a tuple default unchanged",
+        .args = &.{"pair"},
+        .defaults = &.{py.default(.{ 1, "x" })},
+    }),
+    .defaults_nested_tuple = py.function(defaultsNestedTuple, .{
+        .doc = "Return a nested tuple default with an optional element",
+        .args = &.{"value"},
+        .defaults = &.{py.default(.{ .{ 2, "n" }, null })},
+    }),
+    .defaults_optional_tuple = py.function(defaultsOptionalTuple, .{
+        .doc = "Return an optional tuple default or None when explicitly passed None",
+        .args = &.{"pair"},
+        .defaults = &.{py.default(.{ 1, "x" })},
+    }),
+    .options_extended = py.function(optionsExtended, .{
+        .doc = "Exercise options struct enum, tuple, and string defaults",
+        .options_param = true,
+    }),
 
     // Variadic capture and keyword-only signatures
     .varargs_collect = py.function(varargsCollect, .{
@@ -627,6 +656,46 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .get_gc_clear_count = py.function(getGcClearCount, .{ .doc = "Return GC payload clear call count" }),
     .get_gc_deinit_count = py.function(getGcDeinitCount, .{ .doc = "Return GC payload deinit call count" }),
     .reset_gc_counts = py.function(resetGcCounts, .{ .doc = "Reset GC payload counters" }),
+    .get_visitor_gc_init_count = py.function(
+        getVisitorGcInitCount,
+        .{ .doc = "Return Visitor<bool> GC payload init call count" },
+    ),
+    .get_visitor_gc_traverse_count = py.function(
+        getVisitorGcTraverseCount,
+        .{ .doc = "Return Visitor<bool> GC payload traverse call count" },
+    ),
+    .get_visitor_gc_clear_count = py.function(
+        getVisitorGcClearCount,
+        .{ .doc = "Return Visitor<bool> GC payload clear call count" },
+    ),
+    .get_visitor_gc_deinit_count = py.function(
+        getVisitorGcDeinitCount,
+        .{ .doc = "Return Visitor<bool> GC payload deinit call count" },
+    ),
+    .reset_visitor_gc_counts = py.function(
+        resetVisitorGcCounts,
+        .{ .doc = "Reset Visitor<bool> GC payload counters" },
+    ),
+    .get_visitor_err_init_count = py.function(
+        getVisitorErrInitCount,
+        .{ .doc = "Return Visitor error-hook GC payload init call count" },
+    ),
+    .get_visitor_err_traverse_count = py.function(
+        getVisitorErrTraverseCount,
+        .{ .doc = "Return Visitor error-hook GC payload traverse call count" },
+    ),
+    .get_visitor_err_clear_count = py.function(
+        getVisitorErrClearCount,
+        .{ .doc = "Return Visitor error-hook GC payload clear call count" },
+    ),
+    .get_visitor_err_deinit_count = py.function(
+        getVisitorErrDeinitCount,
+        .{ .doc = "Return Visitor error-hook GC payload deinit call count" },
+    ),
+    .reset_visitor_err_counts = py.function(
+        resetVisitorErrCounts,
+        .{ .doc = "Reset Visitor error-hook GC payload counters" },
+    ),
     .get_newpayload_deinit_count = py.function(
         getNewPayloadDeinitCount,
         .{ .doc = "Return custom __new__ payload deinit call count" },
@@ -848,6 +917,12 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
         .defaults = &.{py.default("fallback")},
         .bytes = true,
     }),
+    .binary_explicit_default = py.function(binaryExplicitDefault, .{
+        .doc = "Return an explicit bytes-literal default using the opt-in bytes mapping",
+        .args = &.{"data"},
+        .defaults = &.{py.defaultBytes("explicit\x00\xff")},
+        .bytes = true,
+    }),
     .binary_options_echo = py.function(binaryOptionsEcho, .{
         .doc = "Round-trip options fields with the opt-in bytes mapping",
         .options_param = true,
@@ -906,6 +981,8 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .StubPrecisionBox = StubPrecisionBox,
     .LifecycleBox = LifecycleBox,
     .GcBox = GcBox,
+    .VisitorGcBox = VisitorGcBox,
+    .VisitorErrBox = VisitorErrBox,
     .IntBox = IntBox,
     .NewPayloadBox = NewPayloadBox,
     .DefaultsBox = DefaultsBox,
@@ -2668,6 +2745,43 @@ fn noPayloadReceiverRead(_: *DirectState) i64 {
     return 0;
 }
 
+const DefaultMode = enum { fast, slow };
+const DefaultPair = struct { i64, []const u8 };
+const DefaultNested = struct { DefaultPair, ?i64 };
+
+const ExtendedDefaultsOptions = struct {
+    mode: DefaultMode = .fast,
+    pair: DefaultPair = .{ 1, "x" },
+    data: []const u8 = "default",
+};
+
+fn defaultsEnum(mode: DefaultMode, optional_mode: ?DefaultMode) !py.OwnedTuple {
+    return py.Tuple.from(.{
+        @tagName(mode),
+        if (optional_mode) |value| @tagName(value) else null,
+    });
+}
+
+fn defaultsBytes(data: py.Bytes, optional_data: ?py.Bytes) !py.OwnedTuple {
+    return py.Tuple.from(.{ data, optional_data });
+}
+
+fn defaultsTuple(pair: DefaultPair) DefaultPair {
+    return pair;
+}
+
+fn defaultsNestedTuple(value: DefaultNested) DefaultNested {
+    return value;
+}
+
+fn defaultsOptionalTuple(pair: ?DefaultPair) ?DefaultPair {
+    return pair;
+}
+
+fn optionsExtended(opts: ExtendedDefaultsOptions) ExtendedDefaultsOptions {
+    return opts;
+}
+
 // Class with default argument values on __init__, methods, classmethod, and
 // staticmethod.
 const DefaultsBox = py.Class("DefaultsBox", "Class exercising default argument values.", .{
@@ -3339,6 +3453,158 @@ fn resetGcCounts() void {
     gc_init_count = 0;
     gc_clear_count = 0;
     gc_deinit_count = 0;
+}
+
+// ============================================================================
+// Higher-level Visitor traverse hooks (bool and error-returning forms)
+// ============================================================================
+
+var visitor_gc_init_count: usize = 0;
+var visitor_gc_traverse_count: usize = 0;
+var visitor_gc_clear_count: usize = 0;
+var visitor_gc_deinit_count: usize = 0;
+
+const VisitorGcState = struct {
+    ref: ?py.OwnedObject = null,
+
+    pub fn init(self: *VisitorGcState) void {
+        self.ref = null;
+        visitor_gc_init_count += 1;
+    }
+
+    pub fn deinit(self: *VisitorGcState) void {
+        py.clearOptional(&self.ref);
+        visitor_gc_deinit_count += 1;
+        self.* = undefined;
+    }
+
+    pub fn traverse(self: *VisitorGcState, visitor: py.Visitor) bool {
+        visitor_gc_traverse_count += 1;
+        return visitor.visitOptional(self.ref);
+    }
+
+    pub fn clear(self: *VisitorGcState) void {
+        py.clearOptional(&self.ref);
+        visitor_gc_clear_count += 1;
+    }
+};
+
+// py.Class returns a type; ziglint cannot see through the .withPayload call.
+// ziglint-ignore: Z006
+const VisitorGcBox: type = py.BaseClass("VisitorGcBox", "Class with a Visitor<bool> GC payload hook.", .{
+    .set_ref = py.method(visitorGcBoxSetRef, .{ .doc = "Store an owned Python reference", .args = &.{"value"} }),
+    .get_ref = py.method(visitorGcBoxGetRef, .{ .doc = "Return the stored Python reference or None" }),
+}).withPayload(VisitorGcState);
+
+fn visitorGcBoxSetRef(self: py.Object, value: py.Object) !void {
+    const state = try VisitorGcBox.payloadFrom(self);
+    const next = value.incref();
+    const old = state.ref;
+    state.ref = next;
+    if (old) |obj| obj.deinit();
+}
+
+fn visitorGcBoxGetRef(self: py.Object) !?py.OwnedObject {
+    const state = try VisitorGcBox.payloadFrom(self);
+    if (state.ref) |obj| return obj.incref();
+    return null;
+}
+
+fn getVisitorGcInitCount() usize {
+    return visitor_gc_init_count;
+}
+
+fn getVisitorGcTraverseCount() usize {
+    return visitor_gc_traverse_count;
+}
+
+fn getVisitorGcClearCount() usize {
+    return visitor_gc_clear_count;
+}
+
+fn getVisitorGcDeinitCount() usize {
+    return visitor_gc_deinit_count;
+}
+
+fn resetVisitorGcCounts() void {
+    visitor_gc_init_count = 0;
+    visitor_gc_traverse_count = 0;
+    visitor_gc_clear_count = 0;
+    visitor_gc_deinit_count = 0;
+}
+
+var visitor_err_init_count: usize = 0;
+var visitor_err_traverse_count: usize = 0;
+var visitor_err_clear_count: usize = 0;
+var visitor_err_deinit_count: usize = 0;
+
+const VisitorErrState = struct {
+    ref: ?py.OwnedObject = null,
+
+    pub fn init(self: *VisitorErrState) void {
+        self.ref = null;
+        visitor_err_init_count += 1;
+    }
+
+    pub fn deinit(self: *VisitorErrState) void {
+        py.clearOptional(&self.ref);
+        visitor_err_deinit_count += 1;
+        self.* = undefined;
+    }
+
+    pub fn traverse(self: *VisitorErrState, visitor: py.Visitor) py.VisitError!void {
+        visitor_err_traverse_count += 1;
+        try visitor.visitOptionalOrError(self.ref);
+    }
+
+    pub fn clear(self: *VisitorErrState) void {
+        py.clearOptional(&self.ref);
+        visitor_err_clear_count += 1;
+    }
+};
+
+// py.Class returns a type; ziglint cannot see through the .withPayload call.
+// ziglint-ignore: Z006
+const VisitorErrBox: type = py.BaseClass("VisitorErrBox", "Class with a Visitor error-returning GC payload hook.", .{
+    .set_ref = py.method(visitorErrBoxSetRef, .{ .doc = "Store an owned Python reference", .args = &.{"value"} }),
+    .get_ref = py.method(visitorErrBoxGetRef, .{ .doc = "Return the stored Python reference or None" }),
+}).withPayload(VisitorErrState);
+
+fn visitorErrBoxSetRef(self: py.Object, value: py.Object) !void {
+    const state = try VisitorErrBox.payloadFrom(self);
+    const next = value.incref();
+    const old = state.ref;
+    state.ref = next;
+    if (old) |obj| obj.deinit();
+}
+
+fn visitorErrBoxGetRef(self: py.Object) !?py.OwnedObject {
+    const state = try VisitorErrBox.payloadFrom(self);
+    if (state.ref) |obj| return obj.incref();
+    return null;
+}
+
+fn getVisitorErrInitCount() usize {
+    return visitor_err_init_count;
+}
+
+fn getVisitorErrTraverseCount() usize {
+    return visitor_err_traverse_count;
+}
+
+fn getVisitorErrClearCount() usize {
+    return visitor_err_clear_count;
+}
+
+fn getVisitorErrDeinitCount() usize {
+    return visitor_err_deinit_count;
+}
+
+fn resetVisitorErrCounts() void {
+    visitor_err_init_count = 0;
+    visitor_err_traverse_count = 0;
+    visitor_err_clear_count = 0;
+    visitor_err_deinit_count = 0;
 }
 
 // ============================================================================
@@ -4989,6 +5255,10 @@ fn binaryStructEcho(value: BytesStruct) BytesStruct {
 }
 
 fn binaryDefault(data: []const u8) []const u8 {
+    return data;
+}
+
+fn binaryExplicitDefault(data: []const u8) []const u8 {
     return data;
 }
 

@@ -120,14 +120,17 @@ The binding library covers the common shape of a CPython extension:
 - PEP 489 multi-phase module initialization with opt-in per-module state and
   lifecycle/GC cleanup hooks (`Module.withState`, `.module_state`,
   `py.moduleState`).
-- Method signatures with default argument values (`py.default` / `.defaults`),
-  positional-only (`/`) and keyword-only (`*`) markers, `*args`/`**kwargs`
-  capture, and struct-based options parameters (`options_param`).
+- Method signatures with default argument values (`py.default` / `.defaults`)
+  including bytes, enum, and tuple literals, positional-only (`/`) and
+  keyword-only (`*`) markers, `*args`/`**kwargs` capture, and struct-based
+  options parameters (`options_param`).
 - Object call and inspection helpers: keyword calls (`Object.callKw` /
   `Object.callMethodKw`), runtime type checks (`Object.isInstance`),
   overflow-checked integer extraction (`Object.asI64Overflow` /
-  `py.Long.asI64Overflow`), and public `py.VisitProc`/`py.VisitArg`
-  traverse-hook aliases.
+  `py.Long.asI64Overflow`), public `py.VisitProc`/`py.VisitArg`
+  traverse-hook aliases, and the higher-level `py.Visitor` API with
+  `visit`/`visitOptional` and `visitOrError`/`visitOptionalOrError` helpers for
+  `bool` / `py.VisitError!void` traverse hooks.
 - Classes with `py.Class` and subclassable `py.BaseClass`, including `__init__`,
   `__new__`, `__del__`, `__repr__`, `__str__`, `__hash__`, equality and rich
   comparisons (`__eq__` through `__ge__`, with `?bool` for `NotImplemented`),
@@ -138,7 +141,8 @@ The binding library covers the common shape of a CPython extension:
   (`.withNoDict()` / `.withSlots()`).
 - Inline payload storage for per-instance Zig state, with typed `payloadFrom`
   accessors, `*Payload` receivers, and optional `init`/`deinit`/`traverse`/`clear`
-  lifecycle and GC hooks.
+  lifecycle and GC hooks (`py.Visitor` bool/error hooks and raw
+  `py.VisitProc`/`py.VisitArg` signatures).
 - Conversions for booleans, integers, floats, optional types, strings
   (`[]const u8`), Zig tuple structs, fixed arrays, returned non-byte slices,
   and named structs ↔ dicts, plus `py.fromPyAlloc` for allocator-owned slices,
@@ -215,11 +219,13 @@ and traverse-hook aliases
 [#66](https://github.com/mattrobenolt/alloconda/issues/66),
 [#67](https://github.com/mattrobenolt/alloconda/issues/67)), with stubgen
 coexistence documentation under
-[#70](https://github.com/mattrobenolt/alloconda/issues/70) and performance and
-ergonomics follow-ups after 0.1.0
+[#70](https://github.com/mattrobenolt/alloconda/issues/70). Extended default
+literals ([#63](https://github.com/mattrobenolt/alloconda/issues/63)) and the
+higher-level `py.Visitor` traversal API
+([#71](https://github.com/mattrobenolt/alloconda/issues/71)) have also landed,
+leaving performance and ergonomics follow-ups
 ([#68](https://github.com/mattrobenolt/alloconda/issues/68),
 [#69](https://github.com/mattrobenolt/alloconda/issues/69),
-[#71](https://github.com/mattrobenolt/alloconda/issues/71),
 [#72](https://github.com/mattrobenolt/alloconda/issues/72)).
 
 ## Current gaps
@@ -286,10 +292,6 @@ adoption and feedback:
   documented limited-API limitations apply to direct `py.c`/`py.ffi.c` use,
   `__del__` finalization, and pickling classes with `__del__` or inline
   payloads. See [Packaging](build-backend.md#stable-abi-abi3-wheels).
-- Default-value literals: `py.default` covers `None`, boolean, integer, float,
-  and string literals; bytes, enum, and tuple literal defaults
-  ([#63](https://github.com/mattrobenolt/alloconda/issues/63)) are post-0.1.0
-  enhancements.
 - Interned names and fast method calls
   ([#68](https://github.com/mattrobenolt/alloconda/issues/68)): add
   `py.InternedName` and fast call-method helpers to avoid per-call Python
@@ -299,11 +301,6 @@ adoption and feedback:
   `List.setOwned`/`Tuple.setOwned` to transfer ownership into a container slot
   and avoid extra incref/decref pairs in tight decoding loops; `set()` remains
   non-consuming.
-- Higher-level traverse-hook API
-  ([#71](https://github.com/mattrobenolt/alloconda/issues/71)): add a
-  `py.Visitor` wrapper or alternate Zig-friendly hook shape while keeping the
-  raw signature compatible; [#67](https://github.com/mattrobenolt/alloconda/issues/67)
-  is the 0.1.0 minimum.
 - Positional-or-keyword options params and omitted-vs-`None` sentinel
   ([#72](https://github.com/mattrobenolt/alloconda/issues/72)): support
   preserving positional callers alongside options-struct fields, and provide a
@@ -328,7 +325,7 @@ the latest PyO3 or maturin releases.
 | Cross-compilation | Supported through maturin workflows and external toolchains, including Zig via `--zig` | Built into the build path with Zig targets, translated Python headers, and fetched python-build-standalone headers |
 | Argument handling | Defaults, keyword-only and positional-only parameters, and `*args`/`**kwargs` via signatures | Defaults (`py.default`/`.defaults`), `/` and `*` markers, `*args`/`**kwargs`, and struct-based options parameters; positional-or-keyword options and an omitted-vs-`None` sentinel ([#72](https://github.com/mattrobenolt/alloconda/issues/72)) are post-0.1.0 |
 | Calling Python objects | Safe call, type, and extraction APIs throughout PyO3 | Keyword call helpers (`Object.callKw`/`callMethodKw`, [#64](https://github.com/mattrobenolt/alloconda/issues/64)), arbitrary runtime `isInstance` ([#65](https://github.com/mattrobenolt/alloconda/issues/65)), and overflow-checked integer extraction ([#66](https://github.com/mattrobenolt/alloconda/issues/66)); interned names and fast method-call helpers ([#68](https://github.com/mattrobenolt/alloconda/issues/68)) are post-0.1.0 |
-| Classes and memory | `#[pyclass]` types with Python GC integration | `py.Class`/`py.BaseClass`, inline payloads, no-dict/slots layouts (`.withNoDict()`/`.withSlots()`), lifecycle/GC hooks, buffer slots, Python memory-domain allocators, and traverse-hook aliases (`py.VisitProc`/`py.VisitArg`, [#67](https://github.com/mattrobenolt/alloconda/issues/67)); consuming `setOwned` setters ([#69](https://github.com/mattrobenolt/alloconda/issues/69)) and a higher-level visitor ([#71](https://github.com/mattrobenolt/alloconda/issues/71)) are after 0.1.0 |
+| Classes and memory | `#[pyclass]` types with Python GC integration | `py.Class`/`py.BaseClass`, inline payloads, no-dict/slots layouts (`.withNoDict()`/`.withSlots()`), lifecycle/GC hooks, buffer slots, Python memory-domain allocators, traverse-hook aliases (`py.VisitProc`/`py.VisitArg`, [#67](https://github.com/mattrobenolt/alloconda/issues/67)), and `py.Visitor` bool/error hooks ([#71](https://github.com/mattrobenolt/alloconda/issues/71)); consuming `setOwned` setters ([#69](https://github.com/mattrobenolt/alloconda/issues/69)) are after 0.1.0 |
 | Automatic type conversions | Broad built-in conversions plus ecosystem crates | Primitives, strings, optionals, tuples, fixed arrays, returned slices, struct↔dict, `py.fromPyAlloc` with recursive nested-slice allocation and `py.freePyAlloc`, opt-in `[]u8`/`[]const u8` ↔ `bytes` mappings, and explicit wrappers for common Python objects |
 | Buffer and IO interop | Buffer inputs via `PyBuffer` and stream handling through Python APIs | `py.Buffer`/`py.BytesView`/`py.StrOrBytes` inputs, `py.buffer` export slots, manual `py.IoReader`/`py.IoWriter`, and typed call-boundary IO adapters |
 | Submodules | Supported through PyO3 module APIs | PEP 489 multi-phase modules (`PyModuleDef_Init` + `Py_mod_exec`), opt-in module state/cleanup (`.withState`), and `py.submodule`/`.withSubmodules` eagerly creating plain module objects during exec; subinterpreter support is not claimed (CPython 3.12+ rejects imports), and lazy loading/`__path__` remain post-0.1.0 gaps |
@@ -359,9 +356,8 @@ lazy/`__path__` submodules remain documented post-0.1.0 gaps. The `0.1.x` API
 is stable under the [API stability policy](stability.md), while breaking
 changes before `1.0.0` require a minor release. ABI3 and stub generation have
 documented limitations, and [Roadmap](roadmap.md) covers post-0.1.0 work (such
-as default literals, interned names, consuming container setters, a
-higher-level traverse visitor, and positional-or-keyword options); the issue
-tracker is where the details live.
+as interned names, consuming container setters, and positional-or-keyword
+options); the issue tracker is where the details live.
 
 ## Where to go next
 

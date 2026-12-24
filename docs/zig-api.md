@@ -76,8 +76,8 @@ const State = struct {
         _ = module_obj;
     }
 
-    pub fn traverse(self: *State, visit: py.VisitProc, arg: py.VisitArg) c_int {
-        return py.visitOptional(self.cache, visit, arg);
+    pub fn traverse(self: *State, visitor: py.Visitor) bool {
+        return visitor.visitOptional(self.cache);
     }
 
     pub fn clear(self: *State) void {
@@ -127,9 +127,17 @@ Hook behavior:
   py.Object`.
 - `traverse` and `clear` must be defined together. They enable `m_traverse` and
   `m_clear` so the GC can see owned Python references in module state and break
-  cycles. `traverse` has signature `fn (*State, py.VisitProc, py.VisitArg)
-  c_int` and must visit every owned reference with `py.visit` /
-  `py.visitOptional` and propagate a nonzero result.
+  cycles. `traverse` must visit every owned reference and supports three
+  signatures, validated at compile time:
+  - `fn (*State, py.Visitor) bool` (preferred): call `visitor.visit(...)` /
+    `visitor.visitOptional(...)` and return their bool result (`true` continues
+    traversal; `false` reports failure).
+  - `fn (*State, py.Visitor) py.VisitError!void`: call
+    `try visitor.visitOrError(...)` / `try visitor.visitOptionalOrError(...)`.
+  - Raw compatibility form `fn (*State, py.VisitProc, py.VisitArg) c_int`:
+    call `py.visit(...)` / `py.visitOptional(...)` and propagate a nonzero
+    result. `py.VisitProc` and `py.VisitArg` remain public aliases for
+    `c.visitproc` and `?*anyopaque`.
 - `deinit` runs during module deallocation (`m_free`). It must release every
   owned reference and native resource left in the state, be idempotent, and be
   safe on zero-initialized, partially initialized, or already-cleared state.
@@ -311,8 +319,9 @@ Zig types map to built-in Python annotations where possible (`int`, `float`,
 `bool`, `str`, `bytes`, `bytearray`, `bytes | bytearray | memoryview`,
 `str | bytes | bytearray | memoryview`, `list[T]`, `dict[K, V]`,
 `tuple[...]`, `set[...]`, `frozenset[...]`, named structs to `dict[str, Any]`,
-tuple structs to `tuple[...]`, `?T` to `T | None`, and `py.Object`/`py.OwnedObject`
-to `Any`). Byte slices and sentinel variants render as `str` by default and as
+tuple structs to `tuple[...]`, Zig enums to `str`, `?T` to `T | None`, and
+`py.Object`/`py.OwnedObject` to `Any`). Byte slices and sentinel variants
+render as `str` by default and as
 `bytes` when the binding sets `MethodOptions.bytes = true`, including nested
 tuple/array/struct field annotations and options-struct fields.
 Sequence-shaped parameters (fixed arrays and non-byte slices) render as
@@ -374,7 +383,7 @@ has direct consequences for libraries with typed APIs:
 |-----------|-------------------------|
 | Optional `?T` | Emits a PEP 604 union of `T` and `None`; optional parameters and options fields without an explicit default also render `= None` |
 | Wrapper unions | `py.Buffer` and `py.BytesView` render a union of `bytes`, `bytearray`, and `memoryview`; `py.StrOrBytes` renders a union of `str`, `bytes`, `bytearray`, and `memoryview`; `py.Bytes`/`py.ByteArray` render `bytes`/`bytearray`; `py.Long` renders `int` |
-| Arbitrary Zig unions/enums or unsupported types | Annotation generation falls back to `Any`; only the fixed wrapper unions above are emitted as union annotations. (A parameter type that cannot be converted is still rejected by binding compilation.) |
+| Arbitrary Zig unions or unsupported types | Annotation generation falls back to `Any`; only the fixed wrapper unions above are emitted as union annotations. Zig enums render as `str` and use tag-name conversions/defaults. (A parameter type that cannot be converted is still rejected by binding compilation.) |
 | Custom `type` aliases / `TypeAlias` | Never synthesized, defined, or imported. Stubgen emits the expanded built-in annotation or `Any`, not a library alias such as `ByteString` or `JsonValue` |
 | Generics, `TypeVar`, `Protocol`, `TypedDict` | Never synthesized; no generic type variables or type relationships are inferred. `py.List` -> `list[Any]`, `py.Dict` -> `dict[Any, Any]`, `py.Tuple` -> `tuple[Any, ...]`, `py.Set` -> `set[Any]`, `py.FrozenSet` -> `frozenset[Any]` |
 | Tuple structs, arrays, slices | Tuple structs preserve per-field annotations (`tuple[int, str]`); fixed arrays/slices preserve element type: parameters render `Iterable[T]`, returns render `list[T]`. Byte slices render `str` by default or `bytes` with `MethodOptions.bytes = true`, including nested fields |
@@ -730,18 +739,53 @@ property handlers.
 
 Pass `.defaults` to give trailing parameters default values. `py.default(...)`
 builds a comptime `DefaultValue` from `null` (Python `None`), a bool, a signed
-or unsigned integer, a float, or a string slice/literal:
+or unsigned integer, a float, a string slice/literal, a Zig enum value, or a
+Zig tuple literal. Byte defaults use `py.defaultBytes(...)` (or a non-sentinel
+byte array/pointer):
 
 ```zig
-fn greet(name: []const u8, prefix: []const u8, times: i64) []const u8 {
-    return name;
+const Mode = enum { fast, slow };
+const Pair = struct { i64, []const u8 };
+
+fn example(mode: Mode, pair: Pair, data: []const u8, count: i64) !py.OwnedTuple {
+    return py.Tuple.from(.{ @tagName(mode), pair[0], pair[1], data, count });
 }
 
-.hello = py.function(greet, .{
-    .args = &.{ "name", "prefix", "times" },
-    .defaults = &.{ py.default("Hello"), py.default(1) },
+.example = py.function(example, .{
+    .args = &.{ "mode", "pair", "data", "count" },
+    .defaults = &.{
+        py.default(Mode.fast),       // Python str tag name "fast"
+        py.default(.{ 1, "x" }),     // Python tuple (1, "x")
+        py.defaultBytes("raw\x00"), // Python bytes b"raw\x00"
+        py.default(1),
+    },
 }),
 ```
+
+Supported default categories and representation:
+
+- **Bytes:** `py.defaultBytes(data)` creates an explicit Python `bytes`
+  default; byte-array literals (`[N]u8` / non-sentinel `*const [N]u8`) also map
+  to `bytes`, while string literals and slices (`[]const u8`, `[:0]const u8`,
+  `*const [N:0]u8`) remain `str`. Existing `.string` defaults still materialize
+  as `bytes` for byte-slice parameters on bindings with `.bytes = true`.
+  Explicit bytes defaults are valid for bytes-mapped byte slices and bytes-like
+  wrappers (`py.Bytes`, `py.OwnedBytes`, `py.BytesView`, `py.Buffer`,
+  `py.StrOrBytes`, `py.OwnedByteArray`), as well as `py.Object` /
+  `py.OwnedObject`.
+- **Enums:** Zig enum values map to Python `str` using their tag name (the same
+  mapping used by `fromPy`/`toPy` enum conversions, where Python passes tag
+  names and unknown names raise `TypeError`). Enum defaults work for Zig enum
+  parameters, non-bytes string parameters, and `py.Object` / `py.OwnedObject`.
+- **Tuples:** Zig tuple literals and tuple struct values build Python tuples
+  recursively. Tuple defaults are validated against tuple-struct and fixed
+  array parameter types (including element count and each element type),
+  `py.Tuple` / `py.OwnedTuple`, and `py.Object` / `py.OwnedObject`. Nested
+  tuples, optional elements, enums, strings, and bytes defaults may be nested
+  inside tuples.
+- **Options structs:** Zig field defaults on options structs use the same enum
+  (`str` tag name), tuple, optional, and bytes-aware formatting for runtime
+  values and generated stubs.
 
 Defaults map to the last `defaults.len` named parameters, excluding
 `self`/`cls`, `py_self`, and variadic capture parameters; `defaults.len` must
@@ -773,7 +817,9 @@ fn resolve(_: py.Object, src: ?py.Object) !?[]const u8 {
 receives a borrowed string object for an omitted `src` (so `resolve()`
 returns `""`), while `resolve(None)` maps `None` to `null` (returning `None`).
 Optional parameters without a default keep their existing behavior: omitting
-them passes `null`.
+them passes `null`. The same distinction applies to enum, bytes, and tuple
+defaults: an omitted argument uses the default, while an explicitly passed
+`None` maps an optional parameter to `null`.
 
 ### Variadic arguments and keyword-only parameters
 
@@ -1262,8 +1308,8 @@ const TokenState = struct {
         py.clearOptional(&self.source);
     }
 
-    pub fn traverse(self: *TokenState, visit: py.VisitProc, arg: py.VisitArg) c_int {
-        return py.visitOptional(self.source, visit, arg);
+    pub fn traverse(self: *TokenState, visitor: py.Visitor) bool {
+        return visitor.visitOptional(self.source);
     }
 
     pub fn clear(self: *TokenState) void {
@@ -1343,8 +1389,8 @@ const State = struct {
         self.* = undefined;
     }
 
-    pub fn traverse(self: *State, visit: py.VisitProc, arg: py.VisitArg) c_int {
-        return py.visitOptional(self.child, visit, arg);
+    pub fn traverse(self: *State, visitor: py.Visitor) bool {
+        return visitor.visitOptional(self.child);
     }
 
     pub fn clear(self: *State) void {
@@ -1356,10 +1402,17 @@ const State = struct {
 - Hook declarations must be `pub`; private declarations are ignored. The names
   `init`, `deinit`, `traverse`, and `clear` are reserved on payload types.
   Declaring `init`, `deinit`, or `clear` with a signature other than
-  `fn (*Payload) void`, or `traverse` with a signature other than
-  `fn (*Payload, py.VisitProc, py.VisitArg) c_int`, is a compile error.
-  `py.VisitProc` is the public alias for `c.visitproc` and `py.VisitArg`
-  aliases `?*anyopaque`.
+  `fn (*Payload) void`, or `traverse` with an unsupported signature, is a
+  compile error. Supported `traverse` signatures are:
+  - `fn (*Payload, py.Visitor) bool`: use `visitor.visit(...)` /
+    `visitor.visitOptional(...)`; `true` continues traversal and `false`
+    reports a failed visit.
+  - `fn (*Payload, py.Visitor) py.VisitError!void`: use
+    `try visitor.visitOrError(...)` / `try visitor.visitOptionalOrError(...)`.
+  - Raw compatibility form `fn (*Payload, py.VisitProc, py.VisitArg) c_int`:
+    use `py.visit(...)` / `py.visitOptional(...)` and propagate the visit
+    return code. `py.VisitProc` aliases `c.visitproc` and `py.VisitArg`
+    aliases `?*anyopaque`.
 - `init` runs after a new instance's payload storage is allocated and zeroed
   on the `tp_new` path (and in `Class.new()`). It does not run for
   `Class.newWithPayload`, because the supplied value is already initialized.
@@ -1375,7 +1428,9 @@ const State = struct {
   managed-dict GC is unavailable. Traversal and clearing run alongside the
   type's managed-dict (or inline `__dict__`) handling. `tp_traverse` visits the
   object's type first, as CPython requires for heap types, so cycles involving
-  Python subclasses are collected safely.
+  Python subclasses are collected safely. In the `bool` and `!void` forms,
+  `false` or `error.VisitFailed` maps to a nonzero traversal status; the raw
+  form propagates its `c_int` result unchanged.
 - A payload that owns Python references needs both `deinit` and
   `traverse`/`clear`. `traverse`/`clear` without `deinit` leaks on ordinary
   deallocation because GC hooks do not run when the last reference drops.
@@ -1674,10 +1729,15 @@ fn copyBytes(value: py.StrOrBytes) !py.Bytes {
 `py.Sequence` wraps
 `PySequence_Fast` for list/tuple iteration, `py.Iterator` wraps
 `PyObject_GetIter`/`PyIter_Next`, and `Object.mappingItems()` wraps
-`PyMapping_Items`. In payload `traverse` hooks, use the public `py.VisitProc`
-and `py.VisitArg` aliases in the hook signature, then call
-`py.visit(obj, visit, arg)` and `py.visitOptional(obj, visit, arg)`; they handle
-the null callback check and propagate the visit return code. `py.VisitProc`
+`PyMapping_Items`. In payload and module-state `traverse` hooks, the preferred
+form takes `visitor: py.Visitor` and returns `bool` or `py.VisitError!void`:
+`visitor.visit(obj)` / `visitor.visitOptional(opt)` return `true` when
+traversal should continue, while `visitor.visitOrError(obj)` /
+`visitor.visitOptionalOrError(opt)` return `py.VisitError!void` for use with
+`try`. The raw hook form and helpers remain fully supported:
+`fn (*State, py.VisitProc, py.VisitArg) c_int` with
+`py.visit(obj, visit, arg)` / `py.visitOptional(opt, visit, arg)` (which handle
+the null callback check and propagate the visit return code). `py.VisitProc`
 aliases `c.visitproc` and `py.VisitArg` aliases `?*anyopaque`.
 
 `Object.callKw(args, kwargs)` and `Object.callMethodKw(name, args, kwargs)` call
@@ -1739,6 +1799,10 @@ fn echoPoint(point: Point) Point {
 - A returned slice (`[]const T` or `[]T`, `T != u8`) becomes a Python `list`.
 - A named struct becomes a Python `dict` keyed by field names; missing keys use
   Zig field defaults when declared, and extra keys are ignored.
+- A Zig `enum` converts to/from a Python `str` tag name (`@tagName` on return,
+  `std.meta.stringToEnum` on input); unknown tag names raise `TypeError`.
+  Enum field defaults render as Python string literals, and options-struct enums
+  use the same mapping.
 - `[]const u8`, `[]u8`, and sentinel variants keep their existing Python `str`
   mapping by default. Opt into Python `bytes` per binding with
   `MethodOptions.bytes = true`; this switches runtime parameter, return,

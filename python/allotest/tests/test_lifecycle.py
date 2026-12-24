@@ -194,3 +194,75 @@ class TestPayloadGC:
         del box
         gc.collect()
         assert allotest.get_gc_deinit_count() >= 1
+
+
+class TestVisitorPayloadGC:
+    """Test alternate py.Visitor traverse hook forms."""
+
+    def test_visitor_bool_cycle_is_collected(self) -> None:
+        allotest.reset_visitor_gc_counts()
+        box = allotest.VisitorGcBox()
+        cycle = [box]
+        box.set_ref(cycle)
+        assert box.get_ref() is cycle
+        assert allotest.get_visitor_gc_init_count() == 1
+        del box
+        del cycle
+        gc.collect()
+        assert allotest.get_visitor_gc_traverse_count() >= 1
+        assert allotest.get_visitor_gc_clear_count() >= 1
+        assert allotest.get_visitor_gc_deinit_count() >= 1
+
+    def test_visitor_bool_releases_reference_on_dealloc(self) -> None:
+        allotest.reset_visitor_gc_counts()
+        box = allotest.VisitorGcBox()
+        data = _WeakTarget()
+        data_ref = weakref.ref(data)
+        box.set_ref(data)
+        del data
+        assert data_ref() is not None
+        del box
+        gc.collect()
+        assert data_ref() is None
+        assert allotest.get_visitor_gc_deinit_count() >= 1
+
+    def test_visitor_bool_replace_reference(self) -> None:
+        allotest.reset_visitor_gc_counts()
+        box = allotest.VisitorGcBox()
+        first = _WeakTarget()
+        first_ref = weakref.ref(first)
+        box.set_ref(first)
+        del first
+        assert first_ref() is not None
+        box.set_ref(_WeakTarget())
+        assert first_ref() is None
+        del box
+        gc.collect()
+        assert allotest.get_visitor_gc_deinit_count() >= 1
+
+    def test_visitor_error_cycle_is_collected(self) -> None:
+        allotest.reset_visitor_err_counts()
+        box = allotest.VisitorErrBox()
+        cycle = [box]
+        box.set_ref(cycle)
+        assert box.get_ref() is cycle
+        assert allotest.get_visitor_err_init_count() == 1
+        del box
+        del cycle
+        gc.collect()
+        assert allotest.get_visitor_err_traverse_count() >= 1
+        assert allotest.get_visitor_err_clear_count() >= 1
+        assert allotest.get_visitor_err_deinit_count() >= 1
+
+    def test_visitor_error_releases_reference_on_dealloc(self) -> None:
+        allotest.reset_visitor_err_counts()
+        box = allotest.VisitorErrBox()
+        data = _WeakTarget()
+        data_ref = weakref.ref(data)
+        box.set_ref(data)
+        del data
+        assert data_ref() is not None
+        del box
+        gc.collect()
+        assert data_ref() is None
+        assert allotest.get_visitor_err_deinit_count() >= 1

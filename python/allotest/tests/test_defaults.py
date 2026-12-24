@@ -119,3 +119,82 @@ class TestDefaultsOnClassMethods:
         assert callable_box(10, 2) == 12
         assert callable_box(value=10) == 15
         assert callable_box(value=10, extra=3) == 13
+
+
+class TestExtendedDefaults:
+    """Test bytes, enum, and tuple literal defaults."""
+
+    def test_enum_defaults_and_overrides(self) -> None:
+        assert allotest.defaults_enum() == ("fast", "slow")
+        assert allotest.defaults_enum("slow") == ("slow", "slow")
+        assert allotest.defaults_enum("fast", "fast") == ("fast", "fast")
+        assert allotest.defaults_enum(optional_mode="fast") == ("fast", "fast")
+
+    def test_enum_default_omitted_vs_explicit_none(self) -> None:
+        assert allotest.defaults_enum() == ("fast", "slow")
+        assert allotest.defaults_enum(optional_mode=None) == ("fast", None)
+        assert allotest.defaults_enum("slow", None) == ("slow", None)
+
+    def test_enum_invalid_value_rejected(self) -> None:
+        with pytest.raises(TypeError, match="invalid value"):
+            allotest.defaults_enum("bogus")
+
+    def test_bytes_defaults_and_overrides(self) -> None:
+        assert allotest.defaults_bytes() == (b"fallback\x00\xff", b"opt")
+        assert allotest.defaults_bytes(b"x") == (b"x", b"opt")
+        assert allotest.defaults_bytes(b"x", b"y") == (b"x", b"y")
+
+    def test_bytes_default_omitted_vs_explicit_none(self) -> None:
+        assert allotest.defaults_bytes() == (b"fallback\x00\xff", b"opt")
+        assert allotest.defaults_bytes(optional_data=None) == (
+            b"fallback\x00\xff",
+            None,
+        )
+        assert allotest.defaults_bytes(b"x", None) == (b"x", None)
+
+    def test_bytes_rejects_str_input(self) -> None:
+        with pytest.raises(TypeError):
+            allotest.defaults_bytes("not bytes")  # ty: ignore[invalid-argument-type]
+
+    def test_explicit_bytes_literal_default_with_bytes_mode(self) -> None:
+        assert allotest.binary_explicit_default() == b"explicit\x00\xff"
+        assert allotest.binary_explicit_default(b"custom") == b"custom"
+
+    def test_tuple_defaults_and_overrides(self) -> None:
+        assert allotest.defaults_tuple() == (1, "x")
+        assert allotest.defaults_tuple((9, "y")) == (9, "y")
+
+    def test_tuple_rejects_non_tuple_input(self) -> None:
+        with pytest.raises(TypeError, match="expected tuple"):
+            allotest.defaults_tuple([1, "x"])  # ty: ignore[invalid-argument-type]
+
+    def test_nested_tuple_default_with_optional_element(self) -> None:
+        assert allotest.defaults_nested_tuple() == ((2, "n"), None)
+        assert allotest.defaults_nested_tuple(((3, "m"), 7)) == ((3, "m"), 7)
+        assert allotest.defaults_nested_tuple(((3, "m"), None)) == ((3, "m"), None)
+
+    def test_optional_tuple_default_omitted_vs_explicit_none(self) -> None:
+        assert allotest.defaults_optional_tuple() == (1, "x")
+        assert allotest.defaults_optional_tuple(None) is None
+        assert allotest.defaults_optional_tuple((5, "z")) == (5, "z")
+
+    def test_options_struct_extended_defaults(self) -> None:
+        assert allotest.options_extended() == {
+            "mode": "fast",
+            "pair": (1, "x"),
+            "data": "default",
+        }
+        assert allotest.options_extended(
+            mode="slow", pair=(4, "p"), data="d"
+        ) == {
+            "mode": "slow",
+            "pair": (4, "p"),
+            "data": "d",
+        }
+        assert allotest.options_extended(mode="slow")["mode"] == "slow"
+
+    def test_options_struct_extended_errors(self) -> None:
+        with pytest.raises(TypeError, match="invalid value"):
+            allotest.options_extended(mode="bogus")
+        with pytest.raises(TypeError, match="expected tuple"):
+            allotest.options_extended(pair=[1, "x"])  # ty: ignore[invalid-argument-type]

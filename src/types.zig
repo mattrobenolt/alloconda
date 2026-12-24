@@ -3046,9 +3046,10 @@ fn isSentinelSliceType(comptime T: type) bool {
 
 /// Convert a Python object to a Zig value.
 ///
-/// Supports wrapper types, scalars, optionals, Zig tuple structs (from Python
-/// tuples), fixed arrays (from Python sequences), and named structs (from
-/// Python dicts). Slices require an allocator; use `fromPyAlloc` for those.
+/// Supports wrapper types, scalars, optionals, Zig enums (from Python `str`
+/// tag names), Zig tuple structs (from Python tuples), fixed arrays (from
+/// Python sequences), and named structs (from Python dicts). Slices require an
+/// allocator; use `fromPyAlloc` for those.
 /// Byte slices map to Python `str` by default; use `fromPyBytes` or the mode
 /// helpers for the opt-in `bytes` mapping.
 pub fn fromPy(comptime T: type, obj: ?*c.PyObject) PyError!T {
@@ -3138,6 +3139,12 @@ pub fn fromPyMode(comptime T: type, obj: ?*c.PyObject, comptime mode: ByteMode) 
             },
             .float => {
                 return @floatCast(try PyFloat.asDouble(ptr));
+            },
+            .@"enum" => {
+                if (!checkUnicode(ptr)) return raise(.TypeError, "expected str for enum value");
+                const text = try PyUnicode.slice(ptr);
+                return std.meta.stringToEnum(T, text) orelse
+                    raiseFmt(.TypeError, "invalid value '{s}' for enum {s}", .{ text, @typeName(T) });
             },
             .array => |arr| {
                 return try arrayFromPyMode(arr.child, arr.len, ptr, mode);
@@ -3294,7 +3301,8 @@ fn cleanupAlloc(comptime T: type, value: T, allocator: Allocator) void {
 /// a reference should use `toPyNewRef` so the caller's wrapper is not consumed.
 ///
 /// Zig tuple structs become Python tuples, fixed arrays and non-byte slices
-/// become Python lists, and named structs become Python dicts. Byte slices
+/// become Python lists, named structs become Python dicts, and Zig enums
+/// become Python strings using their tag names. Byte slices
 /// (`[]const u8`, `[]u8`, and sentinel variants) keep their default `str`
 /// mapping; use `toPyBytes` or the mode helpers for the opt-in `bytes` mapping.
 pub fn toPy(comptime T: type, value: T) PyError!*c.PyObject {
@@ -3361,6 +3369,7 @@ pub fn toPyMode(comptime T: type, value: T, comptime mode: ByteMode) PyError!*c.
                 .unsigned => PyLong.fromUnsignedLongLong(@intCast(value)),
             },
             .float => PyFloat.fromDouble(@floatCast(value)),
+            .@"enum" => PyUnicode.fromSlice(@tagName(value)),
             .pointer => |ptr| {
                 if (ptr.size == .one) {
                     const child = @typeInfo(ptr.child);
@@ -4019,6 +4028,57 @@ pub fn visitOptional(obj: anytype, visit_fn: VisitProc, arg: VisitArg) c_int {
     return visit(obj, visit_fn, arg);
 }
 
+/// Error returned by `Visitor.visitOrError` / `visitOptionalOrError` when the
+/// GC traversal callback returns a nonzero status.
+pub const VisitError = error{VisitFailed};
+
+/// High-level GC traversal visitor passed to alternate `traverse` hooks.
+///
+/// The raw hook form `fn (*Payload, py.VisitProc, py.VisitArg) c_int` remains
+/// fully supported. Hooks may instead accept `py.Visitor` and return `bool`
+/// (`true` to continue, using `visit`/`visitOptional`) or `py.VisitError!void`
+/// (using `visitOrError`/`visitOptionalOrError` with `try`).
+pub const Visitor = struct {
+    visit_fn: VisitProc = null,
+    arg: VisitArg = null,
+
+    /// Construct a visitor from a raw callback and opaque argument.
+    pub fn init(visit_fn: VisitProc, arg: VisitArg) Visitor {
+        return .{ .visit_fn = visit_fn, .arg = arg };
+    }
+
+    /// Visit an object. Returns `true` when traversal should continue and
+    /// `false` when the callback reported failure (nonzero return code).
+    pub fn visit(self: Visitor, obj: anytype) bool {
+        const visit_fn = self.visit_fn orelse return true;
+        return visit_fn(visitPtr(obj), self.arg) == 0;
+    }
+
+    /// Visit an optional object (or `null`). Returns `true` when traversal
+    /// should continue and `false` when the callback reported failure.
+    pub fn visitOptional(self: Visitor, obj: anytype) bool {
+        const T = @TypeOf(obj);
+        if (comptime T == @TypeOf(null)) return true;
+        if (comptime isOptionalType(T)) {
+            const value = obj orelse return true;
+            return self.visit(value);
+        }
+        return self.visit(obj);
+    }
+
+    /// Visit an object, returning `error.VisitFailed` when the callback
+    /// reports failure.
+    pub fn visitOrError(self: Visitor, obj: anytype) VisitError!void {
+        if (!self.visit(obj)) return error.VisitFailed;
+    }
+
+    /// Visit an optional object (or `null`), returning `error.VisitFailed`
+    /// when the callback reports failure.
+    pub fn visitOptionalOrError(self: Visitor, obj: anytype) VisitError!void {
+        if (!self.visitOptional(obj)) return error.VisitFailed;
+    }
+};
+
 /// Clear an optional owning slot using `Py_CLEAR` order.
 ///
 /// Reads the optional value, sets the slot to null, then releases the old
@@ -4090,6 +4150,27 @@ test "visit helpers handle null callbacks and optional objects" {
     try std.testing.expect(Probe.last_arg == arg);
     try std.testing.expectEqual(@as(c_int, 1), visitOptional(obj, Probe.callback, arg));
     try std.testing.expectEqual(@as(usize, 2), Probe.calls);
+
+    const visitor: Visitor = .init(Probe.callback, arg);
+    try std.testing.expect(!visitor.visit(obj));
+    try std.testing.expect(!visitor.visitOptional(obj));
+    try std.testing.expect(visitor.visitOptional(null));
+    try std.testing.expectError(error.VisitFailed, visitor.visitOrError(obj));
+    try std.testing.expectError(error.VisitFailed, visitor.visitOptionalOrError(obj));
+    try visitor.visitOptionalOrError(null);
+    try std.testing.expectEqual(@as(usize, 6), Probe.calls);
+
+    const OkProbe = struct {
+        fn callback(_: [*c]c.PyObject, _: VisitArg) callconv(.c) c_int {
+            return 0;
+        }
+    };
+    const ok_visitor: Visitor = .init(OkProbe.callback, arg);
+    try std.testing.expect(ok_visitor.visit(obj));
+    try std.testing.expect(ok_visitor.visitOptional(obj));
+    try std.testing.expect(ok_visitor.visitOptional(null));
+    try ok_visitor.visitOrError(obj);
+    try ok_visitor.visitOptionalOrError(obj);
 }
 
 test "ownership markers distinguish owned and borrowed wrappers" {

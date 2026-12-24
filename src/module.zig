@@ -2,52 +2,115 @@ const std = @import("std");
 const fmt = std.fmt;
 const mem = std.mem;
 
+const build_options = @import("alloconda_build_options");
+
 const errors = @import("errors.zig");
 const PyError = errors.PyError;
 const raise = errors.raise;
 const ffi = @import("ffi.zig");
-const build_options = @import("alloconda_build_options");
 const c = ffi.c;
 const cstr = ffi.cstr;
-const limited_api = ffi.limited_api;
-const PyObject = ffi.PyObject;
-const PyErr = ffi.PyErr;
-const PyModule = ffi.PyModule;
-const PyImport = ffi.PyImport;
-const PyType = ffi.PyType;
-const PyDict = ffi.PyDict;
-const PyUnicode = ffi.PyUnicode;
-const PyManagedDict = ffi.PyManagedDict;
-const PyGc = ffi.PyGc;
-const VisitProc = ffi.VisitProc;
-const VisitArg = ffi.VisitArg;
 const default_dict_offset: c.Py_ssize_t = ffi.default_dict_offset;
+const limited_api = ffi.limited_api;
 const managedDictGcEnabled = ffi.managedDictGcEnabled;
+const PyDict = ffi.PyDict;
+const PyErr = ffi.PyErr;
+const PyGc = ffi.PyGc;
+const PyImport = ffi.PyImport;
+const PyManagedDict = ffi.PyManagedDict;
+const PyModule = ffi.PyModule;
+const PyObject = ffi.PyObject;
+const PyType = ffi.PyType;
+const PyUnicode = ffi.PyUnicode;
+const VisitArg = ffi.VisitArg;
+const VisitProc = ffi.VisitProc;
 const method_mod = @import("method.zig");
+const boolBinarySlotFromSpec = method_mod.boolBinarySlotFromSpec;
 const buildMethodDefs = method_mod.buildMethodDefs;
 const callSlotFromSpec = method_mod.callSlotFromSpec;
-const newSlotFromSpec = method_mod.newSlotFromSpec;
 const delSlotFromSpec = method_mod.delSlotFromSpec;
-const initSlotFromSpec = method_mod.initSlotFromSpec;
-const unarySlotFromSpec = method_mod.unarySlotFromSpec;
-const boolBinarySlotFromSpec = method_mod.boolBinarySlotFromSpec;
-const hashSlotFromSpec = method_mod.hashSlotFromSpec;
-const getAttrSlotFromSpecs = method_mod.getAttrSlotFromSpecs;
-const setAttrSlotFromSpecs = method_mod.setAttrSlotFromSpecs;
 const descrGetSlotFromSpec = method_mod.descrGetSlotFromSpec;
 const descrSetSlotFromSpecs = method_mod.descrSetSlotFromSpecs;
+const getAttrSlotFromSpecs = method_mod.getAttrSlotFromSpecs;
+const hashSlotFromSpec = method_mod.hashSlotFromSpec;
+const initSlotFromSpec = method_mod.initSlotFromSpec;
+const mappingSlotsFromSpecs = method_mod.mappingSlotsFromSpecs;
+const newSlotFromSpec = method_mod.newSlotFromSpec;
+const numberSlotsFromSpecs = method_mod.numberSlotsFromSpecs;
+const richCompareSlotFromSpecs = method_mod.richCompareSlotFromSpecs;
+const seqAssItemSlotFromSpecs = method_mod.seqAssItemSlotFromSpecs;
 const seqItemSlotFromSpec = method_mod.seqItemSlotFromSpec;
 const seqRepeatSlotFromSpec = method_mod.seqRepeatSlotFromSpec;
-const seqAssItemSlotFromSpecs = method_mod.seqAssItemSlotFromSpecs;
-const richCompareSlotFromSpecs = method_mod.richCompareSlotFromSpecs;
-const mappingSlotsFromSpecs = method_mod.mappingSlotsFromSpecs;
-const numberSlotsFromSpecs = method_mod.numberSlotsFromSpecs;
+const setAttrSlotFromSpecs = method_mod.setAttrSlotFromSpecs;
+const unarySlotFromSpec = method_mod.unarySlotFromSpec;
 const stubgen = @import("stubgen.zig");
 const py_types = @import("types.zig");
 const ExceptionDef = py_types.ExceptionDef;
 const Object = py_types.Object;
 const OwnedObject = py_types.OwnedObject;
 const toPy = py_types.toPy;
+const Visitor = py_types.Visitor;
+
+/// Supported signatures for payload/module-state `traverse` hooks.
+const TraverseHookKind = enum {
+    /// `fn (*State, py.VisitProc, py.VisitArg) c_int`
+    raw,
+    /// `fn (*State, py.Visitor) bool` (`true` continues traversal)
+    visitor_bool,
+    /// `fn (*State, py.Visitor) py.VisitError!void` (or another `!void`)
+    visitor_error,
+};
+
+fn isVisitorErrorTraverseHook(comptime State: type, comptime Actual: type) bool {
+    const info = @typeInfo(Actual);
+    if (info != .@"fn") return false;
+    const fn_info = info.@"fn";
+    if (fn_info.param_types.len != 2) return false;
+    if (fn_info.param_types[0] != *State) return false;
+    if (fn_info.param_types[1] != Visitor) return false;
+    const ret = fn_info.return_type orelse return false;
+    return switch (@typeInfo(ret)) {
+        .error_union => |eu| eu.payload == void,
+        else => false,
+    };
+}
+
+fn validateTraverseHook(comptime State: type, comptime owner_kind: []const u8) TraverseHookKind {
+    const Actual = @TypeOf(@field(State, "traverse"));
+    if (Actual == fn (*State, VisitProc, VisitArg) c_int) return .raw;
+    if (Actual == fn (*State, Visitor) bool) return .visitor_bool;
+    if (comptime isVisitorErrorTraverseHook(State, Actual)) return .visitor_error;
+    @compileError(fmt.comptimePrint(
+        "{s} type {s} has invalid 'traverse' hook: expected " ++
+            "`fn (*{s}, py.VisitProc, py.VisitArg) c_int`, " ++
+            "`fn (*{s}, py.Visitor) bool`, or `fn (*{s}, py.Visitor) py.VisitError!void`, found `{s}`",
+        .{
+            owner_kind,
+            @typeName(State),
+            @typeName(State),
+            @typeName(State),
+            @typeName(State),
+            @typeName(Actual),
+        },
+    ));
+}
+
+fn callTraverseHook(
+    comptime State: type,
+    comptime kind: TraverseHookKind,
+    state_ptr: *State,
+    visit: VisitProc,
+    arg: VisitArg,
+) c_int {
+    return switch (kind) {
+        .raw => state_ptr.traverse(visit, arg),
+        .visitor_bool => if (state_ptr.traverse(.{ .visit_fn = visit, .arg = arg })) 0 else 1,
+        .visitor_error => blk: {
+            state_ptr.traverse(.{ .visit_fn = visit, .arg = arg }) catch break :blk 1;
+            break :blk 0;
+        },
+    };
+}
 
 // ============================================================================
 // Type storage for __dict__ support
@@ -245,9 +308,11 @@ pub const Module = struct {
     /// - `init(self: *State, module_obj: *c.PyObject) PyError!void` (or a
     ///   borrowed `module_obj: py.Object`) runs during the exec slot before
     ///   attributes, exceptions, types, and submodules are populated.
-    /// - `traverse(self: *State, visit: py.VisitProc, arg: py.VisitArg) c_int`
-    ///   and `clear(self: *State) void` must be provided together and enable
-    ///   module GC traversal/clearing for owned Python references.
+    /// - `traverse` and `clear(self: *State) void` must be provided together
+    ///   and enable module GC traversal/clearing for owned Python references.
+    ///   Supported `traverse` forms are `fn (*State, py.Visitor) bool`,
+    ///   `fn (*State, py.Visitor) py.VisitError!void`, and the raw
+    ///   `fn (*State, py.VisitProc, py.VisitArg) c_int`.
     /// - `deinit(self: *State) void` runs during module deallocation.
     pub fn withState(self: Module, comptime State: type) Module {
         if (comptime @sizeOf(State) == 0) {
@@ -452,6 +517,7 @@ const StateHooks = struct {
     deinit: bool = false,
     clear: bool = false,
     traverse: bool = false,
+    traverse_kind: TraverseHookKind = .raw,
 };
 
 fn validateStateHook(
@@ -519,15 +585,7 @@ fn stateHooks(comptime State: type) StateHooks {
         ));
     }
     if (has_traverse and has_clear) {
-        validateStateHook(
-            State,
-            fn (*State, VisitProc, VisitArg) c_int,
-            "traverse",
-            fmt.comptimePrint(
-                "fn (*{s}, py.VisitProc, py.VisitArg) c_int",
-                .{@typeName(State)},
-            ),
-        );
+        hooks.traverse_kind = validateTraverseHook(State, "module state");
         validateStateHook(
             State,
             fn (*State) void,
@@ -569,7 +627,7 @@ fn StateRuntime(comptime State: type) type {
                 PyErr.clear();
                 return 0;
             };
-            return state_ptr.traverse(visit, arg);
+            return callTraverseHook(State, hooks.traverse_kind, state_ptr, visit, arg);
         }
 
         fn clear(module_obj: [*c]c.PyObject) callconv(.c) c_int {
@@ -2165,6 +2223,7 @@ const PayloadHooks = struct {
     init: bool = false,
     deinit: bool = false,
     gc: bool = false,
+    traverse_kind: TraverseHookKind = .raw,
 };
 
 fn validatePayloadHook(
@@ -2228,15 +2287,7 @@ fn payloadHooks(comptime Payload: type) PayloadHooks {
         ));
     }
     if (has_traverse and has_clear) {
-        validatePayloadHook(
-            Payload,
-            fn (*Payload, VisitProc, VisitArg) c_int,
-            "traverse",
-            fmt.comptimePrint(
-                "fn (*{s}, py.VisitProc, py.VisitArg) c_int",
-                .{@typeName(Payload)},
-            ),
-        );
+        hooks.traverse_kind = validateTraverseHook(Payload, "payload");
         validatePayloadHook(
             Payload,
             fn (*Payload) void,
@@ -2407,7 +2458,13 @@ fn traverseObject(
     }
 
     if (comptime hooks.gc) {
-        return payloadPtrFor(Payload, obj, layout).traverse(visit_fn, arg);
+        return callTraverseHook(
+            Payload,
+            hooks.traverse_kind,
+            payloadPtrFor(Payload, obj, layout),
+            visit_fn,
+            arg,
+        );
     }
     return 0;
 }
@@ -2742,4 +2799,114 @@ fn setTypeModule(type_obj: *c.PyObject, module_name: []const u8) PyError!void {
     const mod_obj = try PyUnicode.fromSlice(module_name);
     defer PyObject.decRef(mod_obj);
     try PyObject.setAttrString(type_obj, cstr("__module__"), mod_obj);
+}
+
+test "traverse hook forms validate for payloads and module state" {
+    const Raw = struct {
+        const Self = @This();
+        fn traverse(_: *Self, _: VisitProc, _: VisitArg) c_int {
+            return 0;
+        }
+        fn clear(_: *Self) void {}
+    };
+    const BoolVisitor = struct {
+        const Self = @This();
+        fn traverse(_: *Self, _: Visitor) bool {
+            return true;
+        }
+        fn clear(_: *Self) void {}
+    };
+    const ErrorVisitor = struct {
+        const Self = @This();
+        fn traverse(_: *Self, _: Visitor) py_types.VisitError!void {}
+        fn clear(_: *Self) void {}
+    };
+    const InferredErrorVisitor = struct {
+        const Self = @This();
+        fn traverse(_: *Self, _: Visitor) !void {}
+        fn clear(_: *Self) void {}
+    };
+
+    try std.testing.expectEqual(TraverseHookKind.raw, comptime payloadHooks(Raw).traverse_kind);
+    try std.testing.expectEqual(
+        TraverseHookKind.visitor_bool,
+        comptime payloadHooks(BoolVisitor).traverse_kind,
+    );
+    try std.testing.expectEqual(
+        TraverseHookKind.visitor_error,
+        comptime payloadHooks(ErrorVisitor).traverse_kind,
+    );
+    try std.testing.expectEqual(
+        TraverseHookKind.visitor_error,
+        comptime payloadHooks(InferredErrorVisitor).traverse_kind,
+    );
+    try std.testing.expectEqual(TraverseHookKind.raw, comptime stateHooks(Raw).traverse_kind);
+    try std.testing.expectEqual(
+        TraverseHookKind.visitor_bool,
+        comptime stateHooks(BoolVisitor).traverse_kind,
+    );
+    try std.testing.expectEqual(
+        TraverseHookKind.visitor_error,
+        comptime stateHooks(ErrorVisitor).traverse_kind,
+    );
+    try std.testing.expectEqual(
+        TraverseHookKind.visitor_error,
+        comptime stateHooks(InferredErrorVisitor).traverse_kind,
+    );
+}
+
+test "callTraverseHook maps bool and error results to visit status" {
+    const RawFail = struct {
+        const Self = @This();
+        fn traverse(_: *Self, _: VisitProc, _: VisitArg) c_int {
+            return 5;
+        }
+        fn clear(_: *Self) void {}
+    };
+    const BoolFail = struct {
+        const Self = @This();
+        var result: bool = false;
+        fn traverse(_: *Self, _: Visitor) bool {
+            return result;
+        }
+        fn clear(_: *Self) void {}
+    };
+    const ErrorFail = struct {
+        const Self = @This();
+        var should_fail: bool = false;
+        fn traverse(_: *Self, _: Visitor) py_types.VisitError!void {
+            if (should_fail) return error.VisitFailed;
+        }
+        fn clear(_: *Self) void {}
+    };
+
+    var raw_state: RawFail = .{};
+    try std.testing.expectEqual(
+        @as(c_int, 5),
+        callTraverseHook(RawFail, .raw, &raw_state, null, null),
+    );
+
+    var bool_state: BoolFail = .{};
+    BoolFail.result = false;
+    try std.testing.expectEqual(
+        @as(c_int, 1),
+        callTraverseHook(BoolFail, .visitor_bool, &bool_state, null, null),
+    );
+    BoolFail.result = true;
+    try std.testing.expectEqual(
+        @as(c_int, 0),
+        callTraverseHook(BoolFail, .visitor_bool, &bool_state, null, null),
+    );
+
+    var err_state: ErrorFail = .{};
+    ErrorFail.should_fail = false;
+    try std.testing.expectEqual(
+        @as(c_int, 0),
+        callTraverseHook(ErrorFail, .visitor_error, &err_state, null, null),
+    );
+    ErrorFail.should_fail = true;
+    try std.testing.expectEqual(
+        @as(c_int, 1),
+        callTraverseHook(ErrorFail, .visitor_error, &err_state, null, null),
+    );
 }

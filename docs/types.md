@@ -193,8 +193,10 @@ that require `deinit()`.
 | `py.IoBufferedWriter` / `py.IoUnbufferedWriter` | Owning writer adapter over a Python binary writer (`write`) | `init`/`fromObject`/`py.fromPy` incref the Python object; buffered adapters own an internal buffer; on successful binding return `IoBufferedWriter` flushes buffered bytes | Manual: `flush()` as needed and `deinit()` once. Binding parameter: auto-flushed on success and auto-cleaned on success/error; explicit handler `deinit()` is safe and does not double-free |
 | `py.saveError()` / `SavedError` | Owns saved exception state after clearing the pending error | Captures the pending exception | Call `restore()` once to put it back (transfers the saved references to Python; consumed), or `discard()` once to release them; never both. Both are no-ops when nothing was saved |
 | `py.clearOptional(&slot)` | Void; clears an owning optional slot | Copies the old value, sets the slot to null, then calls the old value's `deinit()` (`Py_CLEAR` order) | Slot is null afterwards; requires an owning wrapper or other type with a callable `deinit` (`?py.OwnedObject`, `?py.OwnedList`, `?py.OwnedBytes`, etc.); borrowed wrapper optionals are rejected at compile time; safe on null |
-| `py.visit(obj, visit, arg)` / `py.visitOptional(opt, visit, arg)` | Returns the visit callback code, or 0 when the callback is null or the optional is absent | No ownership change; accepts borrowed or owned wrappers | Call from payload `traverse` for owned references only, never borrowed references |
-| Payload `traverse(self, visit, arg)` | No ownership transfer; GC traversal callback | Must visit every owned Python reference with `py.visit` / `py.visitOptional` and propagate a nonzero result | Define together with `clear`; makes the type GC-tracked |
+| `py.visit(obj, visit, arg)` / `py.visitOptional(opt, visit, arg)` | Returns the visit callback code, or 0 when the callback is null or the optional is absent | No ownership change; accepts borrowed or owned wrappers | Raw traverse-hook helpers; call for owned references only, never borrowed references |
+| `py.Visitor.visit(obj)` / `visitOptional(opt)` | `bool` (`true` continues traversal, `false` when the callback failed) | No ownership change; accepts borrowed or owned wrappers | Preferred inside `fn (*State, py.Visitor) bool` traverse hooks; handles null callbacks and `null` optionals |
+| `py.Visitor.visitOrError(obj)` / `visitOptionalOrError(opt)` | `py.VisitError!void` (`error.VisitFailed` when the callback failed) | No ownership change; accepts borrowed or owned wrappers | Use with `try` inside `fn (*State, py.Visitor) py.VisitError!void` hooks |
+| Payload/module-state `traverse` | No ownership transfer; GC traversal callback | Supported forms: `fn (*State, py.Visitor) bool`, `fn (*State, py.Visitor) py.VisitError!void`, or raw `fn (*State, py.VisitProc, py.VisitArg) c_int` | Define together with `clear`; makes a payload type GC-tracked. Must visit every owned Python reference; never visit borrowed references |
 | Payload `clear(self)` | Void; GC cleanup | Releases owned references in `Py_CLEAR` order (`py.clearOptional`); can run before `deinit()` | Must be idempotent and leave the payload safe for `deinit()`; never release borrowed references |
 | Payload `deinit(self)` | Void; `tp_dealloc` cleanup | Releases remaining owned references and native resources | Must tolerate zero-initialized state and fields already nulled by `clear()`; never deinit borrowed references |
 
@@ -231,7 +233,14 @@ arguments and return values.
 | `i8`–`i64` | `int` | both | OverflowError if out of range |
 | `u8`–`u64` | `int` | both | OverflowError if out of range |
 | `f32`, `f64` | `float` | both | |
+| Zig `enum` | `str` | both | Tag name via `@tagName`/`std.meta.stringToEnum`; unknown names raise `TypeError` |
 | `?T` | `T` or `None` | both | Optional types map to None |
+
+`Zig` enum values map to Python `str` tag names (`@tagName` on the way out,
+`std.meta.stringToEnum` on the way in); unknown Python names raise `TypeError`.
+Tuple literals and enum/bytes defaults in `MethodOptions.defaults` are
+validated at compile time and rendered into generated stubs; see [Default
+argument values](zig-api.md#default-argument-values).
 
 ### Opt-in `bytes` mapping for byte slices
 
@@ -741,10 +750,9 @@ const State = struct {
         py.clearOptional(&self.handle);
     }
 
-    pub fn traverse(self: *State, visit: py.VisitProc, arg: py.VisitArg) c_int {
-        const rc = py.visitOptional(self.child, visit, arg);
-        if (rc != 0) return rc;
-        return py.visitOptional(self.handle, visit, arg);
+    pub fn traverse(self: *State, visitor: py.Visitor) bool {
+        return visitor.visitOptional(self.child) and
+            visitor.visitOptional(self.handle);
     }
 
     pub fn clear(self: *State) void {
@@ -758,8 +766,12 @@ const State = struct {
 `child` and `handle` are owned references. Do not store borrowed Python
 objects in a payload across calls; call `.incref()` when storing an object and
 release it in both `clear` and `deinit`. Keep owning payload slots typed as
-`py.OwnedObject` (or another `py.Owned*` wrapper) so `py.clearOptional` and
-`py.visitOptional` accept them and `deinit()` is callable.
+`py.OwnedObject` (or another `py.Owned*` wrapper) so `py.clearOptional`,
+`visitor.visitOptional`, and `deinit()` accept them. Equivalent `traverse`
+forms are `fn (*State, py.Visitor) py.VisitError!void` (with
+`try visitor.visitOptionalOrError(self.child)`) and the raw
+`fn (*State, py.VisitProc, py.VisitArg) c_int` (with `py.visitOptional`);
+all three remain supported.
 
 ### Construction and deallocation
 
@@ -789,10 +801,14 @@ release it in both `clear` and `deinit`. Keep owning payload slots typed as
 - Hooks must be `pub`; private declarations are ignored. `init`, `deinit`,
   `traverse`, and `clear` are reserved names on payload types, and a hook with
   the wrong signature is a compile error (`fn (*Payload) void` for
-  `init`/`deinit`/`clear`, and
-  `fn (*Payload, py.VisitProc, py.VisitArg) c_int` for `traverse`).
-  `py.VisitProc` is the public alias for `c.visitproc` and `py.VisitArg`
-  aliases `?*anyopaque`, so traverse hooks do not need to import `py.c`.
+  `init`/`deinit`/`clear`). Supported `traverse` signatures are
+  `fn (*Payload, py.Visitor) bool`,
+  `fn (*Payload, py.Visitor) py.VisitError!void`, and the raw
+  `fn (*Payload, py.VisitProc, py.VisitArg) c_int`. `py.VisitProc` is the
+  public alias for `c.visitproc` and `py.VisitArg` aliases `?*anyopaque`, so
+  raw traverse hooks do not need to import `py.c`; `py.Visitor` is available as
+  `py.Visitor` with `visit`/`visitOptional` (bool) and
+  `visitOrError`/`visitOptionalOrError` (`py.VisitError!void`) methods.
 - `deinit` runs during `tp_dealloc` and must release every owned reference and
   native resource left in the payload. It must tolerate a zero-initialized
   payload (for example, if construction failed before `init`) and must be
@@ -801,10 +817,14 @@ release it in both `clear` and `deinit`. Keep owning payload slots typed as
   compile error. Their presence makes the type GC-tracked with
   `tp_traverse`, `tp_clear`, and `tp_free`, even on Python 3.11.
 - `traverse` must visit every owned Python reference stored in the payload
-  using `py.visit` / `py.visitOptional` and return the first nonzero visit
-  result immediately. Never visit borrowed references. alloconda's traversal
-  wrapper visits the heap type object first, then the instance dict, then the
-  payload hook, so cycles through Python subclasses collect safely.
+  using `py.Visitor` (`visitor.visit` / `visitor.visitOptional` returning
+  `bool`, or `visitor.visitOrError` / `visitor.visitOptionalOrError` with
+  `try`) or, in the raw hook form, `py.visit` / `py.visitOptional` and return
+  the first nonzero visit result immediately. In the bool/error forms, a
+  failed visit (`false` or `error.VisitFailed`) maps to a nonzero traversal
+  status. Never visit borrowed references. alloconda's traversal wrapper visits
+  the heap type object first, then the instance dict, then the payload hook, so
+  cycles through Python subclasses collect safely.
 - `clear` must release the payload's owned references and leave the payload
   safe for a later `deinit`. CPython may call `clear()` before `deinit()` when
   collecting a cycle, so `deinit` must be safe after `clear()` has cleared
@@ -819,10 +839,12 @@ release it in both `clear` and `deinit`. Keep owning payload slots typed as
   other borrowed wrapper optionals are rejected at compile time because their
   `deinit()` is a compile error; `?py.Buffer` does not qualify because `Buffer`
   uses `release()`).
-- `py.visit(obj, visit, arg)` and `py.visitOptional(obj, visit, arg)` handle the
-  null `py.VisitProc` check and call `visit(obj.ptr, arg)`; they return 0 when
-  the visit function is null or the optional object is absent, and otherwise
-  propagate the visit return code.
+- `py.visit(obj, visit, arg)` and `py.visitOptional(obj, visit, arg)` remain the
+  raw-form helpers: they handle the null `py.VisitProc` check and call
+  `visit(obj.ptr, arg)`, returning 0 when the visit function is null or the
+  optional object is absent, and otherwise propagating the visit return code.
+  The `py.Visitor` wrapper exposes the same traversal checks with Zig-friendly
+  results for the alternate hook forms.
 - A payload that owns Python references needs both `deinit` and
   `traverse`/`clear`. Defining `traverse`/`clear` without `deinit` leaks on
   ordinary deallocation because GC hooks are not called on refcount teardown.
@@ -920,8 +942,8 @@ const State = struct {
         _ = module_obj;
     }
 
-    pub fn traverse(self: *State, visit: py.VisitProc, arg: py.VisitArg) c_int {
-        return py.visitOptional(self.cached, visit, arg);
+    pub fn traverse(self: *State, visitor: py.Visitor) bool {
+        return visitor.visitOptional(self.cached);
     }
 
     pub fn clear(self: *State) void {
@@ -956,11 +978,13 @@ fn setCached(state: *State, value: ?py.Object) void {
 - Release cached references in `Py_CLEAR`/`Py_SETREF` order:
   `py.clearOptional(&slot)` nulls the slot before dropping the old reference.
 - `traverse` and `clear` must be paired, and `clear` must be idempotent.
-  CPython may call `m_clear` before `m_free`, and `m_free` also invokes
-  `clear` before `deinit`; `deinit` must therefore be safe on zero-initialized,
-  partially initialized, and already-cleared state. State that owns Python
-  references needs `deinit`; otherwise cycles are only cleared when CPython
-  calls `m_clear`.
+  `traverse` accepts the same three signatures as payload hooks: `bool` and
+  `py.VisitError!void` hooks receiving `py.Visitor`, or the raw
+  `fn (*State, py.VisitProc, py.VisitArg) c_int` form. CPython may call
+  `m_clear` before `m_free`, and `m_free` also invokes `clear` before `deinit`;
+  `deinit` must therefore be safe on zero-initialized, partially initialized,
+  and already-cleared state. State that owns Python references needs `deinit`;
+  otherwise cycles are only cleared when CPython calls `m_clear`.
 - Module-level functions can receive state directly with `.module_state = true`
   (hidden first `*State` parameter), or code with a module object can use
   `py.moduleState(State, module_obj)`. See [Module state and

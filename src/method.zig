@@ -54,10 +54,13 @@ const CallMode = enum {
 
 /// A Python default value for a bound method parameter.
 ///
-/// Create one with `default` (re-exported as `py.default`) and pass a trailing
-/// array through `MethodOptions.defaults`. Supported comptime values are
-/// `null` (Python `None`), booleans, signed and unsigned integers, floats, and
-/// string slices.
+/// Create one with `default` (re-exported as `py.default`) or `defaultBytes`
+/// (re-exported as `py.defaultBytes`) and pass a trailing array through
+/// `MethodOptions.defaults`. Supported comptime values are `null` (Python
+/// `None`), booleans, signed and unsigned integers, floats, string slices and
+/// literals, explicit byte slices/arrays (`defaultBytes` or non-sentinel byte
+/// pointers), Zig enum values (mapped to Python `str` tag names), and Zig tuple
+/// literals (mapped to Python tuples).
 pub const DefaultValue = union(enum) {
     none,
     boolean: bool,
@@ -65,28 +68,87 @@ pub const DefaultValue = union(enum) {
     uint: u64,
     float: f64,
     string: []const u8,
+    /// Explicit Python `bytes` default, created with `defaultBytes` (or a
+    /// byte-array literal/default).
+    bytes: []const u8,
+    /// Python `str` tag name for a Zig enum literal default.
+    enum_literal: []const u8,
+    /// Python tuple default, built recursively from tuple-literal elements.
+    tuple: []const DefaultValue,
 
     /// Materialize this default as a new Python reference. String defaults
-    /// materialize as `bytes` when the binding opts into `.bytes = true`.
-    fn toPyObject(self: DefaultValue, comptime bytes: bool) PyError!*c.PyObject {
+    /// materialize as `bytes` when the target parameter uses `.bytes = true`.
+    fn toPyObject(comptime self: DefaultValue, comptime T: type, comptime bytes: bool) PyError!*c.PyObject {
         return switch (self) {
             .none => pyNoneOwned(),
             .boolean => |value| PyBool.fromBool(value),
             .int => |value| PyLong.fromLongLong(value),
             .uint => |value| PyLong.fromUnsignedLongLong(value),
             .float => |value| PyFloat.fromDouble(value),
-            .string => |value| if (bytes) PyBytes.fromSlice(value) else PyUnicode.fromSlice(value),
+            .string => |value| if (comptime defaultBytesMode(T, bytes))
+                PyBytes.fromSlice(value)
+            else
+                PyUnicode.fromSlice(value),
+            .bytes => |value| PyBytes.fromSlice(value),
+            .enum_literal => |name| PyUnicode.fromSlice(name),
+            .tuple => |items| blk: {
+                const tuple_obj = try PyTuple.new(items.len);
+                errdefer PyObject.decRef(tuple_obj);
+                inline for (items, 0..) |item, i| {
+                    const item_obj = try item.toPyObject(DefaultTupleElementType(T, i), bytes);
+                    // PyTuple_SetItem steals the reference, including on error.
+                    try PyTuple.setItem(tuple_obj, i, item_obj);
+                }
+                break :blk tuple_obj;
+            },
         };
     }
 };
 
+fn DefaultUnwrapOptional(comptime T: type) type {
+    return if (comptime isOptionalType(T)) @typeInfo(T).optional.child else T;
+}
+
+/// Target type for tuple element `index` when materializing a tuple default.
+/// Unknown or wrapper target types use an untyped `Object` target.
+fn DefaultTupleElementType(comptime T: type, comptime index: usize) type {
+    const U = DefaultUnwrapOptional(T);
+    return switch (@typeInfo(U)) {
+        .@"struct" => |st| if (st.is_tuple and index < st.field_names.len)
+            st.field_types[index]
+        else
+            Object,
+        .array => |arr| if (index < arr.len) arr.child else Object,
+        else => Object,
+    };
+}
+
+fn defaultTupleValues(comptime value: anytype) []const DefaultValue {
+    const T = @TypeOf(value);
+    const st = @typeInfo(T).@"struct";
+    const count = st.field_names.len;
+    const Holder = struct {
+        const values: [count]DefaultValue = blk: {
+            var out: [count]DefaultValue = undefined;
+            for (st.field_names, 0..) |field_name, i| {
+                out[i] = default(@field(value, field_name));
+            }
+            break :blk out;
+        };
+    };
+    return &Holder.values;
+}
+
 /// Create a default value for a bound method parameter.
 ///
 /// `value` must be comptime-known: `null`, a bool, a signed or unsigned
-/// integer, a float, or a string slice/literal. For example:
+/// integer, a float, a string slice/literal, a Zig enum value, or a Zig tuple
+/// literal. Byte arrays (`[N]u8` / non-sentinel `*const [N]u8`) become Python
+/// `bytes`; use `defaultBytes` for an explicit byte slice or when a byte slice
+/// variable would otherwise map to `str`. For example:
 ///
 /// ```zig
-/// .defaults = &.{ py.default("fallback"), py.default(3) }
+/// .defaults = &.{ py.default("fallback"), py.default(3), py.default(.{ 1, "x" }) }
 /// ```
 pub fn default(value: anytype) DefaultValue {
     const T = @TypeOf(value);
@@ -116,6 +178,25 @@ pub fn default(value: anytype) DefaultValue {
         .float => .{ .float = @floatCast(value) },
         .comptime_float => .{ .float = @floatCast(value) },
         .optional => if (value) |inner| default(inner) else .none,
+        .@"enum" => .{ .enum_literal = @tagName(value) },
+        .@"struct" => |st| blk: {
+            if (!st.is_tuple) {
+                @compileError(fmt.comptimePrint(
+                    "unsupported default value type: {s}",
+                    .{@typeName(T)},
+                ));
+            }
+            break :blk .{ .tuple = defaultTupleValues(value) };
+        },
+        .array => |arr| blk: {
+            if (arr.child != u8) {
+                @compileError(fmt.comptimePrint(
+                    "unsupported default value type: {s}",
+                    .{@typeName(T)},
+                ));
+            }
+            break :blk .{ .bytes = value[0..] };
+        },
         .pointer => |ptr| switch (ptr.size) {
             .slice => if (ptr.child == u8)
                 .{ .string = value }
@@ -124,7 +205,13 @@ pub fn default(value: anytype) DefaultValue {
             .one => blk: {
                 const child = @typeInfo(ptr.child);
                 if (child == .array and child.array.child == u8) {
-                    break :blk .{ .string = value[0..value.len] };
+                    const data = value[0..value.len];
+                    // String literals carry a sentinel (`*const [N:0]u8`);
+                    // non-sentinel byte pointers (`&[_]u8{...}`) are bytes.
+                    if (child.array.sentinel_ptr != null) {
+                        break :blk .{ .string = data };
+                    }
+                    break :blk .{ .bytes = data };
                 }
                 @compileError(fmt.comptimePrint(
                     "unsupported default value type: {s}",
@@ -141,6 +228,15 @@ pub fn default(value: anytype) DefaultValue {
             .{@typeName(T)},
         )),
     };
+}
+
+/// Create an explicit Python `bytes` default for a bound method parameter.
+///
+/// Use this when the parameter type is a bytes-like wrapper (such as
+/// `py.Bytes`) or when `.bytes = true` is set on the binding but a string
+/// slice default should materialize as `bytes` regardless of context.
+pub fn defaultBytes(value: []const u8) DefaultValue {
+    return .{ .bytes = value };
 }
 
 /// Options for configuring a Python method binding.
@@ -190,7 +286,9 @@ pub const MethodOptions = struct {
     /// Default values for trailing named parameters, excluding `self`/`cls`,
     /// `py_self`, and variadic capture parameters. The array maps to the last
     /// `defaults.len` named parameters in declaration order (including
-    /// positional-only and keyword-only parameters).
+    /// positional-only and keyword-only parameters). Build values with
+    /// `py.default(...)` (none, bool, int, uint, float, string, enum, tuple) or
+    /// `py.defaultBytes(...)` (explicit bytes).
     defaults: ?[]const DefaultValue = null,
     /// Opt into mapping byte slices (`[]u8`, `[]const u8`, and sentinel
     /// variants) to and from Python `bytes` for this binding instead of the
@@ -724,6 +822,7 @@ pub fn callSlotFromSpec(
         false,
         options.name orelse "__call__",
         options.options_param,
+        options.bytes,
     );
 
     const Wrapper = CallWrapperType(
@@ -1169,6 +1268,7 @@ fn buildMethodDef(
         options.module_state,
         name,
         options.options_param,
+        options.bytes,
     );
     const mode = comptime compareMethodMode(field_name);
     const Wrapper = WrapperType(
@@ -2484,7 +2584,7 @@ fn callImpl(
             if (markAutoAdapter(T, &tuple[param_index])) auto_done[param_index] = true;
         } else if (comptime hasDefault(defaults, arg_count, i)) {
             const default_value = comptime defaultForParam(defaults, arg_count, i).?;
-            const default_obj = try default_value.toPyObject(defaultBytesMode(T, bytes));
+            const default_obj = try default_value.toPyObject(T, bytes);
             default_objs[i - first_default] = default_obj;
             tuple[param_index] = try types.fromPyMode(T, default_obj, byte_mode);
             if (markAutoAdapter(T, &tuple[param_index])) auto_done[param_index] = true;
@@ -2629,7 +2729,7 @@ fn callImplKw(
                 } else if (comptime param.named_index >= first_default) {
                     const default_index = comptime param.named_index - first_default;
                     const default_value = comptime defaults.?[default_index];
-                    const default_obj = try default_value.toPyObject(defaultBytesMode(param_type, bytes));
+                    const default_obj = try default_value.toPyObject(param_type, bytes);
                     default_objs[default_index] = default_obj;
                     tuple[tuple_index] = try types.fromPyMode(param_type, default_obj, byte_mode);
                     if (markAutoAdapter(param_type, &tuple[tuple_index])) {
@@ -2831,7 +2931,7 @@ fn callImplOptions(
                     } else if (comptime param.named_index >= first_default) {
                         const default_index = comptime param.named_index - first_default;
                         const default_value = comptime defaults.?[default_index];
-                        const default_obj = try default_value.toPyObject(defaultBytesMode(param_type, bytes));
+                        const default_obj = try default_value.toPyObject(param_type, bytes);
                         default_objs[default_index] = default_obj;
                         tuple[tuple_index] = try types.fromPyMode(param_type, default_obj, byte_mode);
                         if (markAutoAdapter(param_type, &tuple[tuple_index])) {
@@ -2930,7 +3030,7 @@ fn callImplOptions(
             }
         } else if (comptime hasDefault(defaults, max_args, i)) {
             const default_value = comptime defaultForParam(defaults, max_args, i).?;
-            const default_obj = try default_value.toPyObject(defaultBytesMode(param_type, bytes));
+            const default_obj = try default_value.toPyObject(param_type, bytes);
             default_objs[i - first_default] = default_obj;
             tuple[tuple_index] = try types.fromPyMode(param_type, default_obj, byte_mode);
             if (markAutoAdapter(param_type, &tuple[tuple_index])) {
@@ -3355,6 +3455,7 @@ fn validateDefaultsForSig(
     comptime sig: anytype,
     comptime defaults: ?[]const DefaultValue,
     comptime name: []const u8,
+    comptime bytes: bool,
 ) void {
     const defaults_len = comptime defaultsCount(defaults);
     if (defaults_len > sig.named_count) {
@@ -3383,7 +3484,7 @@ fn validateDefaultsForSig(
                     .{ name, entry.name },
                 ));
                 const default_value = default_list[entry.named_index - first];
-                validateDefaultForType(param_type, default_value, name, entry.named_index);
+                validateDefaultForType(param_type, default_value, name, entry.named_index, bytes);
             }
         }
     }
@@ -3541,6 +3642,7 @@ fn validateInitSpec(
         false,
         name,
         spec.options.options_param,
+        spec.options.bytes,
     );
 }
 
@@ -3568,6 +3670,7 @@ fn validateNewSpec(
         false,
         name,
         spec.options.options_param,
+        spec.options.bytes,
     );
 }
 
@@ -4208,7 +4311,7 @@ fn validateConvertibleFieldType(comptime T: type, comptime field_name: []const u
     }
     switch (@typeInfo(T)) {
         .optional => |opt| validateConvertibleFieldType(opt.child, field_name),
-        .int, .float => return,
+        .int, .float, .@"enum" => return,
         .array => |arr| validateConvertibleFieldType(arr.child, field_name),
         .@"struct" => |st| {
             inline for (st.field_types, st.field_attrs) |FT, attrs| {
@@ -4317,6 +4420,7 @@ pub fn validateDefaultsFor(
     comptime module_state: bool,
     comptime name: []const u8,
     comptime options_param: bool,
+    comptime bytes: bool,
 ) void {
     const fn_info = @typeInfo(@TypeOf(func)).@"fn";
     const all_types = comptime paramTypes(fn_info.param_types);
@@ -4331,9 +4435,9 @@ pub fn validateDefaultsFor(
         visible_types;
     if (arg_names) |names| {
         const sig = comptime parseSignature(names);
-        validateDefaultsForSig(arg_type_list, sig, defaults, name);
+        validateDefaultsForSig(arg_type_list, sig, defaults, name, bytes);
     } else {
-        validateDefaultsForTypes(arg_type_list, defaults, name);
+        validateDefaultsForTypes(arg_type_list, defaults, name, bytes);
     }
 }
 
@@ -4341,6 +4445,7 @@ fn validateDefaultsForTypes(
     comptime arg_type_list: []const type,
     comptime defaults: ?[]const DefaultValue,
     comptime name: []const u8,
+    comptime bytes: bool,
 ) void {
     const defaults_len = comptime defaultsCount(defaults);
     if (defaults_len > arg_type_list.len) {
@@ -4353,7 +4458,7 @@ fn validateDefaultsForTypes(
 
     if (defaults) |list| {
         inline for (0..defaults_len) |j| {
-            validateDefaultForType(arg_type_list[first + j], list[j], name, first + j);
+            validateDefaultForType(arg_type_list[first + j], list[j], name, first + j, bytes);
         }
     }
 
@@ -4376,6 +4481,7 @@ fn validateDefaultForType(
     comptime value: DefaultValue,
     comptime name: []const u8,
     comptime index: usize,
+    comptime bytes: bool,
 ) void {
     const optional = comptime isOptionalType(T);
     const param_type = comptime if (optional) @typeInfo(T).optional.child else T;
@@ -4401,7 +4507,67 @@ fn validateDefaultForType(
             if (param_type == []const u8 or param_type == [:0]const u8) return;
             incompatibleDefault(T, name, index, "string");
         },
+        .bytes => {
+            if (comptime isBytesDefaultTarget(param_type, bytes)) return;
+            incompatibleDefault(T, name, index, "bytes");
+        },
+        .enum_literal => {
+            if (comptime isEnumDefaultTarget(param_type, bytes)) return;
+            incompatibleDefault(T, name, index, "enum");
+        },
+        .tuple => |items| {
+            if (comptime param_type == types.Tuple or param_type == types.OwnedTuple) return;
+            if (comptime @typeInfo(param_type) == .@"struct" and
+                @typeInfo(param_type).@"struct".is_tuple)
+            {
+                const st = @typeInfo(param_type).@"struct";
+                if (items.len != st.field_names.len) {
+                    @compileError(fmt.comptimePrint(
+                        "{s}: default tuple for argument {d} has {d} elements, expected {d} for parameter type {s}",
+                        .{ name, index, items.len, st.field_names.len, @typeName(T) },
+                    ));
+                }
+                inline for (items, 0..) |item, i| {
+                    validateDefaultForType(st.field_types[i], item, name, index, bytes);
+                }
+                return;
+            }
+            if (comptime @typeInfo(param_type) == .array) {
+                const arr = @typeInfo(param_type).array;
+                if (items.len != arr.len) {
+                    @compileError(fmt.comptimePrint(
+                        "{s}: default tuple for argument {d} has {d} elements, expected {d} for parameter type {s}",
+                        .{ name, index, items.len, arr.len, @typeName(T) },
+                    ));
+                }
+                inline for (items) |item| {
+                    validateDefaultForType(arr.child, item, name, index, bytes);
+                }
+                return;
+            }
+            incompatibleDefault(T, name, index, "tuple");
+        },
     }
+}
+
+fn isBytesDefaultTarget(comptime T: type, comptime bytes: bool) bool {
+    if (comptime T == []const u8 or T == [:0]const u8) return bytes;
+    return switch (T) {
+        types.Bytes,
+        types.OwnedBytes,
+        types.BytesView,
+        types.Buffer,
+        types.StrOrBytes,
+        types.OwnedByteArray,
+        => true,
+        else => false,
+    };
+}
+
+fn isEnumDefaultTarget(comptime T: type, comptime bytes: bool) bool {
+    if (comptime @typeInfo(T) == .@"enum") return true;
+    if (comptime T == []const u8 or T == [:0]const u8) return !bytes;
+    return false;
 }
 
 fn incompatibleDefault(
@@ -4600,4 +4766,69 @@ test "parseSignature accepts bare star and capture-only signatures" {
     try std.testing.expectEqual(@as(usize, 0), captures.positional_count);
     try std.testing.expectEqual(ParamKind.varargs, captures.entries[0].kind);
     try std.testing.expectEqual(ParamKind.varkw, captures.entries[1].kind);
+}
+
+test "default builds bytes, enum, and tuple literals" {
+    const Mode = enum { fast, slow };
+    const bytes_default = comptime default(&[_]u8{ 0x00, 0xff });
+    try std.testing.expectEqualSlices(u8, &.{ 0x00, 0xff }, bytes_default.bytes);
+    const explicit_bytes = comptime defaultBytes("hi\x00");
+    try std.testing.expectEqualStrings("hi\x00", explicit_bytes.bytes);
+    const string_default = comptime default("hello");
+    try std.testing.expectEqualStrings("hello", string_default.string);
+
+    const enum_default = comptime default(Mode.fast);
+    try std.testing.expectEqualStrings("fast", enum_default.enum_literal);
+    const optional_enum = comptime default(@as(?Mode, .slow));
+    try std.testing.expectEqualStrings("slow", optional_enum.enum_literal);
+    const optional_none = comptime default(@as(?Mode, null));
+    try std.testing.expect(optional_none == .none);
+
+    const tuple_default = comptime default(.{ 1, "x", true });
+    try std.testing.expectEqual(@as(usize, 3), tuple_default.tuple.len);
+    try std.testing.expectEqual(@as(i64, 1), tuple_default.tuple[0].int);
+    try std.testing.expectEqualStrings("x", tuple_default.tuple[1].string);
+    try std.testing.expectEqual(true, tuple_default.tuple[2].boolean);
+
+    const nested = comptime default(.{ .{ 2, Mode.slow }, defaultBytes("raw") });
+    try std.testing.expectEqual(@as(usize, 2), nested.tuple.len);
+    try std.testing.expectEqual(@as(i64, 2), nested.tuple[0].tuple[0].int);
+    try std.testing.expectEqualStrings("slow", nested.tuple[0].tuple[1].enum_literal);
+    try std.testing.expectEqualStrings("raw", nested.tuple[1].bytes);
+
+    const Pair = struct { i64, []const u8 };
+    const typed_tuple = comptime default(Pair{ 4, "y" });
+    try std.testing.expectEqual(@as(usize, 2), typed_tuple.tuple.len);
+    try std.testing.expectEqual(@as(i64, 4), typed_tuple.tuple[0].int);
+    try std.testing.expectEqualStrings("y", typed_tuple.tuple[1].string);
+
+    const empty_tuple = comptime default(.{});
+    try std.testing.expectEqual(@as(usize, 0), empty_tuple.tuple.len);
+}
+
+test "validateDefaultsFor accepts extended default categories" {
+    const Mode = enum { fast, slow };
+    const Pair = struct { i64, []const u8 };
+    const Funcs = struct {
+        fn extended(mode: Mode, pair: Pair, data: []const u8) void {
+            _ = mode;
+            _ = pair;
+            _ = data;
+        }
+    };
+    comptime validateDefaultsFor(
+        Funcs.extended,
+        &.{ "mode", "pair", "data" },
+        &.{
+            default(Mode.fast),
+            default(.{ 1, "x" }),
+            defaultBytes("ok"),
+        },
+        .function,
+        false,
+        false,
+        "extended",
+        false,
+        true,
+    );
 }

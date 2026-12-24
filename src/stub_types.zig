@@ -90,6 +90,7 @@ fn annotationImpl(comptime T: type, comptime is_param: bool, comptime bytes: boo
         .float => "float",
         .comptime_int => "int",
         .comptime_float => "float",
+        .@"enum" => "str",
         .null => "None",
         .pointer => |ptr| blk: {
             if (ptr.size == .slice) {
@@ -179,6 +180,7 @@ pub inline fn formatDefaultValueWithBytes(
         return switch (@typeInfo(T)) {
             .int, .comptime_int => fmt.comptimePrint("{d}", .{value}),
             .float, .comptime_float => formatFloat(@floatCast(value)),
+            .@"enum" => formatPythonString(@tagName(value)),
             .array => |arr| blk: {
                 var out: []const u8 = "[";
                 for (0..arr.len) |i| {
@@ -207,10 +209,23 @@ pub inline fn formatDefaultValueWithBytes(
             },
             .@"struct" => |st| blk: {
                 if (st.is_tuple) {
+                    // Anonymous tuple literals mark every field comptime;
+                    // include them all, while typed tuple structs keep
+                    // skipping explicitly declared comptime fields.
+                    const all_comptime = blk2: {
+                        var all = st.field_names.len > 0;
+                        for (st.field_attrs) |attrs| {
+                            if (!attrs.@"comptime") {
+                                all = false;
+                                break;
+                            }
+                        }
+                        break :blk2 all;
+                    };
                     var out: []const u8 = "(";
                     var count: usize = 0;
                     for (st.field_names, 0..) |field_name, i| {
-                        if (!st.field_attrs[i].@"comptime") {
+                        if (all_comptime or !st.field_attrs[i].@"comptime") {
                             if (count > 0) out = fmt.comptimePrint("{s}, ", .{out});
                             out = fmt.comptimePrint("{s}{s}", .{
                                 out,
@@ -412,4 +427,26 @@ test "paramAnnotation widens sequence inputs to Iterable" {
     try t.expectEqualStrings("str", paramAnnotation([]const u8));
     const Pair = struct { i64, []const u8 };
     try t.expectEqualStrings("tuple[int, str]", paramAnnotation(Pair));
+}
+
+test "formatDefaultValue and annotation support enums and tuple literals" {
+    const t = std.testing;
+    const Mode = enum { fast, slow };
+    try t.expectEqualStrings("str", annotation(Mode));
+    try t.expectEqualStrings("str | None", annotation(?Mode));
+    try t.expectEqualStrings("\"fast\"", formatDefaultValue(Mode, .fast));
+    try t.expectEqualStrings("\"slow\"", formatDefaultValue(?Mode, .slow));
+    try t.expectEqualStrings("None", formatDefaultValue(?Mode, null));
+    try t.expectEqualStrings(
+        "(1, \"x\", True)",
+        formatDefaultValue(@TypeOf(.{ 1, "x", true }), .{ 1, "x", true }),
+    );
+    try t.expectEqualStrings(
+        "(7,)",
+        formatDefaultValue(@TypeOf(.{7}), .{7}),
+    );
+    try t.expectEqualStrings(
+        "()",
+        formatDefaultValue(@TypeOf(.{}), .{}),
+    );
 }

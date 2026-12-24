@@ -150,6 +150,30 @@ def test_generated_stub_contains_expected_signatures() -> None:
         "def defaults_types(flag: bool = True, count: int = -3, ratio: float = 1.5, "
         'name: str = "default") -> tuple[Any, ...]:'
     ) in source
+    assert (
+        'def defaults_enum(mode: str = "fast", optional_mode: str | None = "slow") '
+        "-> tuple[Any, ...]:"
+    ) in source
+    assert (
+        r'def defaults_bytes(data: bytes = b"fallback\x00\xFF", '
+        r'optional_data: bytes | None = b"opt") -> tuple[Any, ...]:'
+    ) in source
+    assert (
+        'def defaults_tuple(pair: tuple[int, str] = (1, "x")) -> tuple[int, str]:'
+    ) in source
+    assert (
+        'def defaults_nested_tuple(value: tuple[tuple[int, str], int | None] = '
+        '((2, "n"), None)) -> tuple[tuple[int, str], int | None]:'
+    ) in source
+    assert (
+        'def defaults_optional_tuple(pair: tuple[int, str] | None = (1, "x")) '
+        "-> tuple[int, str] | None:"
+    ) in source
+    assert (
+        'def options_extended(*, mode: str = "fast", '
+        'pair: tuple[int, str] = (1, "x"), data: str = "default") '
+        "-> dict[str, Any]:"
+    ) in source
     assert "def varargs_collect(*args: Any) -> tuple[Any, ...]:" in source
     assert "def kwargs_collect(**kwargs: Any) -> dict[Any, Any]:" in source
     assert (
@@ -269,6 +293,9 @@ def test_generated_stub_bytes_opt_in_annotations() -> None:
     ) in source
     assert (
         'def binary_default(data: bytes = b"fallback") -> bytes:'
+    ) in source
+    assert (
+        r'def binary_explicit_default(data: bytes = b"explicit\x00\xFF") -> bytes:'
     ) in source
     assert (
         'def binary_options_echo(*, data: bytes, label: bytes | None = None, '
