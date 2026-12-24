@@ -182,16 +182,16 @@ version, for example:
 
 ```yaml
       - name: Build wheels
-        run: uvx --python 3.15 alloconda==0.1.1 wheel-all --python-version 3.15 --include-musllinux
+        run: uvx --python 3.15 alloconda==0.1.2 wheel-all --python-version 3.15 --include-musllinux
 
       - name: Build sdist
-        run: uvx --python 3.15 alloconda==0.1.1 sdist
+        run: uvx --python 3.15 alloconda==0.1.2 sdist
 ```
 
-Use `uvx --from alloconda==0.1.1 alloconda ...` if you need a more complex
+Use `uvx --from alloconda==0.1.2 alloconda ...` if you need a more complex
 requirement. Pin `twine` in the check step as well if you use a versioned check,
 and pin `[build-system] requires` in `pyproject.toml` to the same backend
-version, for example `requires = ["alloconda==0.1.1"]`. Keeping the CLI and
+version, for example `requires = ["alloconda==0.1.2"]`. Keeping the CLI and
 backend versions aligned avoids differences between CI wheel builds and builds
 from `uv build` or `pip`. See [Pinning the CLI and build
 backend](build-backend.md#pinning-the-cli-and-build-backend).
@@ -230,7 +230,7 @@ also edit the generated `run:` line directly to pass one or more
 
 ```yaml
       - name: Build wheels
-        run: uvx --python 3.15 alloconda==0.1.1 wheel-all --python-version 3.11 --python-version 3.12 --python-version 3.13 --python-version 3.14 --python-version 3.15 --include-musllinux
+        run: uvx --python 3.15 alloconda==0.1.2 wheel-all --python-version 3.11 --python-version 3.12 --python-version 3.13 --python-version 3.14 --python-version 3.15 --include-musllinux
 ```
 
 When `[tool.alloconda] targets` is set, `wheel-all` uses that list instead of
@@ -265,7 +265,7 @@ abi3-version = "3.11"
 Use `--dry-run` locally to preview any custom matrix before pushing a tag:
 
 ```bash
-uvx alloconda==0.1.1 wheel-all \
+uvx alloconda==0.1.2 wheel-all \
   --python-version 3.11 --python-version 3.15 \
   --include-musllinux --dry-run
 ```
@@ -319,7 +319,7 @@ wheel covers all target Pythons, for example
 `dist/*-cp311-abi3-manylinux_2_28_x86_64.whl` with `abi3-version = "3.11"`.
 Cross-built targets (aarch64, musllinux, and macOS wheels built on
 `ubuntu-latest`) need a matching runner or container to execute, or can be
-validated structurally with `uvx alloconda==0.1.1 inspect dist/*.whl --verify`.
+validated structurally with `uvx alloconda==0.1.2 inspect dist/*.whl --verify`.
 
 After generating with the default publish job, configure the PyPI trusted
 publisher with the workflow filename (for example `publish.yml`) and
@@ -586,8 +586,8 @@ To cut a release, update the version in `python/alloconda/pyproject.toml`,
 refresh `uv.lock` with `uv lock`, commit the change, then push a matching tag:
 
 ```bash
-git tag v0.1.1
-git push origin v0.1.1
+git tag v0.1.2
+git push origin v0.1.2
 ```
 
 The release workflow only publishes the `alloconda` package. Extension authors

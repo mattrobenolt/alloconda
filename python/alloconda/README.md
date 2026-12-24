@@ -34,21 +34,21 @@ can pick up behavior changes between builds. For reproducible builds and CI,
 pin the CLI and build backend to the same exact version:
 
 ```bash
-uvx alloconda==0.1.1 build
-uvx alloconda==0.1.1 wheel-all --python-version 3.15 --include-musllinux
+uvx alloconda==0.1.2 build
+uvx alloconda==0.1.2 wheel-all --python-version 3.15 --include-musllinux
 # Equivalent when you need a more complex requirement:
-uvx --from alloconda==0.1.1 alloconda build
+uvx --from alloconda==0.1.2 alloconda build
 ```
 
 In `pyproject.toml`, pin the same version:
 
 ```toml
 [build-system]
-requires = ["alloconda==0.1.1"]
+requires = ["alloconda==0.1.2"]
 build-backend = "alloconda.build_backend"
 ```
 
-Use `alloconda[zig]==0.1.1` when you rely on the optional `ziglang` PyPI
+Use `alloconda[zig]==0.1.2` when you rely on the optional `ziglang` PyPI
 dependency. Keeping CLI and backend versions aligned avoids differences between
 `alloconda ...` commands and PEP 517 builds (`uv build`, `pip install`).
 Released installs write a plain `alloconda` requirement from `init`; a source
@@ -242,7 +242,7 @@ Options:
 
 The generated build steps invoke `uvx --python 3.15 alloconda ...` and
 `uvx twine check ...` without version pins; edit them to pin an exact version
-(for example `alloconda==0.1.1`) and match the pinned build backend in
+(for example `alloconda==0.1.2`) and match the pinned build backend in
 `pyproject.toml` for reproducible CI.
 
 The build matrix comes from the generated `wheel-all` command and

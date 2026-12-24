@@ -99,8 +99,8 @@ complete:
 - `ziglang` PyPI resolution and a `uvx` fallback make it possible to build
   without a system Zig install.
 - Operational and CLI follow-ups from the `0.1.0` new-user-experience
-  walkthrough have landed on `main` after `0.1.1`: `alloconda develop` records
-  uv build settings so the next `uv run` reuses the editable install
+  walkthrough shipped in `0.1.2`: `alloconda develop` records uv build settings
+  so the next `uv run` reuses the editable install
   ([#76](https://github.com/mattrobenolt/alloconda/issues/76)), scaffold
   fingerprints are computed locally without invoking Zig
   ([#78](https://github.com/mattrobenolt/alloconda/issues/78)), and
@@ -139,12 +139,24 @@ changes in `0.1.x`, and breaking changes before `1.0.0` require a minor release
 (`0.2.0`, `0.3.0`, and so on). Reaching `1.0.0`, where breaking changes require
 a major release, is the longer-term stability goal.
 
+`0.1.2` shipped on 2026-12-24 as a non-breaking patch release under the
+[API stability policy](stability.md) (see
+[Milestone 0.1.2](#milestone-012-shipped-2026-12-24)). It includes the
+operational and CLI follow-ups from the `0.1.0` new-user-experience walkthrough:
+`alloconda develop` records uv build settings
+([#76](https://github.com/mattrobenolt/alloconda/issues/76)), scaffold
+fingerprints are computed locally without invoking Zig
+([#78](https://github.com/mattrobenolt/alloconda/issues/78)), and
+`alloconda init`/`new` pin the default alloconda Zig dependency to a
+release-compatible ref
+([#79](https://github.com/mattrobenolt/alloconda/issues/79)).
+
 `0.1.1` shipped on 2026-12-24 as a non-breaking patch release under the
 [API stability policy](stability.md) (see
 [Milestone 0.1.1](#milestone-011-shipped-2026-12-24)). It includes the wheel
 RECORD self-entry fix and `inspect` validation, the macOS Python 3.13+ header
 translation fix, the Zig API reference mdBook integration, GitHub Actions
-dependency caching, and the post-0.1.0 additions. The remaining post-0.1.1
+dependency caching, and the post-0.1.0 additions. The remaining post-0.1.2
 gaps are tracked as open issues in the
 [issue tracker](https://github.com/mattrobenolt/alloconda/issues)—async
 support ([#80](https://github.com/mattrobenolt/alloconda/issues/80),
@@ -155,6 +167,26 @@ Windows ([#84](https://github.com/mattrobenolt/alloconda/issues/84)), and ABI3
 limitations ([#85](https://github.com/mattrobenolt/alloconda/issues/85)). They
 are tracked open issues that are triageable in the issue tracker, not silently
 prioritized commitments.
+
+## Milestone 0.1.2 (shipped 2026-12-24)
+
+`0.1.2` is a non-breaking patch release under the
+[API stability policy](stability.md) and shipped on 2026-12-24. It includes:
+
+- `alloconda develop` records the active debug/release mode and CLI build
+  overrides for the project package in `[tool.uv.config-settings-package]`, so
+  the next `uv run` sees matching PEP 517 config settings and reuses the
+  editable install instead of rebuilding and reinstalling it
+  ([#76](https://github.com/mattrobenolt/alloconda/issues/76)).
+- `alloconda init` and `alloconda new` compute the project fingerprint locally
+  instead of running `zig build` and parsing its fingerprint-mismatch error, so
+  fingerprint resolution no longer warms Zig's cache
+  ([#78](https://github.com/mattrobenolt/alloconda/issues/78)).
+- `alloconda init` and `alloconda new` pin the default alloconda Zig dependency
+  to a release-compatible ref instead of always `main`, using the matching
+  release tag for released installs and an exact release tag or reachable
+  source commit for checkouts
+  ([#79](https://github.com/mattrobenolt/alloconda/issues/79)).
 
 ## Milestone 0.1.1 (shipped 2026-12-24)
 
@@ -264,7 +296,7 @@ The `0.1.0` release met these exit criteria:
 - The release workflow and a fresh new-user experience (NUX) run against the
   released `uvx alloconda` pass.
 
-## After 0.1.1 (pre-1.0.0)
+## After 0.1.2 (pre-1.0.0)
 
 The remaining gaps below are tracked as open GitHub issues rather than
 silently prioritized commitments; triage and priority follow adoption,
@@ -301,7 +333,7 @@ feedback, and the issue tracker:
   limitations is tracked in
   [#85](https://github.com/mattrobenolt/alloconda/issues/85).
 - Adoption and feedback: adoption is early compared with PyO3 and maturin, and
-  post-0.1.1 priorities follow consumer feedback and issues.
+  post-0.1.2 priorities follow consumer feedback and issues.
 
 Operational and CLI follow-ups from the `0.1.0` new-user-experience walkthrough
 are also resolved: avoiding duplicate editable re-sync after `alloconda develop`
@@ -309,8 +341,8 @@ are also resolved: avoiding duplicate editable re-sync after `alloconda develop`
 fingerprints locally without invoking Zig
 ([#78](https://github.com/mattrobenolt/alloconda/issues/78)), and pinning the
 scaffolded alloconda Zig dependency to a release-compatible ref
-([#79](https://github.com/mattrobenolt/alloconda/issues/79)) landed on `main`
-after `0.1.1`, while mirroring `translate-c` and `aro`
+([#79](https://github.com/mattrobenolt/alloconda/issues/79)) shipped in
+`0.1.2`, while mirroring `translate-c` and `aro`
 ([#77](https://github.com/mattrobenolt/alloconda/issues/77)) was closed as not
 planned.
 

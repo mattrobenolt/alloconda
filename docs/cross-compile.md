@@ -10,7 +10,7 @@ The examples use unpinned `uvx alloconda` commands to follow the latest release.
 Alloconda is pre-1.0 and the `0.1.x` line follows the [API stability
 policy](stability.md); for reproducible cross builds and CI, pin the CLI and
 build backend to the same exact version, for example
-`uvx alloconda==0.1.1 ...` and `requires = ["alloconda==0.1.1"]` (see
+`uvx alloconda==0.1.2 ...` and `requires = ["alloconda==0.1.2"]` (see
 [Pinning the CLI and build backend](build-backend.md#pinning-the-cli-and-build-backend)).
 For CI matrix customization across Python 3.11–3.15, ABI3, and cross targets,
 see [Customizing the generated Python and target matrix](publish.md#customizing-the-generated-python-and-target-matrix).
@@ -35,7 +35,7 @@ For cross builds, fetch headers for the target Python version and platform:
 
 ```bash
 uvx alloconda python fetch --version 3.15 --manylinux 2_28 --arch x86_64
-# Pinned example: uvx alloconda==0.1.1 python fetch ...
+# Pinned example: uvx alloconda==0.1.2 python fetch ...
 ```
 
 The headers are cached locally and reused across builds. The cache root follows

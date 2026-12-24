@@ -117,6 +117,6 @@ New or changed CLI flags should be documented in `docs/python-cli.md` and
 ## Roadmap
 
 The roadmap is in [Roadmap](roadmap.md). Current capabilities, the PyO3/maturin
-comparison, and post-0.1.1 gaps—each linked to its tracked GitHub issue—are in
+comparison, and post-0.1.2 gaps—each linked to its tracked GitHub issue—are in
 [Why alloconda](why-alloconda.md). Day-to-day work and issue triage happen in
 [GitHub Issues](https://github.com/mattrobenolt/alloconda/issues).

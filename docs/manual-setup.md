@@ -27,9 +27,9 @@ usually work. See the [CLI documentation](python-cli.md) for available options.
 Alloconda is pre-1.0 and the `0.1.x` line follows the [API stability
 policy](stability.md): pin the build backend and CLI to the same exact version
 for reproducible builds and CI, for example
-`requires = ["alloconda==0.1.1"]` in `[build-system]` and
-`uvx alloconda==0.1.1 ...` for CLI commands (use
-`alloconda[zig]==0.1.1` when relying on the `ziglang` PyPI package). See
+`requires = ["alloconda==0.1.2"]` in `[build-system]` and
+`uvx alloconda==0.1.2 ...` for CLI commands (use
+`alloconda[zig]==0.1.2` when relying on the `ziglang` PyPI package). See
 [Pinning the CLI and build backend](build-backend.md#pinning-the-cli-and-build-backend).
 
 ## Step 2: Add alloconda dependency
@@ -37,15 +37,15 @@ for reproducible builds and CI, for example
 Use `zig fetch` to add alloconda to your `build.zig.zon`:
 
 ```bash
-zig fetch --save git+https://github.com/mattrobenolt/alloconda#v0.1.1
+zig fetch --save git+https://github.com/mattrobenolt/alloconda#v0.1.2
 ```
 
 With Zig 0.17 the ref is supplied as the URL fragment (`#<ref>`). This resolves
-the `v0.1.1` release tag and records it with a pinned commit and hash:
+the `v0.1.2` release tag and records it with a pinned commit and hash:
 
 ```zig
 .alloconda = .{
-    .url = "git+https://github.com/mattrobenolt/alloconda?ref=v0.1.1#<commit>",
+    .url = "git+https://github.com/mattrobenolt/alloconda?ref=v0.1.2#<commit>",
     .hash = "...",
 },
 ```
@@ -59,7 +59,7 @@ If the dependency is marked `.lazy = true` in `build.zig.zon`:
 
 ```zig
 .alloconda = .{
-    .url = "git+https://github.com/mattrobenolt/alloconda?ref=v0.1.1#<commit>",
+    .url = "git+https://github.com/mattrobenolt/alloconda?ref=v0.1.2#<commit>",
     .hash = "...",
     .lazy = true,
 },
@@ -239,8 +239,8 @@ uvx alloconda build
 uvx alloconda develop
 
 # Reproducible pinned equivalents:
-# uvx alloconda==0.1.1 build
-# uvx alloconda==0.1.1 develop
+# uvx alloconda==0.1.2 build
+# uvx alloconda==0.1.2 develop
 
 # Test the import
 python -c "import mypackage; print(mypackage.__native__)"

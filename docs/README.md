@@ -8,11 +8,11 @@ pieces:
 
 This book is a user guide for building your own extension with alloconda.
 Examples assume `uv` and `uvx` are available for running the CLI. The current
-release is `0.1.1`. Examples use unpinned `uvx alloconda` commands to follow the
+release is `0.1.2`. Examples use unpinned `uvx alloconda` commands to follow the
 latest release; alloconda is pre-1.0 and the `0.1.x` line follows the [API
 stability policy](stability.md), but pin the CLI and build backend to the same
 exact version for reproducible builds and CI (for example
-`uvx alloconda==0.1.1 ...` and `requires = ["alloconda==0.1.1"]`). See
+`uvx alloconda==0.1.2 ...` and `requires = ["alloconda==0.1.2"]`). See
 [Pinning the CLI and build
 backend](build-backend.md#pinning-the-cli-and-build-backend).
 

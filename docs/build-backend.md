@@ -30,21 +30,21 @@ build without a commit to your project. For reproducible local releases and
 CI, pin the exact version in both places:
 
 ```bash
-uvx alloconda==0.1.1 build
-uvx alloconda==0.1.1 wheel-all --python-version 3.15 --include-musllinux
+uvx alloconda==0.1.2 build
+uvx alloconda==0.1.2 wheel-all --python-version 3.15 --include-musllinux
 # Equivalent when you need a more complex requirement:
-uvx --from alloconda==0.1.1 alloconda build
+uvx --from alloconda==0.1.2 alloconda build
 ```
 
 and in `pyproject.toml`:
 
 ```toml
 [build-system]
-requires = ["alloconda==0.1.1"]
+requires = ["alloconda==0.1.2"]
 build-backend = "alloconda.build_backend"
 ```
 
-Use `alloconda[zig]==0.1.1` when you rely on the optional `ziglang` PyPI
+Use `alloconda[zig]==0.1.2` when you rely on the optional `ziglang` PyPI
 dependency instead of a system Zig installation. Keep the CLI version and the
 build backend version the same: the CLI and backend share configuration keys,
 wheel tags, metadata generation, and stub installation behavior, and mixing
@@ -262,7 +262,7 @@ jobs:
         run: |
           uv python install 3.15
           uv python install ${{ matrix.python-version }}
-          uvx --python 3.15 alloconda==0.1.1 wheel --python-version ${{ matrix.python-version }}
+          uvx --python 3.15 alloconda==0.1.2 wheel --python-version ${{ matrix.python-version }}
       - name: Install and test wheel
         run: |
           uv venv --python ${{ matrix.python-version }} .venv
@@ -275,7 +275,7 @@ Notes:
 
 - `uvx --python 3.15` runs the alloconda CLI with Python 3.15 even though the
   test environment uses the matrix target version. The command pins
-  `alloconda==0.1.1` for reproducibility; use the same version as your
+  `alloconda==0.1.2` for reproducibility; use the same version as your
   project's build backend.
 - Each matrix job builds one wheel for its target version; a release workflow
   can build the full matrix once and share `dist/` as an artifact instead. See

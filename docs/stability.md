@@ -21,8 +21,8 @@ the Zig library released alongside it.
   also add features, public APIs, CLI commands and flags, and configuration
   keys.
 - **`1.0.0` is the stability goal.** Alloconda aims to reach `1.0.0` once the
-  tracked post-0.1.1 gaps (see
-  [Roadmap](roadmap.md#after-011-pre-100)) are addressed or explicitly
+  tracked post-0.1.2 gaps (see
+  [Roadmap](roadmap.md#after-012-pre-100)) are addressed or explicitly
   stabilized. At and after `1.0.0`, Semantic Versioning applies in full:
   breaking changes require a new major version (`2.0.0`, ...), and deprecated
   APIs are removed no earlier than the next major release.
@@ -160,7 +160,7 @@ apply as documented.
 
 ## Supported versions and platforms
 
-The `0.1.1` support ranges are:
+The `0.1.2` support ranges are:
 
 - **Extension targets and wheels:** CPython 3.11–3.15. Opt-in ABI3 wheels
   (`cp3XX-abi3`) have a minimum target of Python 3.11 and the documented
@@ -182,7 +182,7 @@ listed above.
 
 ## See also
 
-- [Roadmap](roadmap.md): shipped milestones and tracked post-0.1.1 gaps.
+- [Roadmap](roadmap.md): shipped milestones and tracked post-0.1.2 gaps.
 - [Packaging](build-backend.md): build backend, ABI3, and pinning guidance.
 - [CLI guide](python-cli.md): commands, flags, and configuration.
 - [Changelog](https://github.com/mattrobenolt/alloconda/blob/main/CHANGELOG.md):
