@@ -102,27 +102,29 @@ complete:
   post-0.1.0 issues
   ([#68](https://github.com/mattrobenolt/alloconda/issues/68),
   [#69](https://github.com/mattrobenolt/alloconda/issues/69),
-  [#71](https://github.com/mattrobenolt/alloconda/issues/71)).
+  [#71](https://github.com/mattrobenolt/alloconda/issues/71),
+  [#72](https://github.com/mattrobenolt/alloconda/issues/72)).
 - Windows support has been removed; the toolkit targets macOS and Linux only.
 
-Alloconda is still alpha software: the current release is a prerelease
-(`0.0.1a9`), and the API and CLI may change until `0.1.0` ships. All issues
-assigned to the [0.1.0 milestone](https://github.com/mattrobenolt/alloconda/milestone/4)
-have landed; remaining release criteria are listed under
-[Exit criteria](#exit-criteria), with a small set of documented post-0.1.0
-issues rather than an undifferentiated backlog.
+`0.1.0` shipped on 2026-12-23. All 12 issues assigned to the
+[0.1.0 milestone](https://github.com/mattrobenolt/alloconda/milestone/4) are
+closed and the [exit criteria](#exit-criteria) are met. The `0.1.x` line is
+covered by the [API stability policy](stability.md): there are no breaking
+changes in `0.1.x`, and breaking changes before `1.0.0` require a minor release
+(`0.2.0`, `0.3.0`, and so on). Reaching `1.0.0`, where breaking changes require
+a major release, is the longer-term stability goal. A small set of documented
+post-0.1.0 issues remains rather than an undifferentiated backlog.
 
-## Milestone 0.1.0
+## Milestone 0.1.0 (shipped 2026-12-23)
 
-`0.1.0` is the first non-prerelease release. The earlier `0.2: Binding core
-parity`, `0.3: Async and interop`, and `0.4: Toolkit and distribution`
-milestones are complete and closed; their landed work is summarized above.
-All issues assigned to the `0.1.0` milestone have landed, and the remaining
-release criteria are listed under [Exit criteria](#exit-criteria).
+`0.1.0` is the first non-prerelease release and shipped on 2026-12-23 with its
+exit criteria met. The earlier `0.2: Binding core parity`, `0.3: Async and
+interop`, and `0.4: Toolkit and distribution` milestones are complete and
+closed; their landed work is summarized above.
 
 ### Landed 0.1.0 issues
 
-All issues assigned to the `0.1.0` milestone have landed:
+All issues assigned to the `0.1.0` milestone landed in or before `0.1.0`:
 
 - Owned and borrowed wrapper types
   ([#55](https://github.com/mattrobenolt/alloconda/issues/55)): compile-time
@@ -161,11 +163,11 @@ All issues assigned to the `0.1.0` milestone have landed:
   binding forms and `py_self` restrictions, no-dict layout guidance, pinning
   and `generate-ci` customization, and stubgen coexistence are documented.
 
-### Exit criteria
+### Exit criteria (met)
 
-`0.1.0` ships when:
+The `0.1.0` release met these exit criteria:
 
-- All issues assigned to the
+- All 12 issues assigned to the
   [`0.1.0` milestone](https://github.com/mattrobenolt/alloconda/milestone/4)
   are closed
   ([#7](https://github.com/mattrobenolt/alloconda/issues/7),
@@ -185,8 +187,9 @@ All issues assigned to the `0.1.0` milestone have landed:
   available without raw `py.c`/`py.ffi` escapes, and PEP 489 multi-phase module
   initialization with cached reference cleanup via `Module.withState` is
   implemented and tested.
-- An API stability and deprecation policy is documented, and the `alloconda`
-  package classifier is moved off `Development Status :: 3 - Alpha`.
+- The [API stability and deprecation policy](stability.md) is documented, and
+  the `alloconda` package classifier is `Development Status :: 4 - Beta`
+  (moved off `Development Status :: 3 - Alpha`).
 - The full Python 3.11–3.15 CI matrix is green.
 - ABI3 builds are verified.
 - The release workflow and a fresh new-user experience (NUX) run against the
@@ -194,8 +197,8 @@ All issues assigned to the `0.1.0` milestone have landed:
 
 ## After 0.1.0 (pre-1.0.0)
 
-These gaps are documented but are not blockers for `0.1.0`; they will be
-scheduled after it ships, with priority guided by adoption and feedback:
+These gaps are documented and tracked for post-0.1.0 releases, with priority
+guided by adoption and feedback:
 
 - Async support beyond protocol slots: there is no async runtime or event-loop
   integration, and `am_send` / async generators are not implemented.
@@ -235,6 +238,11 @@ scheduled after it ships, with priority guided by adoption and feedback:
   result, or an alternate hook shape, while keeping the raw signature
   compatible; [#67](https://github.com/mattrobenolt/alloconda/issues/67) is the
   0.1.0 minimum.
+- Positional-or-keyword options params and omitted-vs-`None` sentinel
+  ([#72](https://github.com/mattrobenolt/alloconda/issues/72)): support
+  preserving positional callers alongside options-struct fields, and provide a
+  `py.Unset` / `py.Maybe(T)` style sentinel for omitted-vs-explicit-`None`
+  handling without custom binders.
 - Adoption and feedback: adoption is early compared with PyO3 and maturin, and
   post-0.1.0 priorities will follow consumer feedback and issues.
 

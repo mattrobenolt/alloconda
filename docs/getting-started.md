@@ -10,11 +10,13 @@ This tutorial creates a tiny extension module that exposes `hello(name)`.
 - `uv` for project init and running the CLI via `uvx`.
 - Network access for `zig fetch` (or pass `--alloconda-path`).
 
-The examples use the released CLI via `uvx`. Because alloconda is pre-1.0,
-unpinned `uvx alloconda` follows the latest release. For reproducible builds
-and CI, pin the CLI and build backend to the same version, for example
-`uvx alloconda==0.0.1a9 ...` and `requires = ["alloconda==0.0.1a9"]` (or
-`alloconda[zig]==0.0.1a9` when using the Zig PyPI package). See [Pinning the CLI
+The examples use the released CLI via `uvx`. The current release is `0.1.0`;
+alloconda is pre-1.0, and the `0.1.x` line follows the [API stability
+policy](stability.md), while unpinned `uvx alloconda` follows the latest
+release. For reproducible builds and CI, pin the CLI and build backend to the
+same version, for example
+`uvx alloconda==0.1.0 ...` and `requires = ["alloconda==0.1.0"]` (or
+`alloconda[zig]==0.1.0` when using the Zig PyPI package). See [Pinning the CLI
 and build backend](build-backend.md#pinning-the-cli-and-build-backend). The
 unpinned commands below match the latest release.
 
@@ -39,7 +41,7 @@ From a working directory, run:
 ```bash
 uvx alloconda init
 # Or, for a reproducible build with a pinned CLI:
-uvx alloconda==0.0.1a9 init
+uvx alloconda==0.1.0 init
 ```
 
 To skip the manual `uv init` step, `uvx alloconda new hello_alloconda` creates
@@ -56,8 +58,8 @@ Local `--alloconda-path` checkouts also produce a local `file://` build
 requirement; released installs keep the plain PyPI `alloconda` requirement.
 For reproducible projects and CI, replace the plain requirement with an exact
 version matching the CLI, for example
-`requires = ["alloconda==0.0.1a9"]` in `pyproject.toml` (or
-`alloconda[zig]==0.0.1a9` when relying on the `ziglang` PyPI package).
+`requires = ["alloconda==0.1.0"]` in `pyproject.toml` (or
+`alloconda[zig]==0.1.0` when relying on the `ziglang` PyPI package).
 
 `alloconda init` writes:
 

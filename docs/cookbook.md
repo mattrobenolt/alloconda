@@ -749,7 +749,7 @@ If symbol detection picks the wrong `PyInit_*`, pass the module explicitly:
 
 ```bash
 uvx alloconda build --module _my_module
-# Pinned: uvx alloconda==0.0.1a9 build --module _my_module
+# Pinned: uvx alloconda==0.1.0 build --module _my_module
 ```
 
 ## Control `__init__.py`

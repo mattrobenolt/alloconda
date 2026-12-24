@@ -13,36 +13,38 @@ requires = ["alloconda"]
 build-backend = "alloconda.build_backend"
 ```
 
-The requirement above follows the latest release. Because alloconda is
-pre-1.0, pin the CLI and build backend to the same exact version for
-reproducible builds and CI; see [Pinning the CLI and build
-backend](#pinning-the-cli-and-build-backend).
+The requirement above follows the latest release. For reproducible builds and
+CI, pin the CLI and build backend to the same exact version; see [Pinning the
+CLI and build backend](#pinning-the-cli-and-build-backend). The `0.1.x` line
+follows the [API stability policy](stability.md).
 
 ## Pinning the CLI and build backend
 
-Alloconda is pre-1.0, so releases can change the CLI flags, build backend,
-configuration keys, wheel metadata behavior, and generated stubs. Unpinned
+Alloconda is pre-1.0: the `0.1.x` line is stable under the [API stability
+policy](stability.md) with no breaking changes, while later minor releases
+before `1.0.0` can still change the CLI flags, build backend, configuration
+keys, wheel metadata behavior, and generated stubs. Unpinned
 `uvx alloconda ...` commands resolve the latest PyPI release (subject to uv's
 cache and tool installation state), which means a new release can change a
 build without a commit to your project. For reproducible local releases and
-CI, pin the exact prerelease version in both places:
+CI, pin the exact version in both places:
 
 ```bash
-uvx alloconda==0.0.1a9 build
-uvx alloconda==0.0.1a9 wheel-all --python-version 3.15 --include-musllinux
+uvx alloconda==0.1.0 build
+uvx alloconda==0.1.0 wheel-all --python-version 3.15 --include-musllinux
 # Equivalent when you need a more complex requirement:
-uvx --from alloconda==0.0.1a9 alloconda build
+uvx --from alloconda==0.1.0 alloconda build
 ```
 
 and in `pyproject.toml`:
 
 ```toml
 [build-system]
-requires = ["alloconda==0.0.1a9"]
+requires = ["alloconda==0.1.0"]
 build-backend = "alloconda.build_backend"
 ```
 
-Use `alloconda[zig]==0.0.1a9` when you rely on the optional `ziglang` PyPI
+Use `alloconda[zig]==0.1.0` when you rely on the optional `ziglang` PyPI
 dependency instead of a system Zig installation. Keep the CLI version and the
 build backend version the same: the CLI and backend share configuration keys,
 wheel tags, metadata generation, and stub installation behavior, and mixing
@@ -257,7 +259,7 @@ jobs:
         run: |
           uv python install 3.15
           uv python install ${{ matrix.python-version }}
-          uvx --python 3.15 alloconda==0.0.1a9 wheel --python-version ${{ matrix.python-version }}
+          uvx --python 3.15 alloconda==0.1.0 wheel --python-version ${{ matrix.python-version }}
       - name: Install and test wheel
         run: |
           uv venv --python ${{ matrix.python-version }} .venv
@@ -270,7 +272,7 @@ Notes:
 
 - `uvx --python 3.15` runs the alloconda CLI with Python 3.15 even though the
   test environment uses the matrix target version. The command pins
-  `alloconda==0.0.1a9` for reproducibility; use the same version as your
+  `alloconda==0.1.0` for reproducibility; use the same version as your
   project's build backend.
 - Each matrix job builds one wheel for its target version; a release workflow
   can build the full matrix once and share `dist/` as an artifact instead. See

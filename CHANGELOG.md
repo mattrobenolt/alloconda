@@ -6,8 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-23
+
 ### Added
 
+- API stability and deprecation policy in `docs/stability.md` covering Semantic
+  Versioning expectations for `0.1.x` and pre-1.0 releases, the public API
+  surface, non-breaking additions, deprecation notice requirements, raw
+  `py.c`/`py.ffi.c` caveats, and supported Python/Zig/platform ranges. The
+  `alloconda` package classifier is now `Development Status :: 4 - Beta`.
 - PEP 489 multi-phase module initialization and per-module state hooks
   ([#12](https://github.com/mattrobenolt/alloconda/issues/12)):
   `py.module(...)` now emits a multi-phase `PyModuleDef` (`PyModuleDef_Init` +

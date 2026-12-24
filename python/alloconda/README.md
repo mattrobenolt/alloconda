@@ -27,26 +27,28 @@ for the recommended build-and-test workflow.
 
 ## Pinning the CLI and build backend
 
-Alloconda is pre-1.0, so unpinned `uvx alloconda` commands follow the latest
-PyPI release and can pick up behavior changes between builds. For reproducible
-builds and CI, pin the CLI and build backend to the same exact version:
+Alloconda is pre-1.0, and the `0.1.x` line follows the [API stability
+policy](https://alloconda.withmatt.com/stability.html) with no breaking
+changes. Unpinned `uvx alloconda` commands follow the latest PyPI release and
+can pick up behavior changes between builds. For reproducible builds and CI,
+pin the CLI and build backend to the same exact version:
 
 ```bash
-uvx alloconda==0.0.1a9 build
-uvx alloconda==0.0.1a9 wheel-all --python-version 3.15 --include-musllinux
+uvx alloconda==0.1.0 build
+uvx alloconda==0.1.0 wheel-all --python-version 3.15 --include-musllinux
 # Equivalent when you need a more complex requirement:
-uvx --from alloconda==0.0.1a9 alloconda build
+uvx --from alloconda==0.1.0 alloconda build
 ```
 
 In `pyproject.toml`, pin the same version:
 
 ```toml
 [build-system]
-requires = ["alloconda==0.0.1a9"]
+requires = ["alloconda==0.1.0"]
 build-backend = "alloconda.build_backend"
 ```
 
-Use `alloconda[zig]==0.0.1a9` when you rely on the optional `ziglang` PyPI
+Use `alloconda[zig]==0.1.0` when you rely on the optional `ziglang` PyPI
 dependency. Keeping CLI and backend versions aligned avoids differences between
 `alloconda ...` commands and PEP 517 builds (`uv build`, `pip install`).
 Released installs write a plain `alloconda` requirement from `init`; a source
@@ -240,7 +242,7 @@ Options:
 
 The generated build steps invoke `uvx --python 3.15 alloconda ...` and
 `uvx twine check ...` without version pins; edit them to pin an exact version
-(for example `alloconda==0.0.1a9`) and match the pinned build backend in
+(for example `alloconda==0.1.0`) and match the pinned build backend in
 `pyproject.toml` for reproducible CI.
 
 The build matrix comes from the generated `wheel-all` command and

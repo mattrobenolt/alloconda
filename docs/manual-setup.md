@@ -24,11 +24,12 @@ build-backend = "alloconda.build_backend"
 Optional configuration can be added under `[tool.alloconda]`, but defaults
 usually work. See the [CLI documentation](python-cli.md) for available options.
 
-Alloconda is pre-1.0: pin the build backend and CLI to the same exact version
+Alloconda is pre-1.0 and the `0.1.x` line follows the [API stability
+policy](stability.md): pin the build backend and CLI to the same exact version
 for reproducible builds and CI, for example
-`requires = ["alloconda==0.0.1a9"]` in `[build-system]` and
-`uvx alloconda==0.0.1a9 ...` for CLI commands (use
-`alloconda[zig]==0.0.1a9` when relying on the `ziglang` PyPI package). See
+`requires = ["alloconda==0.1.0"]` in `[build-system]` and
+`uvx alloconda==0.1.0 ...` for CLI commands (use
+`alloconda[zig]==0.1.0` when relying on the `ziglang` PyPI package). See
 [Pinning the CLI and build backend](build-backend.md#pinning-the-cli-and-build-backend).
 
 ## Step 2: Add alloconda dependency
@@ -225,8 +226,8 @@ uvx alloconda build
 uvx alloconda develop
 
 # Reproducible pinned equivalents:
-# uvx alloconda==0.0.1a9 build
-# uvx alloconda==0.0.1a9 develop
+# uvx alloconda==0.1.0 build
+# uvx alloconda==0.1.0 develop
 
 # Test the import
 python -c "import mypackage; print(mypackage.__native__)"

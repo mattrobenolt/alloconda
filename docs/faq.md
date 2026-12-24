@@ -51,11 +51,12 @@ also writes a local `file://` build requirement for its Python project; a
 
 ## How do I pin the alloconda CLI and build backend?
 
-Because alloconda is pre-1.0, pin the CLI invocation and the build backend to
-the same exact version for reproducible builds and CI, for example
-`uvx alloconda==0.0.1a9 build` and
-`requires = ["alloconda==0.0.1a9"]` in `[build-system]` (use
-`alloconda[zig]==0.0.1a9` when relying on the `ziglang` PyPI package). If you
+Because alloconda is pre-1.0 (with `0.1.x` covered by the [API stability
+policy](stability.md)), pin the CLI invocation and the build backend to the
+same exact version for reproducible builds and CI, for example
+`uvx alloconda==0.1.0 build` and
+`requires = ["alloconda==0.1.0"]` in `[build-system]` (use
+`alloconda[zig]==0.1.0` when relying on the `ziglang` PyPI package). If you
 generated a workflow with `alloconda generate-ci`, also pin the `uvx` commands
 inside the workflow. See [Pinning the CLI and build
 backend](build-backend.md#pinning-the-cli-and-build-backend) and [Pinning the

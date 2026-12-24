@@ -46,11 +46,14 @@ uvx alloconda develop
 uv run python -c "import hello_alloconda; print(hello_alloconda.hello('alloconda'))"
 ```
 
-Alloconda is pre-1.0, so pin the CLI and build backend to the same exact
-version for reproducible builds and CI, for example
-`uvx alloconda==0.0.1a9 ...` and `requires = ["alloconda==0.0.1a9"]` (or
-`alloconda[zig]==0.0.1a9` when using the `ziglang` PyPI package). See
-[Pinning the CLI and build backend](https://alloconda.withmatt.com/build-backend.html#pinning-the-cli-and-build-backend).
+The current release is `0.1.0`. Alloconda is pre-1.0, and the `0.1.x` line
+follows the [API stability policy](https://alloconda.withmatt.com/stability.html)
+(no breaking changes in `0.1.x`; breaking changes before `1.0.0` require a
+minor release). Pin the CLI and build backend to the same exact version for
+reproducible builds and CI, for example `uvx alloconda==0.1.0 ...` and
+`requires = ["alloconda==0.1.0"]` (or `alloconda[zig]==0.1.0` when using the
+`ziglang` PyPI package). See [Pinning the CLI and build
+backend](https://alloconda.withmatt.com/build-backend.html#pinning-the-cli-and-build-backend).
 
 Zig 0.17 is used from `PATH` when present; otherwise the CLI falls back to the
 `ziglang` PyPI package (or `uvx --from ziglang python-zig`), and
@@ -130,6 +133,9 @@ or by editing its commands, including ABI3 and cross targets. See
   reference.
 - [Why alloconda](https://alloconda.withmatt.com/why-alloconda.html) — how it
   compares to PyO3 and maturin, what Zig adds, and current gaps.
+- [API stability policy](https://alloconda.withmatt.com/stability.html) —
+  Semantic Versioning expectations, public API definition, and deprecation
+  process.
 - [Roadmap](https://alloconda.withmatt.com/roadmap.html) — direction and open
   work grouped into milestones.
 - [Zig API reference](https://alloconda.withmatt.com/zig-docs/) — generated from
