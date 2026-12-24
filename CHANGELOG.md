@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- ABI3 builds against Python 3.11 headers no longer fail because
+  `getbufferproc`/`releasebufferproc` are missing from the limited-API
+  translation. Buffer protocol slots now use `ffi.GetBufferProc` /
+  `ffi.ReleaseBufferProc` (also re-exported as `py.GetBufferProc` /
+  `py.ReleaseBufferProc`), with fallback callback signatures matching the
+  translated typedefs.
+
 ## [0.1.0] - 2026-12-23
 
 ### Added

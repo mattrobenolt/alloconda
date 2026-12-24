@@ -21,6 +21,33 @@ pub const VisitArg = ?*anyopaque;
 /// C callback type for GC traverse hooks (`visitproc`).
 pub const VisitProc = ?*const fn ([*c]c.PyObject, VisitArg) callconv(.c) c_int;
 
+/// Resolve the `getbufferproc` callback type for an API namespace.
+///
+/// The typedef lives in `cpython/object.h`, which is skipped under
+/// `Py_LIMITED_API` on Python 3.11 even though `Py_buffer` is part of the
+/// stable ABI since Python 3.11. Fall back to the matching function pointer
+/// type so ABI3 builds keep the buffer protocol slots.
+fn GetBufferProcType(comptime api: type) type {
+    return if (@hasDecl(api, "getbufferproc"))
+        api.getbufferproc
+    else
+        ?*const fn ([*c]api.PyObject, [*c]api.Py_buffer, c_int) callconv(.c) c_int;
+}
+
+/// C callback type for buffer export (`getbufferproc`).
+pub const GetBufferProc = GetBufferProcType(c);
+
+/// Resolve the `releasebufferproc` callback type for an API namespace.
+fn ReleaseBufferProcType(comptime api: type) type {
+    return if (@hasDecl(api, "releasebufferproc"))
+        api.releasebufferproc
+    else
+        ?*const fn ([*c]api.PyObject, [*c]api.Py_buffer) callconv(.c) void;
+}
+
+/// C callback type for buffer release (`releasebufferproc`).
+pub const ReleaseBufferProc = ReleaseBufferProcType(c);
+
 /// Python memory allocator domain selected by the allocator factories below.
 pub const PyMemDomain = enum {
     /// `PyMem_RawMalloc`/`PyMem_RawRealloc`/`PyMem_RawFree`: thread-safe and
@@ -1091,4 +1118,31 @@ inline fn voidOrError(v: c.Py_ssize_t) !void {
 inline fn ssizeOrError(v: c.Py_ssize_t) !usize {
     if (v < 0) return error.PythonError;
     return @intCast(v);
+}
+
+test "buffer callback aliases fall back when limited-API typedefs are missing" {
+    const FakeLimited = struct {
+        pub const PyObject = extern struct { _unused: u8 };
+        pub const Py_buffer = extern struct { buf: ?*anyopaque };
+    };
+    const ExpectedGet = ?*const fn (
+        [*c]FakeLimited.PyObject,
+        [*c]FakeLimited.Py_buffer,
+        c_int,
+    ) callconv(.c) c_int;
+    const ExpectedRelease = ?*const fn (
+        [*c]FakeLimited.PyObject,
+        [*c]FakeLimited.Py_buffer,
+    ) callconv(.c) void;
+    try std.testing.expect(GetBufferProcType(FakeLimited) == ExpectedGet);
+    try std.testing.expect(ReleaseBufferProcType(FakeLimited) == ExpectedRelease);
+
+    const FakeFull = struct {
+        pub const PyObject = extern struct { _unused: u8 };
+        pub const Py_buffer = extern struct { buf: ?*anyopaque };
+        pub const getbufferproc = ExpectedGet;
+        pub const releasebufferproc = ExpectedRelease;
+    };
+    try std.testing.expect(GetBufferProcType(FakeFull) == ExpectedGet);
+    try std.testing.expect(ReleaseBufferProcType(FakeFull) == ExpectedRelease);
 }

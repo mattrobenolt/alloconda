@@ -490,18 +490,18 @@ fn propertySetterFromSpecs(comptime Specs: type, comptime layout: ClassLayout) c
 pub const BufferSpec = struct {
     pub const is_buffer_spec = true;
 
-    get: c.getbufferproc = null,
-    release: c.releasebufferproc = null,
-    get_no_dict: c.getbufferproc = null,
-    release_no_dict: c.releasebufferproc = null,
+    get: ffi.GetBufferProc = null,
+    release: ffi.ReleaseBufferProc = null,
+    get_no_dict: ffi.GetBufferProc = null,
+    release_no_dict: ffi.ReleaseBufferProc = null,
 
     /// Select the getbuffer callback for a class layout.
-    pub fn getFor(self: BufferSpec, has_dict: bool) c.getbufferproc {
+    pub fn getFor(self: BufferSpec, has_dict: bool) ffi.GetBufferProc {
         return if (has_dict) self.get else self.get_no_dict;
     }
 
     /// Select the releasebuffer callback for a class layout.
-    pub fn releaseFor(self: BufferSpec, has_dict: bool) c.releasebufferproc {
+    pub fn releaseFor(self: BufferSpec, has_dict: bool) ffi.ReleaseBufferProc {
         return if (has_dict) self.release else self.release_no_dict;
     }
 };
@@ -543,12 +543,12 @@ pub fn buffer(comptime options: anytype) BufferSpec {
     return spec;
 }
 
-fn bufferGetProc(comptime func: anytype, comptime layout: ClassLayout) c.getbufferproc {
+fn bufferGetProc(comptime func: anytype, comptime layout: ClassLayout) ffi.GetBufferProc {
     const Wrapper = BufferGetWrapperType(func, layout);
     return @ptrCast(&Wrapper.call);
 }
 
-fn bufferReleaseProc(comptime func: anytype, comptime layout: ClassLayout) c.releasebufferproc {
+fn bufferReleaseProc(comptime func: anytype, comptime layout: ClassLayout) ffi.ReleaseBufferProc {
     const Wrapper = BufferReleaseWrapperType(func, layout);
     return @ptrCast(&Wrapper.call);
 }
@@ -4563,6 +4563,25 @@ test "options struct validation and field count" {
     const Empty = struct {};
     comptime validateOptionsStruct(Empty);
     try std.testing.expectEqual(@as(usize, 0), comptime optionsFieldCount(Empty));
+}
+
+test "buffer spec uses API-safe callback types" {
+    const Handlers = struct {
+        fn get(_: [*c]c.PyObject, _: [*c]c.Py_buffer, _: c_int) callconv(.c) c_int {
+            return 0;
+        }
+
+        fn release(_: [*c]c.PyObject, _: [*c]c.Py_buffer) callconv(.c) void {}
+    };
+
+    const spec: BufferSpec = .{
+        .get = &Handlers.get,
+        .release = &Handlers.release,
+        .get_no_dict = &Handlers.get,
+        .release_no_dict = &Handlers.release,
+    };
+    try std.testing.expect(spec.getFor(true) == &Handlers.get);
+    try std.testing.expect(spec.releaseFor(false) == &Handlers.release);
 }
 
 test "parseSignature accepts bare star and capture-only signatures" {
