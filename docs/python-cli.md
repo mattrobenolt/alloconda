@@ -414,10 +414,11 @@ metadata. `inspect` validates the wheel structure as well as reading metadata:
   backslashes, and duplicate entries are reported);
 - a single top-level `.dist-info` directory contains `WHEEL`, `METADATA`, and
   `RECORD`;
-- `RECORD` lists every archive file (except optionally itself), references no
-  missing files, and its hashes and sizes match the archive bytes. Hash/size
-  mismatches, malformed rows, duplicate paths, and unsafe paths are validation
-  errors; missing hashes are warnings;
+- `RECORD` lists every archive file, including itself with an empty hash and
+  size, references no missing files, and its hashes and sizes match the archive
+  bytes. Hash/size mismatches, malformed rows, duplicate paths, unsafe paths,
+  and a missing `RECORD` self-entry are validation errors; missing hashes are
+  warnings;
 - `WHEEL` `Tag:` entries match the wheel filename tags (including compressed
   tags such as `cp313.cp314`), and `Wheel-Version`/`Root-Is-Purelib` are valid;
 - `METADATA` `Name` and `Version` match the wheel filename and dist-info

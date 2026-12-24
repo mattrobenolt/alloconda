@@ -492,6 +492,10 @@ def _verify_record(
         errors.append("RECORD references missing files: " + ", ".join(extra))
         ok = False
 
+    if record_name not in entries:
+        errors.append(f"RECORD is missing its own entry: {record_name}")
+        ok = False
+
     missing = sorted(
         path for path in actual_files if path not in entries and path != record_name
     )

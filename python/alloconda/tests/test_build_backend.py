@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import tarfile
 import zipfile
 from pathlib import Path
 
 import pytest
 
-from alloconda.build_backend import build_sdist, build_wheel
+from alloconda.build_backend import build_editable, build_sdist, build_wheel
 from alloconda.cli_helpers import GENERATED_STUB_MARKER, read_project_metadata
+from alloconda.cli_inspect import inspect_wheel
 from alloconda.wheel_builder import format_metadata
 
 
@@ -543,6 +546,81 @@ def test_build_wheel_from_extracted_sdist(tmp_path: Path) -> None:
     assert f"{dist_info}/licenses/licenses/LICENSE.MIT" in names
     assert wheel_metadata == (extracted / "PKG-INFO").read_text()
     assert f"{dist_info}/licenses/LICENSE," in record
+    assert f"{dist_info}/RECORD,,\n" in record
+
+
+def assert_record_lists_itself(wheel_path: Path, dist_info: str) -> None:
+    record_name = f"{dist_info}/RECORD"
+    with zipfile.ZipFile(wheel_path) as zf:
+        record_text = zf.read(record_name).decode()
+        archive_files = {
+            name for name in zf.namelist() if not name.endswith("/")
+        }
+
+    rows = list(csv.reader(io.StringIO(record_text)))
+    paths = [row[0] for row in rows]
+    assert paths == sorted(paths)
+    assert set(paths) == archive_files
+    assert paths.count(record_name) == 1
+    assert [row for row in rows if row[0] == record_name] == [
+        [record_name, "", ""]
+    ]
+
+
+def test_build_wheel_record_includes_self_entry(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    write_sdist_project(root)
+    lib_path = tmp_path / "libdemo.so"
+    lib_path.write_bytes(b"fake library")
+    wheel_dir = tmp_path / "wheel"
+
+    wheel_name = build_wheel(
+        str(wheel_dir),
+        {
+            "project-dir": str(root),
+            "package-dir": str(root / "python" / "demo"),
+            "lib": str(lib_path),
+            "module-name": "demo",
+            "skip-build": "true",
+            "no-init": "true",
+            "python-tag": "cp315",
+            "abi-tag": "cp315",
+            "platform-tag": "manylinux_2_28_x86_64",
+            "ext-suffix": ".so",
+        },
+    )
+
+    wheel_path = wheel_dir / wheel_name
+    assert_record_lists_itself(wheel_path, "demo-1.2.3.dist-info")
+    assert inspect_wheel(wheel_path, verify=True)["valid"] is True
+
+
+def test_build_editable_record_includes_self_entry(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    write_sdist_project(root)
+    lib_path = tmp_path / "libdemo.so"
+    lib_path.write_bytes(b"fake library")
+    wheel_dir = tmp_path / "wheel"
+    wheel_dir.mkdir()
+
+    wheel_name = build_editable(
+        str(wheel_dir),
+        {
+            "project-dir": str(root),
+            "package-dir": str(root / "python" / "demo"),
+            "lib": str(lib_path),
+            "module-name": "demo",
+            "skip-build": "true",
+            "no-init": "true",
+            "python-tag": "cp315",
+            "abi-tag": "cp315",
+            "platform-tag": "manylinux_2_28_x86_64",
+            "ext-suffix": ".so",
+        },
+    )
+
+    assert wheel_name == "demo-1.2.3-cp315-cp315-manylinux_2_28_x86_64.whl"
+    assert_record_lists_itself(wheel_dir / wheel_name, "demo-1.2.3.dist-info")
 
 
 def test_build_sdist_from_extracted_sdist_has_single_pkg_info(

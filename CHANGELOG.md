@@ -13,6 +13,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ([#73](https://github.com/mattrobenolt/alloconda/issues/73)), avoiding
   intermittent `ProtocolError` failures while fetching dependencies on GitHub
   Actions.
+- Always include the wheel `RECORD` file's own `<dist-info>/RECORD,,` entry with
+  an empty hash and size in emitted wheel `RECORD` files, keeping entries
+  deterministically sorted, for CLI, PEP 517, and editable wheel builds. This
+  fixes PyPI Warehouse rejecting wheels whose `RECORD` omitted itself
+  ([#75](https://github.com/mattrobenolt/alloconda/issues/75)).
+- `alloconda inspect` now reports a missing `RECORD` self-entry as a validation
+  error, matching PyPI's requirement that `RECORD` list itself.
 
 ## [0.1.0] - 2026-12-23
 

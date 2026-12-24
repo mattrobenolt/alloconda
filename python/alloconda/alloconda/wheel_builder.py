@@ -416,18 +416,18 @@ def format_wheel(opts: WheelOptions) -> str:
 
 def write_record(root: Path, dist_info: Path) -> None:
     record_path = dist_info / "RECORD"
-    entries = []
+    record_rel = record_path.relative_to(root).as_posix()
+    entries: list[tuple[str, str, str]] = []
 
     for path in sorted(root.rglob("*")):
-        if not path.is_file():
+        if not path.is_file() or path == record_path:
             continue
         rel = path.relative_to(root).as_posix()
-        if path == record_path:
-            entries.append((rel, "", ""))
-            continue
         digest, size = hash_file(path)
         entries.append((rel, digest, size))
 
+    entries.append((record_rel, "", ""))
+    entries.sort(key=lambda entry: entry[0])
     record_path.write_text("\n".join(",".join(row) for row in entries) + "\n")
 
 

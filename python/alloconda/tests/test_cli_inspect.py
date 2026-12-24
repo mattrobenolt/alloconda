@@ -293,6 +293,7 @@ def test_record_malformed_rows_and_hashes(tmp_path: Path) -> None:
         "demo/_demo.cpython-314-aarch64-linux-gnu.so,sha256=abc,not-a-size\n"
         f"{DIST_INFO}/METADATA,sha256=abc,0\n"
         f"{DIST_INFO}/WHEEL,sha256=abc,0\n"
+        f"{DIST_INFO}/RECORD,,\n"
     )
     wheel = _write_wheel(tmp_path, record_text=record_text)
 
@@ -318,6 +319,20 @@ def test_record_missing_hash_is_a_warning(tmp_path: Path) -> None:
 
     assert result["valid"] is True
     assert any("has no hash" in w for w in result["warnings"])
+
+
+def test_record_missing_self_entry_is_reported(tmp_path: Path) -> None:
+    files = _default_files()
+    rows = [
+        (name, _record_hash(data), str(len(data))) for name, data in files.items()
+    ]
+
+    wheel = _write_wheel(tmp_path, record_rows=rows)
+    result = inspect_wheel(wheel, verify=False)
+
+    assert result["valid"] is False
+    assert result["record_verified"] is False
+    assert f"RECORD is missing its own entry: {DIST_INFO}/RECORD" in result["errors"]
 
 
 def test_record_missing_file_is_reported(tmp_path: Path) -> None:

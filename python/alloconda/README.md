@@ -392,13 +392,15 @@ uvx alloconda inspect-lib zig-out/lib/liballotest.dylib
 `inspect` also validates the wheel before reporting its metadata: archive paths
 must be relative and normalized (no absolute paths, `..`, or backslashes, and no
 duplicate entries); a single top-level `.dist-info` directory must contain
-`WHEEL`, `METADATA`, and `RECORD`; `RECORD` must list every archive file (except
-optionally itself), reference no missing files, and match file hashes and sizes
-where provided; `WHEEL` tags must match the wheel filename tags (including
-compressed tags), with valid `Wheel-Version`/`Root-Is-Purelib`; and `METADATA`
-`Name`/`Version` must match the filename and dist-info directory. The wheel must
-contain at least one extension module. Malformed rows, hash/size mismatches,
-missing/extra files, and unsafe paths are errors; missing hashes are warnings.
+`WHEEL`, `METADATA`, and `RECORD`; `RECORD` must list every archive file,
+including itself with an empty hash and size, reference no missing files, and
+match file hashes and sizes where provided; `WHEEL` tags must match the wheel
+filename tags (including compressed tags), with valid
+`Wheel-Version`/`Root-Is-Purelib`; and `METADATA` `Name`/`Version` must match
+the filename and dist-info directory. The wheel must contain at least one
+extension module. Malformed rows, hash/size mismatches, missing/extra files,
+unsafe paths, and a missing `RECORD` self-entry are errors; missing hashes are
+warnings.
 
 `--verify` exits non-zero on validation errors. `--json` emits a single object
 for one wheel or an array for multiple wheels with sorted keys, including
