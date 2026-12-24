@@ -60,8 +60,10 @@ test-all:
     cd python/fastproto && just build test
 
 docs:
-    rm -rf docs/zig-docs
-    docgen --root src/root.zig --out docs/zig-docs --title alloconda --repo-url https://github.com/mattrobenolt/alloconda --rev main
+    rm -rf build/docgen docs/zig-docs
+    mkdir -p build/docgen
+    docgen --root src/root.zig --out build/docgen --format json --title alloconda --repo-url https://github.com/mattrobenolt/alloconda --rev main
+    python3 scripts/render_docgen_md.py build/docgen/api.json docs/zig-docs/index.md
     mdbook build
 
 docs-serve: docs

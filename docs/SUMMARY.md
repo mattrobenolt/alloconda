@@ -8,6 +8,7 @@
 - [Manual setup](manual-setup.md)
 - [Project layout](project-layout.md)
 - [Writing modules](zig-api.md)
+- [Zig API reference](zig-docs/index.md)
 - [Working with Python types](types.md)
 - [Error handling](errors.md)
 - [CLI guide](python-cli.md)

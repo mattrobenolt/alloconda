@@ -80,9 +80,11 @@ Page navigation lives in `docs/SUMMARY.md`; add new chapters there so mdBook
 includes them.
 
 Zig API docs are generated with
-[baskingspot docgen](https://github.com/baskingspot/docgen) into `docs/zig-docs`.
-`just docs` runs docgen and then mdBook, which copies the reference into the
-built book at `book/zig-docs/`.
+[baskingspot docgen](https://github.com/baskingspot/docgen) as JSON
+(`build/docgen/api.json`). `scripts/render_docgen_md.py` renders that JSON into
+the mdBook chapter `docs/zig-docs/index.md`, which is served at `/zig-docs/` as
+part of the built book. `just docs` generates the JSON, renders the chapter,
+and builds the book. Generated API reference files are ignored by git.
 
 ```bash
 just docs

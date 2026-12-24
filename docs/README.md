@@ -22,8 +22,10 @@ Project links:
 - Zig API: <https://alloconda.withmatt.com/zig-docs/>
 - Stability policy: <https://alloconda.withmatt.com/stability.html>
 
-The Zig API reference is generated from `src/root.zig` and published alongside
-this book at <https://alloconda.withmatt.com/zig-docs/>.
+The Zig API reference is generated from `src/root.zig` with
+[baskingspot docgen](https://github.com/baskingspot/docgen), rendered into an
+mdBook chapter at `/zig-docs/`, and published with this book at
+<https://alloconda.withmatt.com/zig-docs/>.
 
 ## What alloconda is best at
 

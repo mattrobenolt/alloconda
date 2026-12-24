@@ -139,7 +139,7 @@ or by editing its commands, including ABI3 and cross targets. See
 - [Roadmap](https://alloconda.withmatt.com/roadmap.html) — direction and open
   work grouped into milestones.
 - [Zig API reference](https://alloconda.withmatt.com/zig-docs/) — generated from
-  `src/root.zig`.
+  `src/root.zig` with baskingspot docgen and rendered as an mdBook chapter.
 - [Changelog](CHANGELOG.md) — notable changes.
 - [Contributing](CONTRIBUTING.md) — development setup, tests, and docs builds.
 - [GitHub repository](https://github.com/mattrobenolt/alloconda) and

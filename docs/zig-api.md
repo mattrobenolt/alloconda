@@ -2,9 +2,10 @@
 
 Alloconda exposes a small, Zig-first API for defining Python modules.
 
-The generated API reference is published alongside this book at
-[zig-docs/index.html](zig-docs/index.html). It is generated from `src/root.zig`
-with [baskingspot docgen](https://github.com/baskingspot/docgen).
+The generated API reference is part of this book at
+[Zig API reference](zig-docs/index.md). It is generated from `src/root.zig`
+with [baskingspot docgen](https://github.com/baskingspot/docgen) and published
+at <https://alloconda.withmatt.com/zig-docs/>.
 
 To generate the API reference and build the book locally:
 
