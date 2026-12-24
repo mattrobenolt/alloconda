@@ -94,7 +94,8 @@ complete:
   pinning and `generate-ci` matrix customization
   ([#62](https://github.com/mattrobenolt/alloconda/issues/62)), and stubgen
   coexistence with hand-authored aliases and generics
-  ([#70](https://github.com/mattrobenolt/alloconda/issues/70)).
+  ([#70](https://github.com/mattrobenolt/alloconda/issues/70)). The generated
+  Zig API reference is rendered as an mdBook chapter at `/zig-docs/`.
 - `ziglang` PyPI resolution and a `uvx` fallback make it possible to build
   without a system Zig install.
 - The pgz consumer proof ([#49](https://github.com/mattrobenolt/alloconda/issues/49))
@@ -107,18 +108,17 @@ complete:
   [#65](https://github.com/mattrobenolt/alloconda/issues/65),
   [#66](https://github.com/mattrobenolt/alloconda/issues/66),
   [#67](https://github.com/mattrobenolt/alloconda/issues/67),
-  [#70](https://github.com/mattrobenolt/alloconda/issues/70)). Follow-up work
-  for interned names and fast method calls
+  [#70](https://github.com/mattrobenolt/alloconda/issues/70)). Extended
+  default literals ([#63](https://github.com/mattrobenolt/alloconda/issues/63)),
+  interned names and fast method calls
   ([#68](https://github.com/mattrobenolt/alloconda/issues/68)), consuming
   container setters
   ([#69](https://github.com/mattrobenolt/alloconda/issues/69)), higher-level
   `py.Visitor` traverse hooks
   ([#71](https://github.com/mattrobenolt/alloconda/issues/71)), and
   positional-or-keyword options params with the omitted-vs-explicit-`None`
-  sentinel ([#72](https://github.com/mattrobenolt/alloconda/issues/72)) have
-  landed in the unreleased line. The next `0.1.x` release, including the wheel
-  RECORD fix and this post-0.1.0 work, is tracked in
-  [#86](https://github.com/mattrobenolt/alloconda/issues/86).
+  sentinel ([#72](https://github.com/mattrobenolt/alloconda/issues/72))
+  shipped in `0.1.1`.
 - Windows support has been removed; the toolkit targets macOS and Linux only.
   Evaluating and restoring Windows support is tracked in
   [#84](https://github.com/mattrobenolt/alloconda/issues/84).
@@ -129,12 +129,15 @@ closed and the [exit criteria](#exit-criteria) are met. The `0.1.x` line is
 covered by the [API stability policy](stability.md): there are no breaking
 changes in `0.1.x`, and breaking changes before `1.0.0` require a minor release
 (`0.2.0`, `0.3.0`, and so on). Reaching `1.0.0`, where breaking changes require
-a major release, is the longer-term stability goal. The unreleased line on
-`main` contains the post-0.1.0 follow-ups that have landed since `0.1.0` (see
-[After 0.1.0](#after-010-pre-100)); the next `0.1.x` release, including the
-wheel RECORD fix, is tracked in
-[#86](https://github.com/mattrobenolt/alloconda/issues/86). The remaining
-post-0.1.0 gaps are tracked as open issues in the
+a major release, is the longer-term stability goal.
+
+`0.1.1` shipped on 2026-12-24 as a non-breaking patch release under the
+[API stability policy](stability.md) (see
+[Milestone 0.1.1](#milestone-011-shipped-2026-12-24)). It includes the wheel
+RECORD self-entry fix and `inspect` validation, the macOS Python 3.13+ header
+translation fix, the Zig API reference mdBook integration, GitHub Actions
+dependency caching, and the post-0.1.0 additions. The remaining post-0.1.1
+gaps are tracked as open issues in the
 [issue tracker](https://github.com/mattrobenolt/alloconda/issues)—async
 support ([#80](https://github.com/mattrobenolt/alloconda/issues/80),
 [#81](https://github.com/mattrobenolt/alloconda/issues/81)), subinterpreters
@@ -149,6 +152,34 @@ operational and CLI follow-ups
 [#79](https://github.com/mattrobenolt/alloconda/issues/79)). They are tracked
 open issues that are triageable in the issue tracker, not silently prioritized
 commitments.
+
+## Milestone 0.1.1 (shipped 2026-12-24)
+
+`0.1.1` is a non-breaking patch release under the
+[API stability policy](stability.md) and shipped on 2026-12-24. It includes:
+
+- Wheel `RECORD` self-entry fix and `inspect` validation
+  ([#75](https://github.com/mattrobenolt/alloconda/issues/75)): emitted wheels
+  always include their own `<dist-info>/RECORD,,` entry with an empty hash and
+  size, and `alloconda inspect` reports a missing self-entry as a validation
+  error.
+- macOS Python 3.13–3.15 header translation fix
+  ([#74](https://github.com/mattrobenolt/alloconda/issues/74)): generated
+  headers define `_Py_USE_GCC_BUILTIN_ATOMICS=1` for non-Windows targets to
+  avoid translate-c/Aro panics on Darwin.
+- Post-0.1.0 additions: extended default literals
+  ([#63](https://github.com/mattrobenolt/alloconda/issues/63)), interned method
+  names and fast calls
+  ([#68](https://github.com/mattrobenolt/alloconda/issues/68)), consuming
+  container setters ([#69](https://github.com/mattrobenolt/alloconda/issues/69)),
+  `py.Visitor` traverse hooks
+  ([#71](https://github.com/mattrobenolt/alloconda/issues/71)), and
+  positional-or-keyword options with the omitted-vs-explicit-`None`
+  `py.Maybe(T)` sentinel
+  ([#72](https://github.com/mattrobenolt/alloconda/issues/72)).
+- Documentation and CI: the Zig API reference is rendered into the mdBook
+  chapter at `/zig-docs/` from docgen JSON, and GitHub Actions CI/E2E workflows
+  cache Zig and uv dependencies with an E2E prefetch job.
 
 ## Milestone 0.1.0 (shipped 2026-12-23)
 
@@ -190,22 +221,6 @@ All issues assigned to the `0.1.0` milestone landed in or before `0.1.0`:
 - Traverse-hook aliases
   ([#67](https://github.com/mattrobenolt/alloconda/issues/67)):
   `py.VisitProc` and `py.VisitArg`.
-- Extended default-value literals
-  ([#63](https://github.com/mattrobenolt/alloconda/issues/63)): `py.default`
-  supports bytes, Zig enums (as Python `str` tag names), and tuple literals.
-- Higher-level traverse-hook API
-  ([#71](https://github.com/mattrobenolt/alloconda/issues/71)): `py.Visitor`
-  with `visit`/`visitOptional` and `visitOrError`/`visitOptionalOrError`
-  methods plus alternate `bool` / `py.VisitError!void` hook forms, while the
-  raw `py.VisitProc`/`py.VisitArg` signature remains compatible.
-- Interned method names and fast method-call helpers
-  ([#68](https://github.com/mattrobenolt/alloconda/issues/68)):
-  `py.InternedName` plus `Object.callMethodObj`, `Object.callMethodObjNoArgs`,
-  and `Object.callMethodObjOneArg`.
-- Consuming container setters
-  ([#69](https://github.com/mattrobenolt/alloconda/issues/69)):
-  `List.setOwned(index, obj)` and `Tuple.setOwned(index, obj)` transfer wrapper
-  ownership while `set` remains non-consuming.
 - Stabilization and documentation tasks
   ([#60](https://github.com/mattrobenolt/alloconda/issues/60),
   [#61](https://github.com/mattrobenolt/alloconda/issues/61),
@@ -246,21 +261,7 @@ The `0.1.0` release met these exit criteria:
 - The release workflow and a fresh new-user experience (NUX) run against the
   released `uvx alloconda` pass.
 
-## After 0.1.0 (pre-1.0.0)
-
-The post-0.1.0 follow-ups that landed in the unreleased line on `main` include
-extended default literals
-([#63](https://github.com/mattrobenolt/alloconda/issues/63)), interned names
-and fast method calls ([#68](https://github.com/mattrobenolt/alloconda/issues/68)),
-consuming container setters
-([#69](https://github.com/mattrobenolt/alloconda/issues/69)), higher-level
-`py.Visitor` traverse hooks
-([#71](https://github.com/mattrobenolt/alloconda/issues/71)), and
-positional-or-keyword options params with the omitted-vs-explicit-`None`
-sentinel ([#72](https://github.com/mattrobenolt/alloconda/issues/72)). The next
-`0.1.x` release decision, covering the wheel RECORD fix and this post-0.1.0
-work, is tracked in
-[#86](https://github.com/mattrobenolt/alloconda/issues/86).
+## After 0.1.1 (pre-1.0.0)
 
 The remaining gaps below are tracked as open GitHub issues rather than
 silently prioritized commitments; triage and priority follow adoption,
@@ -297,10 +298,10 @@ feedback, and the issue tracker:
   limitations is tracked in
   [#85](https://github.com/mattrobenolt/alloconda/issues/85).
 - Adoption and feedback: adoption is early compared with PyO3 and maturin, and
-  post-0.1.0 priorities follow consumer feedback and issues.
+  post-0.1.1 priorities follow consumer feedback and issues.
 
 Operational and CLI follow-ups from the `0.1.0` new-user-experience walkthrough
-are tracked as open issues as well:
+remain tracked as open issues as well:
 
 - Avoid the duplicate editable re-sync after `alloconda develop`
   ([#76](https://github.com/mattrobenolt/alloconda/issues/76)).

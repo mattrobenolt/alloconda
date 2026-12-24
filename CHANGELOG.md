@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-24
+
 ### Added
 
 - Extended method default literals for `py.default` / `py.DefaultValue`
@@ -57,6 +59,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `None` semantics (including object parameters without `??py.Object` hacks),
   Zig field and `.defaults` values, bytes mode, and `T | None` stub
   annotations. Documented in `docs/zig-api.md` and `docs/types.md`.
+
+### Changed
+
+- The Zig API reference is now generated as JSON with baskingspot docgen and
+  rendered by `scripts/render_docgen_md.py` into the mdBook chapter
+  `docs/zig-docs/index.md` at `/zig-docs/`, so the generated API reference is
+  published as part of the book and navigation.
+- GitHub Actions CI and E2E workflows now cache Zig packages and uv
+  dependencies (`~/.cache/zig` and `~/.cache/uv`), with an E2E prefetch job
+  sharing the Zig cache across parallel test jobs.
 
 ### Fixed
 

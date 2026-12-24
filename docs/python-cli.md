@@ -30,21 +30,21 @@ between builds. For reproducible builds and CI, pin the CLI and the build
 backend to the same exact version:
 
 ```bash
-uvx alloconda==0.1.0 build
-uvx alloconda==0.1.0 wheel-all --python-version 3.15 --include-musllinux
+uvx alloconda==0.1.1 build
+uvx alloconda==0.1.1 wheel-all --python-version 3.15 --include-musllinux
 # Equivalent when you need a more complex requirement:
-uvx --from alloconda==0.1.0 alloconda build
+uvx --from alloconda==0.1.1 alloconda build
 ```
 
 In `pyproject.toml`, use the same version in `[build-system] requires`:
 
 ```toml
 [build-system]
-requires = ["alloconda==0.1.0"]
+requires = ["alloconda==0.1.1"]
 build-backend = "alloconda.build_backend"
 ```
 
-Use `alloconda[zig]==0.1.0` when you rely on the `ziglang` PyPI package.
+Use `alloconda[zig]==0.1.1` when you rely on the `ziglang` PyPI package.
 Keeping the CLI and backend versions aligned avoids differences between
 `alloconda ...` commands and PEP 517 builds (`uv build`, `pip install`).
 Released installs write a plain `alloconda` requirement from `init`; a source
@@ -378,7 +378,7 @@ With `--no-publish`, the generated workflow only builds and checks
 distributions, so no PyPI trusted-publisher configuration is needed. The
 generated build steps invoke `uvx --python 3.15 alloconda ...` and
 `uvx twine check ...` without version pins; pin them (for example
-`alloconda==0.1.0`) for reproducible CI, matching the pinned build backend in
+`alloconda==0.1.1`) for reproducible CI, matching the pinned build backend in
 `pyproject.toml`.
 
 The generated workflow runs `wheel-all` and `sdist`. Its build matrix is

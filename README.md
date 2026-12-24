@@ -47,12 +47,12 @@ uvx alloconda develop
 uv run python -c "import hello_alloconda; print(hello_alloconda.hello('alloconda'))"
 ```
 
-The current release is `0.1.0`. Alloconda is pre-1.0, and the `0.1.x` line
+The current release is `0.1.1`. Alloconda is pre-1.0, and the `0.1.x` line
 follows the [API stability policy](https://alloconda.withmatt.com/stability.html)
 (no breaking changes in `0.1.x`; breaking changes before `1.0.0` require a
 minor release). Pin the CLI and build backend to the same exact version for
-reproducible builds and CI, for example `uvx alloconda==0.1.0 ...` and
-`requires = ["alloconda==0.1.0"]` (or `alloconda[zig]==0.1.0` when using the
+reproducible builds and CI, for example `uvx alloconda==0.1.1 ...` and
+`requires = ["alloconda==0.1.1"]` (or `alloconda[zig]==0.1.1` when using the
 `ziglang` PyPI package). See [Pinning the CLI and build
 backend](https://alloconda.withmatt.com/build-backend.html#pinning-the-cli-and-build-backend).
 

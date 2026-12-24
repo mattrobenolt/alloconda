@@ -238,21 +238,18 @@ the higher-level `py.Visitor` traversal API
 ([#71](https://github.com/mattrobenolt/alloconda/issues/71)), and
 positional-or-keyword options with the omitted-vs-explicit-`None`
 `py.Maybe(T)` sentinel
-([#72](https://github.com/mattrobenolt/alloconda/issues/72)) have also landed.
-Those follow-ups have landed in the unreleased line; the next `0.1.x`
-release is tracked in [#86](https://github.com/mattrobenolt/alloconda/issues/86).
+([#72](https://github.com/mattrobenolt/alloconda/issues/72)) shipped in `0.1.1`.
 
 ## Current gaps
 
 `0.1.0` shipped on 2026-12-23 with all 12 issues in the
 [0.1.0 milestone](https://github.com/mattrobenolt/alloconda/milestone/4) closed
-and the exit criteria met. The `0.1.x` line is stable under the
-[API stability policy](stability.md): there are no breaking changes in `0.1.x`,
-and breaking changes before `1.0.0` require a minor release (`0.2.0`,
-`0.3.0`, ...). Reaching `1.0.0` is the longer-term stability goal. The
-unreleased line on `main` contains landed post-0.1.0 work; the next `0.1.x`
-release is tracked in [#86](https://github.com/mattrobenolt/alloconda/issues/86).
-The remaining post-0.1.0 gaps are tracked as open GitHub issues—async support
+and the exit criteria met. `0.1.1` shipped on 2026-12-24; see
+[0.1.1 release status](#011-release-status). The `0.1.x` line is stable under
+the [API stability policy](stability.md): there are no breaking changes in
+`0.1.x`, and breaking changes before `1.0.0` require a minor release (`0.2.0`,
+`0.3.0`, ...). Reaching `1.0.0` is the longer-term stability goal. The remaining
+post-0.1.1 gaps are tracked as open GitHub issues—async support
 ([#80](https://github.com/mattrobenolt/alloconda/issues/80),
 [#81](https://github.com/mattrobenolt/alloconda/issues/81)), subinterpreters
 ([#82](https://github.com/mattrobenolt/alloconda/issues/82)), lazy submodules
@@ -265,6 +262,27 @@ operational/CLI follow-ups
 [#78](https://github.com/mattrobenolt/alloconda/issues/78),
 [#79](https://github.com/mattrobenolt/alloconda/issues/79)), rather than
 existing only as prose.
+
+### 0.1.1 release status
+
+`0.1.1` shipped on 2026-12-24 as a non-breaking patch release under the
+[API stability policy](stability.md). It includes the wheel `RECORD` self-entry
+fix and `inspect` validation
+([#75](https://github.com/mattrobenolt/alloconda/issues/75)), the macOS Python
+3.13+ header translation fix
+([#74](https://github.com/mattrobenolt/alloconda/issues/74)), the Zig API
+reference rendered as an mdBook chapter at `/zig-docs/`, GitHub Actions
+dependency caching, and the post-0.1.0 additions: extended default literals
+([#63](https://github.com/mattrobenolt/alloconda/issues/63)), interned method
+names and fast calls
+([#68](https://github.com/mattrobenolt/alloconda/issues/68)), consuming
+container setters
+([#69](https://github.com/mattrobenolt/alloconda/issues/69)), `py.Visitor`
+traverse hooks
+([#71](https://github.com/mattrobenolt/alloconda/issues/71)), and
+positional-or-keyword options with the omitted-vs-explicit-`None`
+`py.Maybe(T)` sentinel
+([#72](https://github.com/mattrobenolt/alloconda/issues/72)).
 
 ### 0.1.0 release status
 
@@ -294,9 +312,9 @@ classifier is `Development Status :: 4 - Beta`, the Python 3.11–3.15 CI matrix
 and ABI3 builds were verified, and the release workflow and new-user experience
 were validated for the release. See [Roadmap](roadmap.md#exit-criteria).
 
-### Tracked gaps after 0.1.0
+### Tracked gaps after 0.1.1
 
-These remaining post-0.1.0 gaps are tracked as open GitHub issues, prioritized
+These remaining post-0.1.1 gaps are tracked as open GitHub issues, prioritized
 by adoption and feedback rather than silently assumed commitments:
 
 - Async support: protocol slots (`__await__`, `__aiter__`, `__anext__`)
@@ -330,11 +348,11 @@ by adoption and feedback rather than silently assumed commitments:
   finalization, and pickling classes with `__del__` or inline payloads. See
   [Packaging](build-backend.md#stable-abi-abi3-wheels).
 - Adoption and maturity: adoption is early compared with PyO3 and maturin, and
-  post-0.1.0 priorities will be guided by feedback from users and downstream
+  post-0.1.1 priorities will be guided by feedback from users and downstream
   projects.
 
 Operational and CLI follow-ups from the `0.1.0` new-user-experience walkthrough
-are tracked as open issues: avoiding duplicate editable re-sync after
+remain tracked as open issues: avoiding duplicate editable re-sync after
 `alloconda develop`
 ([#76](https://github.com/mattrobenolt/alloconda/issues/76)), removing Codeberg
 cold-cache fetches for `translate-c` and `aro`
@@ -362,12 +380,12 @@ the latest PyO3 or maturin releases.
 | Classes and memory | `#[pyclass]` types with Python GC integration | `py.Class`/`py.BaseClass`, inline payloads, no-dict/slots layouts (`.withNoDict()`/`.withSlots()`), lifecycle/GC hooks, buffer slots, Python memory-domain allocators, traverse-hook aliases (`py.VisitProc`/`py.VisitArg`, [#67](https://github.com/mattrobenolt/alloconda/issues/67)), `py.Visitor` bool/error hooks ([#71](https://github.com/mattrobenolt/alloconda/issues/71)), and consuming `setOwned` setters ([#69](https://github.com/mattrobenolt/alloconda/issues/69)) |
 | Automatic type conversions | Broad built-in conversions plus ecosystem crates | Primitives, strings, optionals, tuples, fixed arrays, returned slices, struct↔dict, `py.fromPyAlloc` with recursive nested-slice allocation and `py.freePyAlloc`, opt-in `[]u8`/`[]const u8` ↔ `bytes` mappings, and explicit wrappers for common Python objects |
 | Buffer and IO interop | Buffer inputs via `PyBuffer` and stream handling through Python APIs | `py.Buffer`/`py.BytesView`/`py.StrOrBytes` inputs, `py.buffer` export slots, manual `py.IoReader`/`py.IoWriter`, and typed call-boundary IO adapters |
-| Submodules | Supported through PyO3 module APIs | PEP 489 multi-phase modules (`PyModuleDef_Init` + `Py_mod_exec`), opt-in module state/cleanup (`.withState`), and `py.submodule`/`.withSubmodules` eagerly creating plain module objects during exec; subinterpreter support is not claimed (CPython 3.12+ rejects imports; [#82](https://github.com/mattrobenolt/alloconda/issues/82)), and lazy loading/`__path__` remain post-0.1.0 gaps ([#83](https://github.com/mattrobenolt/alloconda/issues/83)) |
+| Submodules | Supported through PyO3 module APIs | PEP 489 multi-phase modules (`PyModuleDef_Init` + `Py_mod_exec`), opt-in module state/cleanup (`.withState`), and `py.submodule`/`.withSubmodules` eagerly creating plain module objects during exec; subinterpreter support is not claimed (CPython 3.12+ rejects imports; [#82](https://github.com/mattrobenolt/alloconda/issues/82)), and lazy loading/`__path__` remain post-0.1.1 gaps ([#83](https://github.com/mattrobenolt/alloconda/issues/83)) |
 | Async/await | Available through PyO3 async integrations | Protocol slots only; no async runtime, `am_send`, or async generators, tracked in [#80](https://github.com/mattrobenolt/alloconda/issues/80) and [#81](https://github.com/mattrobenolt/alloconda/issues/81) |
 | Stable ABI (`abi3`) | Supported via PyO3's `abi3` feature | Opt-in ABI3 wheels (`--abi3`/`abi3 = true`) with a Python 3.11 minimum and documented limited-API caveats ([#85](https://github.com/mattrobenolt/alloconda/issues/85)) |
 | Stub generation | Available through ecosystem tooling | Generated `.pyi` from module/class metadata, including nested submodules, installed with `py.typed`; hand-written stubs preserved; `MethodOptions.returns` and built-in dunder annotations cover `py.Object` returns and properties, and hand-authored aliases/generics/union coexistence docs in [#70](https://github.com/mattrobenolt/alloconda/issues/70) |
 | Windows | Supported | Not supported ([#84](https://github.com/mattrobenolt/alloconda/issues/84)) |
-| Maturity | Established, widely used | Early adoption; `0.1.x` API is stable under the [stability policy](stability.md), breaking changes before `1.0.0` require a minor release, and remaining gaps and release work are tracked in GitHub issues |
+| Maturity | Established, widely used | Early adoption; `0.1.x` API is stable under the [stability policy](stability.md), breaking changes before `1.0.0` require a minor release, and remaining gaps are tracked in GitHub issues |
 
 ## Who it is for
 
@@ -386,21 +404,21 @@ integration (`am_send`, async generators;
 support ([#82](https://github.com/mattrobenolt/alloconda/issues/82)),
 lazy/`__path__` submodules
 ([#83](https://github.com/mattrobenolt/alloconda/issues/83)), or a broad library
-of automatic conversions. `0.1.0` shipped on 2026-12-23 with owned/borrowed
-wrapper types ([#55](https://github.com/mattrobenolt/alloconda/issues/55)), PEP
-489 multi-phase initialization with opt-in module state/cleanup
+of automatic conversions. `0.1.1` shipped on 2026-12-24 with the RECORD and
+macOS header fixes, docs integration, CI caching, and post-0.1.0 additions
+including positional-or-keyword options and the omitted-vs-`None` sentinel
+([#72](https://github.com/mattrobenolt/alloconda/issues/72)), on top of `0.1.0`
+(2026-12-23) and its owned/borrowed wrapper types
+([#55](https://github.com/mattrobenolt/alloconda/issues/55)), PEP 489
+multi-phase initialization with opt-in module state/cleanup
 ([#12](https://github.com/mattrobenolt/alloconda/issues/12)), richer
 conversions ([#7](https://github.com/mattrobenolt/alloconda/issues/7)), and
 the rest of the 0.1.0 issue work; the gaps above are tracked as open issues.
 The `0.1.x` API is stable under the [API stability policy](stability.md), while
 breaking changes before `1.0.0` require a minor release. ABI3 limited-API
 caveats ([#85](https://github.com/mattrobenolt/alloconda/issues/85)) and stub
-generation have documented limitations, and post-0.1.0 work such as
-positional-or-keyword options and the omitted-vs-`None` sentinel
-([#72](https://github.com/mattrobenolt/alloconda/issues/72)) has landed in the
-unreleased line; the next `0.1.x` release is tracked in
-[#86](https://github.com/mattrobenolt/alloconda/issues/86), and
-[Roadmap](roadmap.md) and the issue tracker cover remaining work.
+generation have documented limitations, and [Roadmap](roadmap.md) and the
+issue tracker cover remaining work.
 
 ## Where to go next
 
@@ -408,7 +426,7 @@ unreleased line; the next `0.1.x` release is tracked in
 - [API stability policy](stability.md): versioning, public API, and
   deprecation process.
 - [GitHub Issues](https://github.com/mattrobenolt/alloconda/issues): open work,
-  including tracked post-0.1.0 gaps and `good first issue` items.
+  including tracked post-0.1.1 gaps and `good first issue` items.
 - [Tutorial: your first module](getting-started.md): scaffold and build a
   module.
 - [Cross-compiling wheels](cross-compile.md): the target matrix workflow.
