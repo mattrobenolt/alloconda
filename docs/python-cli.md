@@ -101,8 +101,9 @@ elapsed-time heartbeat lines. On a machine with a cold Zig global cache, the
 first `init` or `new` can spend about a minute warming Zig's cache during
 fingerprint resolution; repeat runs are usually about a second. This time is Zig
 cache warmup, not the generated project's build cost, and the initial cost
-depends on the host and Zig cache state. Pass `-v` (for example
-`uvx alloconda -v new ...`) to print the underlying commands.
+depends on the host and Zig cache state (tracked in
+[#78](https://github.com/mattrobenolt/alloconda/issues/78)). Pass `-v` (for
+example `uvx alloconda -v new ...`) to print the underlying commands.
 
 For a released alloconda install, the generated `[build-system] requires` is
 `alloconda` (or `alloconda[zig]` when no system Zig is on `PATH`). When
@@ -248,8 +249,9 @@ uvx alloconda wheel-all
 `wheel` builds a single wheel for the current platform. `wheel-all` builds a
 matrix across Python versions and platforms. Cross-compilation is a first-class
 feature: you can target manylinux, musllinux, and macOS from one host. Windows
-is not supported. Missing headers are fetched automatically; use `--no-fetch` to
-disable.
+is not supported (tracked in
+[#84](https://github.com/mattrobenolt/alloconda/issues/84)). Missing headers are
+fetched automatically; use `--no-fetch` to disable.
 
 ### Stable ABI (abi3) builds
 

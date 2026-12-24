@@ -32,7 +32,8 @@ wheels from one machine.
   the `alloconda` CLI and build backend require Python 3.14+.
 - **Zig:** 0.17 (or the `ziglang` PyPI package).
 - **Supported targets:** macOS, manylinux, and musllinux; Windows is not
-  supported.
+  supported (tracked in
+  [#84](https://github.com/mattrobenolt/alloconda/issues/84)).
 
 ## Quickstart
 
@@ -87,10 +88,12 @@ The first `alloconda new` or `alloconda init` on a machine with a cold Zig
 global cache can spend about a minute resolving the project fingerprint and
 warming Zig's cache; repeats on the same machine usually take about a second.
 This time is Zig cache warmup, not the generated project's build cost, and the
-initial cost depends on the host and Zig cache state. Interactive terminals
-show a spinner during long phases; non-interactive and verbose logs show status
-and completion lines plus periodic elapsed-time heartbeat lines. Use `-v` to
-print the underlying commands.
+initial cost depends on the host and Zig cache state; reducing cold-cache
+warmup is tracked in
+[#78](https://github.com/mattrobenolt/alloconda/issues/78). Interactive
+terminals show a spinner during long phases; non-interactive and verbose logs
+show status and completion lines plus periodic elapsed-time heartbeat lines.
+Use `-v` to print the underlying commands.
 
 ## Build wheels
 

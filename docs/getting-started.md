@@ -91,10 +91,12 @@ dependency. On a machine with a cold Zig global cache, the first `alloconda
 init` or `alloconda new` can spend about a minute warming Zig's cache; repeat
 runs on the same machine usually take about a second. This time is Zig cache
 warmup, not the generated project's build cost, and the initial cost depends on
-the host and Zig cache state. Interactive terminals show a spinner during the
-long phase; non-interactive and verbose logs show status and completion lines
-plus periodic elapsed-time heartbeat lines. Pass `-v` (`uvx alloconda -v new ...`)
-to print the underlying commands.
+the host and Zig cache state (tracked in
+[#78](https://github.com/mattrobenolt/alloconda/issues/78)). Interactive
+terminals show a spinner during the long phase; non-interactive and verbose
+logs show status and completion lines plus periodic elapsed-time heartbeat
+lines. Pass `-v` (`uvx alloconda -v new ...`) to print the underlying
+commands.
 
 ## 3) Verify the Python package
 
@@ -211,7 +213,8 @@ Then run the build (headers are fetched automatically by default):
 uvx alloconda wheel-all --python-version 3.15 --include-musllinux
 ```
 
-Windows is not supported; the matrix covers macOS and Linux targets. Pass
+Windows is not supported; the matrix covers macOS and Linux targets (tracked in
+[#84](https://github.com/mattrobenolt/alloconda/issues/84)). Pass
 `--abi3` for stable-ABI wheels, or use `alloconda publish` / `alloconda
 generate-ci` for releases. For detailed targeting and configuration, see the
 cross-compilation and publishing chapters.

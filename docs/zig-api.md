@@ -169,8 +169,9 @@ Alloconda does not emit a `Py_mod_multiple_interpreters` slot. On Python
 (`ImportError: module ... does not support loading in subinterpreters`) rather
 than sharing unsafe process-wide caches. State hooks themselves are
 per-module, but alloconda still keeps static class/exception type references
-and cached Python modules, so subinterpreter support is not claimed. Python
-3.11 has no `Py_mod_multiple_interpreters` gating slot.
+and cached Python modules, so subinterpreter support is not claimed
+([#82](https://github.com/mattrobenolt/alloconda/issues/82)). Python 3.11 has
+no `Py_mod_multiple_interpreters` gating slot.
 
 ## Nested modules (submodules)
 
@@ -232,6 +233,9 @@ Child modules are created eagerly while the parent module is created:
   plus `sys.modules` entries keep children alive across garbage collection.
 
 ### Submodule limitations
+
+Lazy loading and import-spec support are tracked in
+[#83](https://github.com/mattrobenolt/alloconda/issues/83).
 
 - Submodules are plain Python module objects created eagerly during the
   parent's multi-phase `Py_mod_exec` slot. There is no lazy loading, custom
@@ -1786,7 +1790,10 @@ await raises `StopAsyncIteration` instead.
 Alloconda implements the protocol slots only. It does not provide an async
 runtime or hide an event loop. Asyncio integration stays explicit: call the
 loop's `add_reader`, `add_writer`, `call_later`, or `call_soon` through normal
-Python method calls. `am_send` / async generators are not implemented yet.
+Python method calls. `am_send` / async generators are not implemented yet
+([#80](https://github.com/mattrobenolt/alloconda/issues/80)), and optional
+event-loop/runtime integration is tracked in
+[#81](https://github.com/mattrobenolt/alloconda/issues/81).
 
 ## Custom exceptions
 

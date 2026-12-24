@@ -32,7 +32,8 @@ mdBook chapter at `/zig-docs/`, and published with this book at
 Alloconda is built to cross-compile a full wheel matrix from a single machine.
 If you care about shipping manylinux, musllinux, and macOS wheels without
 multiple build hosts, start with the cross-compilation chapter. Windows is not
-supported.
+supported (tracked in
+[#84](https://github.com/mattrobenolt/alloconda/issues/84)).
 
 ## Versions
 
@@ -40,5 +41,6 @@ supported.
 - Extension targets and wheels: Python 3.11 – 3.15
 - `alloconda` CLI and build backend: Python 3.14+
 - Platforms: macOS and Linux (manylinux/musllinux); Windows is not supported
+  (tracked in [#84](https://github.com/mattrobenolt/alloconda/issues/84))
 
 Start with the tutorial to scaffold a minimal project and build your first module.

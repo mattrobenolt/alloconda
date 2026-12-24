@@ -3,7 +3,8 @@
 Alloconda is designed to build wheels for multiple targets from a single machine.
 This is a core feature: you can produce a full matrix without juggling separate
 build hosts. Supported platforms are macOS and Linux (manylinux and musllinux);
-Windows is not supported.
+Windows is not supported (tracked in
+[#84](https://github.com/mattrobenolt/alloconda/issues/84)).
 
 The examples use unpinned `uvx alloconda` commands to follow the latest release.
 Alloconda is pre-1.0 and the `0.1.x` line follows the [API stability

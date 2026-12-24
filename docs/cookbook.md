@@ -42,7 +42,8 @@ Python can then use `example.math.add(1, 2)` and
 `from example.math import add` without any extra packaging setup. Children are
 created eagerly during module initialization and registered in `sys.modules`;
 see [Writing modules](zig-api.md#nested-modules-submodules) for metadata and
-limitations (there is no lazy loading or import spec for child modules).
+limitations (there is no lazy loading or import spec for child modules,
+tracked in [#83](https://github.com/mattrobenolt/alloconda/issues/83)).
 
 ## Property descriptors
 
@@ -162,7 +163,10 @@ fn counterAnext(self: py.Object) !py.OwnedObject {
 `__aiter__` and `__anext__` work with `aiter()`, `anext()`, and `async for`.
 `__await__`, `__aiter__`, and `__anext__` must be instance `py.method` specs;
 invalid kinds or signatures fail at comptime. Alloconda does not ship an async
-runtime or event loop, and `am_send` / async generators are not implemented.
+runtime or event loop
+([#81](https://github.com/mattrobenolt/alloconda/issues/81)), and `am_send` /
+async generators are not implemented
+([#80](https://github.com/mattrobenolt/alloconda/issues/80)).
 For an event-loop recipe using asyncio's `add_reader`/`add_writer`,
 `call_later`, and `Future.set_exception`, see
 [Asyncio I/O integration](#asyncio-io-integration).

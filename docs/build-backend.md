@@ -170,6 +170,9 @@ by CPython's default `object.__getstate__` size check.
   hooks; avoid relying on resurrection edge cases that are not covered by the
   core test suite.
 
+Reducing these limited-API limitations is tracked in
+[#85](https://github.com/mattrobenolt/alloconda/issues/85).
+
 ## Source distributions
 
 `alloconda sdist` and `uv build --sdist` share the PEP 517 `build_sdist`

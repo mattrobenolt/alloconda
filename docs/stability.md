@@ -21,10 +21,11 @@ the Zig library released alongside it.
   also add features, public APIs, CLI commands and flags, and configuration
   keys.
 - **`1.0.0` is the stability goal.** Alloconda aims to reach `1.0.0` once the
-  documented post-0.1.0 gaps are addressed or explicitly stabilized. At and
-  after `1.0.0`, Semantic Versioning applies in full: breaking changes require
-  a new major version (`2.0.0`, ...), and deprecated APIs are removed no
-  earlier than the next major release.
+  tracked post-0.1.0 gaps (see
+  [Roadmap](roadmap.md#after-010-pre-100)) are addressed or explicitly
+  stabilized. At and after `1.0.0`, Semantic Versioning applies in full:
+  breaking changes require a new major version (`2.0.0`, ...), and deprecated
+  APIs are removed no earlier than the next major release.
 - **Prereleases**, such as `0.2.0rc1`, are published for testing and follow the
   compatibility expectations of the release they precede.
 
@@ -169,7 +170,8 @@ The `0.1.0` support ranges are:
   is unsupported.
 - **Zig:** Zig 0.17, as declared by `minimum_zig_version` in `build.zig.zon`,
   or the optional `ziglang` PyPI package (`alloconda[zig]`).
-- **Platforms:** macOS, manylinux, and musllinux. Windows is not supported.
+- **Platforms:** macOS, manylinux, and musllinux. Windows is not supported
+  (tracked in [#84](https://github.com/mattrobenolt/alloconda/issues/84)).
 
 Adding support for newer Python, Zig, or platform versions is non-breaking and
 is announced in the changelog. Removing support for a previously supported
@@ -180,7 +182,7 @@ listed above.
 
 ## See also
 
-- [Roadmap](roadmap.md): shipped milestones and documented post-0.1.0 gaps.
+- [Roadmap](roadmap.md): shipped milestones and tracked post-0.1.0 gaps.
 - [Packaging](build-backend.md): build backend, ABI3, and pinning guidance.
 - [CLI guide](python-cli.md): commands, flags, and configuration.
 - [Changelog](https://github.com/mattrobenolt/alloconda/blob/main/CHANGELOG.md):
