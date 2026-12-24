@@ -49,7 +49,9 @@ borrowed wrappers. Borrowed wrappers have no callable `deinit()`; calling
 `py.OwnedDict`, `py.OwnedTuple`, `py.OwnedSet`, `py.OwnedFrozenSet`,
 `py.OwnedByteArray`) own a reference. You must call `deinit()` when done, or
 transfer ownership by returning the wrapper from a Python-bound function or
-calling `toPyObject()` / `intoObject()`.
+calling `toPyObject()` / `intoObject()`. `py.InternedName` is a separate owning
+handle for interned method names; see [Interned method names and fast
+calls](#interned-method-names-and-fast-calls).
 
 ### Creating Objects
 
@@ -83,8 +85,9 @@ const value = try item.as(i64);
 // No cleanup needed for item.
 ```
 
-Only owned wrappers have a callable `deinit()`. The same split applies to the
-container wrappers: constructors such as `py.Bytes.fromSlice`,
+Borrowed wrappers have no callable `deinit()`; owned wrappers and
+`py.InternedName` do. The same split applies to the container wrappers:
+constructors such as `py.Bytes.fromSlice`,
 `py.List.fromSlice`, `py.Tuple.from`, `py.Dict.init`, `py.Set.init`, and
 `py.ByteArray.fromSlice` return the matching `py.Owned*` type; `fromObject`
 and `borrowed` return the borrowed wrapper type.
@@ -152,8 +155,8 @@ const value = try item.as(i64);  // Use it
 
 This table summarizes reference ownership for the public wrappers and helpers.
 Borrowed wrapper types have no callable `deinit()`; calling it is a compile
-error. `py.OwnedObject` and the other `py.Owned*` aliases are the only wrappers
-that require `deinit()`.
+error. `py.OwnedObject`, the other `py.Owned*` aliases, and `py.InternedName`
+are the owning types that require `deinit()`.
 
 | API | Returns / ownership | Transfer, consume, or incref | Required cleanup |
 |-----|---------------------|-----------------------------|------------------|
@@ -166,6 +169,9 @@ that require `deinit()`.
 | `Object.callKw(args, kwargs)` | Owned `py.OwnedObject` | New reference; arguments and keyword containers are not consumed | `deinit()` |
 | `Object.callMethod(name, args)` | Owned `py.OwnedObject` | New reference | `deinit()` |
 | `Object.callMethodKw(name, args, kwargs)` | Owned `py.OwnedObject` | New reference; method receiver and arguments are not consumed | `deinit()` |
+| `Object.callMethodObj(name, args)` | Owned `py.OwnedObject` | New reference; `name` is a `py.InternedName`, `py.Object`/`py.OwnedObject` holding a `str`, or raw `*py.c.PyObject`, borrowed and not consumed; no temporary name `str` is allocated | `deinit()` |
+| `Object.callMethodObjNoArgs(name)`, `Object.callMethodObjOneArg(name, arg)` | Owned `py.OwnedObject` | Fast new-reference paths backed by `PyObject_VectorcallMethod` (or `PyObject_CallMethodObjArgs` under the Python 3.11 limited API); `name` is borrowed and `arg` is not consumed | `deinit()` |
+| `py.InternedName.init(name)` | Owning `py.InternedName` handle holding one strong reference to the interned `str` | Requires the GIL; move-only handle; `borrow()` returns a borrowed `py.Object`, `incref()` returns an owned one, and `intoObject()` transfers ownership while consuming the handle | `deinit()` exactly once with the GIL held; keep long-lived handles in module state or another owning payload |
 | `Object.getAttr(name)`, `Object.genericGetAttr(name)`, `Object.getAttrOrNull(name)` | Owned `py.OwnedObject` (`?OwnedObject` for `getAttrOrNull`) | New reference | `deinit()` when non-null |
 | `Object.str()`, `Object.repr()` | Owned `py.OwnedObject` | New reference | `deinit()` |
 | `Object.toPyObject()` (and `Owned*`/borrowed container `.toPyObject()`) | Raw `*c.PyObject` | Owned wrapper transfers its reference without incref; borrowed wrapper is incref'd so the result is an owned reference | Do not use or `deinit()` an owned wrapper after transfer; a borrowed wrapper is unchanged |
@@ -186,13 +192,14 @@ that require `deinit()`.
 | `Set.toSlice`, `FrozenSet.toSlice` | Owned `[]T` slice allocated with the supplied allocator | Copies elements via `fromPy` | Free with the same allocator; borrowed element views require the set to stay alive |
 | Helper arguments (`Object.setAttr`, `Object.call`, `callMethod`, `List.set`, `List.append`, `Tuple.set`, `Dict.setItem`, etc.) | Void or new result; arguments are not consumed | Helper takes its own reference(s) even when the call fails | Caller still owns and must `deinit()` its wrapper if owned |
 | `List.set`, `List.append`, `Tuple.set`, `Dict.setItem` | Void (mutates container) | Non-consuming; container takes its own reference(s), including on failure | Release the caller's own wrapper if owned |
+| `List.setOwned(index, value)`, `Tuple.setOwned(index, value)` | Void (mutates container) | Consumes wrapper values via `intoObject()` (owned transfers without incref; borrowed incref'd once); non-wrapper values convert with a fresh reference; the reference is consumed on success and error | Do not use or `deinit()` a consumed wrapper argument afterwards; `set` remains non-consuming |
 | `py.BytesView.fromObject(obj)` | Owning view (incref'd bytes reference or exported buffer view) | Increfs bytes or exports a buffer view | `deinit()` once (releases the buffer or reference) |
 | `py.Buffer.fromObject(obj)` / `Buffer.init(obj)` | Exported buffer view pinning the exporter | No `Object` incref; `PyObject_GetBuffer` exports a view | `release()` once when done; slice valid until released; `Buffer` has no `deinit()` |
 | `py.StrOrBytes.fromObject(obj)` | Borrowed UTF-8 slice for `str`; owning `BytesView` for bytes-like inputs | Unicode: no reference held; bytes-like: owns a `BytesView` | `deinit()` for bytes-like; safe no-op for unicode, but the source `str` must outlive the wrapper |
 | `py.IoBufferedReader` / `py.IoUnbufferedReader` | Owning reader adapter over a Python binary reader (`readinto`) | `init`/`fromObject`/`py.fromPy` incref the Python object; buffered adapters also own an internal buffer (default 8 KiB or caller-provided via `initWithBuffer`) | Manual: `deinit()` once. Binding parameter: automatically cleaned up by dispatch after the call on success and error; explicit handler `deinit()` is safe and does not double-free |
 | `py.IoBufferedWriter` / `py.IoUnbufferedWriter` | Owning writer adapter over a Python binary writer (`write`) | `init`/`fromObject`/`py.fromPy` incref the Python object; buffered adapters own an internal buffer; on successful binding return `IoBufferedWriter` flushes buffered bytes | Manual: `flush()` as needed and `deinit()` once. Binding parameter: auto-flushed on success and auto-cleaned on success/error; explicit handler `deinit()` is safe and does not double-free |
 | `py.saveError()` / `SavedError` | Owns saved exception state after clearing the pending error | Captures the pending exception | Call `restore()` once to put it back (transfers the saved references to Python; consumed), or `discard()` once to release them; never both. Both are no-ops when nothing was saved |
-| `py.clearOptional(&slot)` | Void; clears an owning optional slot | Copies the old value, sets the slot to null, then calls the old value's `deinit()` (`Py_CLEAR` order) | Slot is null afterwards; requires an owning wrapper or other type with a callable `deinit` (`?py.OwnedObject`, `?py.OwnedList`, `?py.OwnedBytes`, etc.); borrowed wrapper optionals are rejected at compile time; safe on null |
+| `py.clearOptional(&slot)` | Void; clears an owning optional slot | Copies the old value, sets the slot to null, then calls the old value's `deinit()` (`Py_CLEAR` order) | Slot is null afterwards; requires an owning wrapper or other type with a callable `deinit` (`?py.OwnedObject`, `?py.OwnedList`, `?py.OwnedBytes`, `?py.InternedName`, etc.); borrowed wrapper optionals are rejected at compile time; safe on null |
 | `py.visit(obj, visit, arg)` / `py.visitOptional(opt, visit, arg)` | Returns the visit callback code, or 0 when the callback is null or the optional is absent | No ownership change; accepts borrowed or owned wrappers | Raw traverse-hook helpers; call for owned references only, never borrowed references |
 | `py.Visitor.visit(obj)` / `visitOptional(opt)` | `bool` (`true` continues traversal, `false` when the callback failed) | No ownership change; accepts borrowed or owned wrappers | Preferred inside `fn (*State, py.Visitor) bool` traverse hooks; handles null callbacks and `null` optionals |
 | `py.Visitor.visitOrError(obj)` / `visitOptionalOrError(opt)` | `py.VisitError!void` (`error.VisitFailed` when the callback failed) | No ownership change; accepts borrowed or owned wrappers | Use with `try` inside `fn (*State, py.Visitor) py.VisitError!void` hooks |
@@ -342,7 +349,9 @@ borrowed wrapper's reference.
 `py.OwnedBytes`, etc.) to `setAttr`, `call`, `List.set`, `List.append`,
 `Dict.setItem`, `Tuple.set`, or any other helper keeps your wrapper valid.
 The helper takes its own reference via `toPyNewRef`, even if the operation
-fails. You still own and must release your wrapper:
+fails. You still own and must release your wrapper. The deliberate exceptions
+are the consuming container setters `List.setOwned` / `Tuple.setOwned`, which
+consume wrapper arguments with `intoObject()` semantics as documented below.
 
 ```zig
 const new_obj = try py.Object.from(value);
@@ -707,11 +716,20 @@ manages the lifetime via `release()`.
 
 ## Container element ownership
 
-Container helpers never consume the caller's wrappers:
+Container helpers never consume the caller's wrappers, except for the explicit
+consuming setters `py.List.setOwned` and `py.Tuple.setOwned`:
 
 - `py.List.set`, `py.Tuple.set`, and `py.List.append` convert the value and
   store their own reference. The caller's wrapper remains valid (and must be
   released if owned), even when `set` fails.
+- `py.List.setOwned(index, value)` and `py.Tuple.setOwned(index, value)` are the
+  consuming variants. Wrapper values follow `intoObject()` semantics: an owned
+  wrapper transfers its reference without an extra incref, while a borrowed
+  wrapper is incref'd once. Non-wrapper values are converted with a fresh
+  reference. CPython's `PyList_SetItem`/`PyTuple_SetItem` steal the reference
+  even when the index is out of range, so the wrapper reference is consumed on
+  both success and error; do not use or `deinit()` the wrapper argument
+  afterwards. `set` remains non-consuming.
 - `py.Dict.setItem` takes its own references for key and value; `py.Dict.getItem`
   only borrows the key.
 - `py.List.fromSlice`, `py.List.from`, `py.Tuple.fromSlice`, `py.Tuple.from`, and
@@ -722,10 +740,11 @@ Container helpers never consume the caller's wrappers:
 - `py.DictIter` yields borrowed key/value pairs.
 
 `py.List.init(n)` preallocates `n` NULL slots for fixed-size construction: fill
-every slot with `set` before exposing the list to Python. To build a list by
-appending, start with `py.List.init(0)` and call `append`, or construct it in
-one step with `py.List.fromSlice` / `py.List.from`. `py.Tuple.init(n)` similarly
-preallocates `n` NULL slots for `set`.
+every slot with `set` (or `setOwned` when transferring newly owned values)
+before exposing the list to Python. To build a list by appending, start with
+`py.List.init(0)` and call `append`, or construct it in one step with
+`py.List.fromSlice` / `py.List.from`. `py.Tuple.init(n)` similarly preallocates
+`n` NULL slots for `set` or `setOwned`.
 
 ## Class payloads holding Python references
 
@@ -834,11 +853,11 @@ all three remain supported.
   payload field before decrementing the old reference. A reentrant `__del__`
   can otherwise re-enter the object and observe a dangling field.
   `py.clearOptional(&slot)` does this for optional owning slots
-  (`?py.OwnedObject`, `?py.OwnedList`, `?py.OwnedBytes`, and other optionals
-  whose child type is an owning wrapper or declares `deinit`; `?py.Object` and
-  other borrowed wrapper optionals are rejected at compile time because their
-  `deinit()` is a compile error; `?py.Buffer` does not qualify because `Buffer`
-  uses `release()`).
+  (`?py.OwnedObject`, `?py.OwnedList`, `?py.OwnedBytes`, `?py.InternedName`, and
+  other optionals whose child type is an owning wrapper or declares `deinit`;
+  `?py.Object` and other borrowed wrapper optionals are rejected at compile
+  time because their `deinit()` is a compile error; `?py.Buffer` does not
+  qualify because `Buffer` uses `release()`).
 - `py.visit(obj, visit, arg)` and `py.visitOptional(obj, visit, arg)` remain the
   raw-form helpers: they handle the null `py.VisitProc` check and call
   `visit(obj.ptr, arg)`, returning 0 when the visit function is null or the
@@ -971,10 +990,11 @@ fn setCached(state: *State, value: ?py.Object) void {
 ```
 
 - Cache owned references in module state with owning wrappers (`?py.OwnedObject`
-  and the other `?py.Owned*` aliases). `py.clearOptional` rejects borrowed
-  wrapper optionals at compile time; borrowed `py.Object` remains the type for
-  Python function arguments and transient views (the setter above increfs the
-  borrowed argument into owned storage).
+  and the other `?py.Owned*` aliases, including `?py.InternedName`).
+  `py.clearOptional` rejects borrowed wrapper optionals at compile time;
+  borrowed `py.Object` remains the type for Python function arguments and
+  transient views (the setter above increfs the borrowed argument into owned
+  storage).
 - Release cached references in `Py_CLEAR`/`Py_SETREF` order:
   `py.clearOptional(&slot)` nulls the slot before dropping the old reference.
 - `traverse` and `clear` must be paired, and `clear` must be idempotent.
@@ -1249,3 +1269,81 @@ callable propagate as `error.PythonError` with the Python exception set. The
 low-level building block is `py.ffi.PyObject.call(obj, args, kwargs)`, which
 wraps `PyObject_Call` with a positional tuple and an optional keyword dict or
 `null`.
+
+### Interned method names and fast calls
+
+`Object.callMethod(name, args)` and `Object.callMethodKw(...)` accept a Zig
+string and convert it to a Python `str` for every call. On hot paths, intern
+the method name once with `py.InternedName` and call through the name-object
+helpers so no temporary Python `str` is allocated per call:
+
+```zig
+const State = struct {
+    done_name: ?py.InternedName = null,
+    set_result_name: ?py.InternedName = null,
+
+    pub fn init(self: *State, module_obj: py.Object) py.PyError!void {
+        _ = module_obj;
+        self.* = .{
+            .done_name = try .init("done"),
+            .set_result_name = try .init("set_result"),
+        };
+    }
+
+    pub fn traverse(self: *State, visit: py.VisitProc, arg: py.VisitArg) c_int {
+        const rc = py.visitOptional(self.done_name, visit, arg);
+        if (rc != 0) return rc;
+        return py.visitOptional(self.set_result_name, visit, arg);
+    }
+
+    pub fn clear(self: *State) void {
+        py.clearOptional(&self.done_name);
+        py.clearOptional(&self.set_result_name);
+    }
+
+    pub fn deinit(self: *State) void {
+        py.clearOptional(&self.done_name);
+        py.clearOptional(&self.set_result_name);
+    }
+};
+
+fn completeFuture(state: *State, future: py.Object, value: py.Object) !void {
+    const done = state.done_name orelse return py.raise(.RuntimeError, "uninitialized state");
+    const done_result = try future.callMethodObjNoArgs(&done);
+    defer done_result.deinit();
+    if (!(try done_result.isTrue())) {
+        const set_result = state.set_result_name orelse return py.raise(.RuntimeError, "uninitialized state");
+        const result = try future.callMethodObjOneArg(set_result, value);
+        result.deinit();
+    }
+}
+```
+
+- `py.InternedName.init(name)` requires the GIL and returns an owning handle
+  holding one strong reference to the interned Python `str` (`name` is a
+  NUL-terminated Zig string). `deinit()` also requires the GIL and releases that
+  reference. Treat the handle as move-only: do not copy it, call `deinit()`
+  exactly once, and do not use it after `deinit()`.
+- A handle belongs to the interpreter that created it and must not outlive that
+  interpreter or be shared with another interpreter (including subinterpreters).
+  Store long-lived names in module state or an owning payload that visits and
+  clears them (`py.visitOptional`, `py.Visitor.visitOptional`, and
+  `py.clearOptional` accept `InternedName`), or `defer` `deinit()` for a
+  call-scoped name.
+- `Object.callMethodObj(name, args)` accepts a `py.InternedName` (by value or
+  pointer), a `py.Object`/`py.OwnedObject` holding a Python `str`, or a raw
+  `*py.c.PyObject` name object. The name is borrowed and never consumed. The
+  empty-argument and single-argument forms dispatch through
+  `callMethodObjNoArgs` / `callMethodObjOneArg`; other arities use
+  `PyObject_GetAttr` and `Object.call` without allocating a name string.
+- `Object.callMethodObjNoArgs(name)` and `Object.callMethodObjOneArg(name, arg)`
+  use CPython's method fast path (`PyObject_VectorcallMethod` on Python 3.12+
+  and non-limited builds, with a `PyObject_CallMethodObjArgs` fallback for the
+  Python 3.11 limited API). `arg` is not consumed; wrapper arguments are passed
+  as borrowed pointers and other Zig values are converted with a temporary
+  reference. Methods that expect keyword arguments should continue to use
+  `callMethodKw`.
+- All three helpers return an owned `py.OwnedObject` and propagate missing
+  methods, wrong arities, non-`str` names, and exceptions from the callee as
+  `error.PythonError`. `callMethod` and `callMethodKw` remain available and
+  behavior-compatible; use them for one-off calls and keyword arguments.

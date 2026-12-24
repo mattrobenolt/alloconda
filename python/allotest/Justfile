@@ -26,6 +26,9 @@ test:
 test-all:
     uv run --all-packages --all-groups --all-extras wheeltest allotest
 
+bench:
+    uv run --all-packages --all-groups --all-extras python benchmarks/bench_method_calls.py
+
 clean:
     rm -rf zig-out
     rm -rf dist

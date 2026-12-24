@@ -1768,6 +1768,86 @@ overflow-checked integer extraction, `Object.asI64Overflow()` and
 exception set); non-int inputs raise `TypeError`. The lower-level
 `py.ffi.PyObject.call(obj, args, kwargs)` wraps `PyObject_Call` directly.
 
+### Interned names and fast method calls
+
+`py.InternedName` wraps an interned Python `str` so repeated method calls avoid
+allocating and decoding a temporary name string. `init(name)` requires the GIL
+and returns an owning, move-only handle holding one strong reference;
+`deinit()` releases it and also requires the GIL. Keep long-lived names in
+module state or another owning payload (using `py.visitOptional` and
+`py.clearOptional`), or release call-scoped names with `defer`. A handle is tied
+to the interpreter that created it and must not outlive that interpreter or be
+shared with another interpreter:
+
+```zig
+const Names = struct {
+    done: ?py.InternedName = null,
+    set_result: ?py.InternedName = null,
+
+    pub fn init(self: *Names, module_obj: py.Object) py.PyError!void {
+        _ = module_obj;
+        self.* = .{
+            .done = try .init("done"),
+            .set_result = try .init("set_result"),
+        };
+    }
+
+    pub fn traverse(self: *Names, visit: py.VisitProc, arg: py.VisitArg) c_int {
+        const rc = py.visitOptional(self.done, visit, arg);
+        if (rc != 0) return rc;
+        return py.visitOptional(self.set_result, visit, arg);
+    }
+
+    pub fn clear(self: *Names) void {
+        py.clearOptional(&self.done);
+        py.clearOptional(&self.set_result);
+    }
+
+    pub fn deinit(self: *Names) void {
+        py.clearOptional(&self.done);
+        py.clearOptional(&self.set_result);
+    }
+};
+
+fn complete(state: *Names, future: py.Object, value: py.Object) !void {
+    const done = state.done orelse return py.raise(.RuntimeError, "missing state");
+    const is_done = try future.callMethodObjNoArgs(&done);
+    defer is_done.deinit();
+    if (try is_done.isTrue()) return;
+    const set_result = state.set_result orelse return py.raise(.RuntimeError, "missing state");
+    const result = try future.callMethodObjOneArg(set_result, value);
+    result.deinit();
+}
+```
+
+- `Object.callMethodObj(name, args)` accepts a `py.InternedName` (by value or
+  pointer), a `py.Object`/`py.OwnedObject` holding a `str`, or a raw
+  `*py.c.PyObject` as the name object. The name is borrowed, not consumed, and
+  no temporary name string is allocated for any arity. Empty and single-argument
+  calls dispatch to the fast helpers; other arities use `PyObject_GetAttr` and
+  `Object.call`.
+- `Object.callMethodObjNoArgs(name)` and `Object.callMethodObjOneArg(name, arg)`
+  mirror CPython's `PyObject_CallMethodNoArgs`/`PyObject_CallMethodOneArg` fast
+  paths via `PyObject_VectorcallMethod` (available on Python 3.12+ and
+  non-limited builds) with a `PyObject_CallMethodObjArgs` fallback for the
+  Python 3.11 limited API. `arg` is not consumed: wrapper arguments are passed
+  as borrowed pointers, while other Zig values are converted with a temporary
+  reference.
+- All helpers return an owned `py.OwnedObject`; missing methods, wrong
+  argument counts, non-`str` names, and exceptions raised by the method
+  propagate as `error.PythonError`. Use `callMethodKw` when keyword arguments
+  are needed and `callMethod` for one-off string names.
+
+The consuming setters `List.setOwned(index, value)` and
+`Tuple.setOwned(index, value)` complement the non-consuming `set` helpers for
+tight decoding loops. Wrapper values are consumed with `intoObject()`
+semantics: an owned wrapper transfers its reference without an extra incref,
+and a borrowed wrapper is incref'd once. CPython's `PyList_SetItem` and
+`PyTuple_SetItem` steal the reference even on an out-of-range index error, so
+the value is consumed on both success and error and must not be used or
+`deinit()`ed afterwards. Non-wrapper values are converted with a fresh
+reference; `set` remains non-consuming.
+
 ## Richer type conversions
 
 `fromPy`/`toPy` convert Zig tuple structs, fixed arrays, non-byte slices (on

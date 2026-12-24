@@ -26,6 +26,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `fn (*State, py.Visitor) py.VisitError!void` traverse hooks alongside the
   existing raw `fn (*State, py.VisitProc, py.VisitArg) c_int` form.
   `py.visit`/`py.visitOptional`/`py.VisitProc`/`py.VisitArg` remain supported.
+- Interned method names and fast method-call helpers
+  ([#68](https://github.com/mattrobenolt/alloconda/issues/68)):
+  `py.InternedName` owns a strong reference to an interned Python `str` with
+  explicit initialization, deinitialization, GIL, and lifetime rules; it
+  integrates with `py.visitOptional` and `py.clearOptional`. `Object.callMethodObj`,
+  `Object.callMethodObjNoArgs`, and `Object.callMethodObjOneArg` call methods
+  using an existing name object (backed by `PyObject_VectorcallMethod` or
+  `PyObject_CallMethodObjArgs`) without allocating a temporary name string per
+  call. Existing `callMethod` and `callMethodKw` behavior is unchanged.
+- Consuming container setters
+  ([#69](https://github.com/mattrobenolt/alloconda/issues/69)):
+  `List.setOwned(index, obj)` and `Tuple.setOwned(index, obj)` transfer wrapper
+  ownership with `intoObject()` semantics (owned wrappers transfer without an
+  extra incref; borrowed wrappers are incref'd once) and consume the reference
+  on success and error. `set` remains non-consuming.
 
 ### Fixed
 

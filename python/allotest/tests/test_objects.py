@@ -9,6 +9,11 @@ import pytest
 import allotest
 
 
+def _runtime_string(*parts: str) -> str:
+    """Build a runtime string that is not compile-time interned."""
+    return "".join(parts)
+
+
 class TestObjCall:
     """Test calling Python objects from Zig."""
 
@@ -280,6 +285,195 @@ class TestObjCallMethodKw:
             allotest.obj_callmethodkw1("hello", "missing", 1)
         with pytest.raises(TypeError):
             allotest.obj_callmethodkw1("hello", "upper", 1)
+
+
+class TestInternedName:
+    """Test py.InternedName lifecycle and interning."""
+
+    def test_interned_name_echo_is_interned(self) -> None:
+        raw = _runtime_string("_allotest", "_interned", "_echo")
+        expected = sys.intern(raw)
+        before = sys.getrefcount(expected)
+        result = allotest.interned_name_echo(raw)
+        assert result == raw
+        assert result is expected
+        assert sys.getrefcount(expected) == before + 1
+        del result
+        assert sys.getrefcount(expected) == before
+
+    def test_interned_name_into_object_transfers(self) -> None:
+        raw = _runtime_string("_allotest", "_interned", "_into", "_object")
+        expected = sys.intern(raw)
+        before = sys.getrefcount(expected)
+        result = allotest.interned_name_into_object(raw)
+        assert result == raw
+        assert result is expected
+        assert sys.getrefcount(expected) == before + 1
+        del result
+        assert sys.getrefcount(expected) == before
+
+    def test_interned_name_churn_does_not_leak(self) -> None:
+        raw = _runtime_string("_allotest", "_interned", "_churn")
+        expected = sys.intern(raw)
+        before = sys.getrefcount(expected)
+        allotest.interned_name_churn(raw, 1000)
+        assert sys.getrefcount(expected) == before
+
+    def test_interned_name_optional_churn_does_not_leak(self) -> None:
+        raw = _runtime_string("_allotest", "_interned", "_optional", "_churn")
+        expected = sys.intern(raw)
+        before = sys.getrefcount(expected)
+        allotest.interned_name_optional_churn(raw, 1000)
+        assert sys.getrefcount(expected) == before
+
+
+class TestObjCallMethodObj:
+    """Test Object.callMethodObj* fast method-call helpers."""
+
+    def test_callmethodobj0(self) -> None:
+        assert allotest.obj_callmethodobj0("hello", "upper") == "HELLO"
+
+    def test_callmethodobj0_list_sort(self) -> None:
+        lst = [3, 1, 2]
+        allotest.obj_callmethodobj0(lst, "sort")
+        assert lst == [1, 2, 3]
+
+    def test_callmethodobj1(self) -> None:
+        assert allotest.obj_callmethodobj1("hello world", "split", " ") == [
+            "hello",
+            "world",
+        ]
+
+    def test_callmethodobj1_list_append(self) -> None:
+        lst = [1, 2]
+        allotest.obj_callmethodobj1(lst, "append", 3)
+        assert lst == [1, 2, 3]
+
+    def test_callmethodobj2(self) -> None:
+        assert allotest.obj_callmethodobj2("{} {}", "format", 1, 2) == "1 2"
+
+    def test_callmethodobj2_custom(self) -> None:
+        class Target:
+            def combine(self, a: int, b: int) -> int:
+                return a + b
+
+        assert allotest.obj_callmethodobj2(Target(), "combine", 40, 2) == 42
+
+    def test_callmethodobj_noargs(self) -> None:
+        assert allotest.obj_callmethodobj_noargs("hello", "upper") == "HELLO"
+
+    def test_callmethodobj_onearg(self) -> None:
+        assert allotest.obj_callmethodobj_onearg("hello world", "split", " ") == [
+            "hello",
+            "world",
+        ]
+
+    def test_callmethodobj_onearg_int(self) -> None:
+        lst = [1, 2]
+        assert allotest.obj_callmethodobj_onearg_int(lst, "append", 42) is None
+        assert lst == [1, 2, 42]
+
+    def test_callmethodobj_named_borrowed_name_refcount(self) -> None:
+        # Pre-intern the name so the lookup does not add a new intern-table
+        # reference to it; the helper itself must borrow without refcount churn.
+        name = sys.intern(_runtime_string("up", "per"))
+        before = sys.getrefcount(name)
+        result = allotest.obj_callmethodobj_named("hello", name)
+        assert result == "HELLO"
+        assert sys.getrefcount(name) == before
+
+    def test_callmethodobj_named_owned_name_reuse(self) -> None:
+        name = sys.intern(_runtime_string("up", "per"))
+        before = sys.getrefcount(name)
+        result = allotest.obj_callmethodobj_named_owned("hello", name)
+        assert result == "HELLO"
+        assert sys.getrefcount(name) == before
+
+    def test_callmethodobj_onearg_does_not_consume_arg(self) -> None:
+        sentinel = object()
+
+        class Target:
+            def echo(self, value: object) -> object:
+                return value
+
+        before = sys.getrefcount(sentinel)
+        result = allotest.obj_callmethodobj_onearg(Target(), "echo", sentinel)
+        assert result is sentinel
+        assert sys.getrefcount(sentinel) == before + 1
+        del result
+        assert sys.getrefcount(sentinel) == before
+
+    def test_callmethodobj_result_refcount(self) -> None:
+        sentinel = object()
+
+        class Target:
+            def get(self) -> object:
+                return sentinel
+
+        before = sys.getrefcount(sentinel)
+        result = allotest.obj_callmethodobj_noargs(Target(), "get")
+        assert result is sentinel
+        assert sys.getrefcount(sentinel) == before + 1
+        del result
+        assert sys.getrefcount(sentinel) == before
+
+    def test_callmethodobj_errors(self) -> None:
+        with pytest.raises(AttributeError):
+            allotest.obj_callmethodobj0("hello", "nonexistent")
+        with pytest.raises(AttributeError):
+            allotest.obj_callmethodobj1("hello", "nonexistent", 1)
+        with pytest.raises(AttributeError):
+            allotest.obj_callmethodobj2("hello", "nonexistent", 1, 2)
+        with pytest.raises(AttributeError):
+            allotest.obj_callmethodobj_noargs("hello", "nonexistent")
+        with pytest.raises(AttributeError):
+            allotest.obj_callmethodobj_onearg("hello", "nonexistent", 1)
+        with pytest.raises(AttributeError):
+            allotest.obj_callmethodobj_named("hello", "nonexistent")
+        with pytest.raises(TypeError):
+            allotest.obj_callmethodobj1("hello", "upper", "unused")
+        with pytest.raises(TypeError):
+            allotest.obj_callmethodobj_named("hello", 42)
+
+        class Target:
+            def boom(self) -> None:
+                raise ValueError("callMethodObj boom")
+
+        with pytest.raises(ValueError, match="callMethodObj boom"):
+            allotest.obj_callmethodobj_noargs(Target(), "boom")
+        assert allotest.obj_callmethodobj0("hello", "upper") == "HELLO"
+
+    def test_callmethodobj_error_does_not_leak_interned_name(self) -> None:
+        raw = _runtime_string("_allotest", "_missing", "_name")
+        expected = sys.intern(raw)
+        # CPython's AttributeError retains the attribute name (and may add an
+        # intern-table reference on first use), so measure steady-state growth
+        # across repeated failures to catch a missing InternedName.deinit().
+        with pytest.raises(AttributeError):
+            allotest.obj_callmethodobj_noargs("hello", raw)
+        baseline = sys.getrefcount(expected)
+        for _ in range(5):
+            with pytest.raises(AttributeError):
+                allotest.obj_callmethodobj_noargs("hello", raw)
+        assert sys.getrefcount(expected) == baseline
+
+    def test_benchmark_helpers(self) -> None:
+        class Target:
+            def __init__(self) -> None:
+                self.total = 0
+
+            def done(self) -> None:
+                pass
+
+            def set_result(self, value: int) -> None:
+                self.total += value
+
+        target = Target()
+        allotest.bench_call_method(target, "done", 5, False)
+        allotest.bench_call_method(target, "done", 5, True)
+        allotest.bench_call_method_one_arg(target, "set_result", 2, 5, False)
+        allotest.bench_call_method_one_arg(target, "set_result", 2, 5, True)
+        assert target.total == 20
 
 
 class TestIsCallable:

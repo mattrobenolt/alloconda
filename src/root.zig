@@ -59,6 +59,7 @@ pub const ObjectBase = types.ObjectBase;
 pub const BorrowedObject = types.BorrowedObject;
 pub const OwnedObject = types.OwnedObject;
 pub const Object = types.Object;
+pub const InternedName = types.InternedName;
 pub const BytesBase = types.BytesBase;
 pub const Bytes = types.Bytes;
 pub const OwnedBytes = types.OwnedBytes;

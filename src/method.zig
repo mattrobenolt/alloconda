@@ -4594,6 +4594,7 @@ fn isFloatType(comptime T: type) bool {
 }
 
 pub fn methodCount(comptime methods: anytype) usize {
+    @setEvalBranchQuota(200000);
     const info = @typeInfo(@TypeOf(methods));
     if (info != .@"struct") {
         @compileError("methods must be a struct literal");

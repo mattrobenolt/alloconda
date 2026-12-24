@@ -49,9 +49,9 @@ across Python versions and platforms.
 ### Collection Operations
 - **Bytes**: `len`, `slice`, `fromSlice`
 - **BytesView**: `len`, `slice`, `isBuffer`
-- **List**: `init`, `len`, `get`, `set`, `append`
+- **List**: `init`, `len`, `get`, `set`, `setOwned`, `append`
 - **Dict**: `init`, `len`, `getItem`, `setItem`, `iter`
-- **Tuple**: `len`, `get`, `toTuple`
+- **Tuple**: `len`, `get`, `set`, `setOwned`, `toTuple`
 
 ### IO Operations
 - `IoReader`/`IoWriter` adapters via `readinto`/`write`
@@ -61,9 +61,10 @@ across Python versions and platforms.
   error propagation, and GIL/threading coverage
 
 ### Object Operations
-- `call0`, `call1`, `call2`
+- `call0`, `call1`, `call2`, `callKw`
 - `getAttr`, `setAttr`
-- `callMethod0`, `callMethod1`
+- `callMethod0`, `callMethod1`, `callMethodKw`
+- `py.InternedName` lifecycle and fast `callMethodObj`/`callMethodObjNoArgs`/`callMethodObjOneArg` helpers
 - Type checking (`isCallable`, `isNone`, `isUnicode`, etc.)
 
 ### Error Handling
@@ -125,6 +126,12 @@ Run specific test class:
 
 ```bash
 pytest -v tests/test_classes.py::TestCounter
+```
+
+Run the method-call microbenchmark:
+
+```bash
+just bench
 ```
 
 ## Adding New Tests

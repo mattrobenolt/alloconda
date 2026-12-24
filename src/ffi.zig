@@ -350,6 +350,9 @@ pub inline fn cPtr(comptime value: ?[:0]const u8) [*c]const u8 {
     return if (value) |s| @ptrCast(s.ptr) else null;
 }
 
+/// `PY_VECTORCALL_ARGUMENTS_OFFSET` value for the target pointer size.
+const vectorcall_arguments_offset: usize = @as(usize, 1) << (@bitSizeOf(usize) - 1);
+
 /// C API analog: PyObject_* helpers.
 pub const PyObject = struct {
     pub inline fn incRef(obj: *c.PyObject) void {
@@ -363,6 +366,62 @@ pub const PyObject = struct {
     /// New reference.
     pub inline fn callNoArgs(obj: *c.PyObject) !*c.PyObject {
         return objectOrError(c.PyObject_CallNoArgs(obj));
+    }
+
+    /// New reference: call a method with a pre-existing Python name object and
+    /// no positional arguments. `name` is borrowed and must be a Python `str`.
+    ///
+    /// Uses `PyObject_VectorcallMethod` (the implementation of
+    /// `PyObject_CallMethodNoArgs`) when available in the target headers, and
+    /// falls back to `PyObject_CallMethodObjArgs` for the Python 3.11 limited
+    /// API. Neither path allocates a Python string for `name`.
+    pub inline fn callMethodNoArgs(obj: *c.PyObject, name: *c.PyObject) !*c.PyObject {
+        if (comptime @hasDecl(c, "PyObject_VectorcallMethod")) {
+            var args = [1][*c]c.PyObject{obj};
+            const nargsf = 1 | vectorcall_arguments_offset;
+            return objectOrError(c.PyObject_VectorcallMethod(
+                name,
+                @ptrCast(&args),
+                nargsf,
+                null,
+            ));
+        }
+        return objectOrError(c.PyObject_CallMethodObjArgs(
+            @as([*c]c.PyObject, obj),
+            @as([*c]c.PyObject, name),
+            @as([*c]c.PyObject, null),
+        ));
+    }
+
+    /// New reference: call a method with a pre-existing Python name object and
+    /// one positional argument. `name` and `arg` are borrowed; `name` must be
+    /// a Python `str`.
+    ///
+    /// Uses `PyObject_VectorcallMethod` (the implementation of
+    /// `PyObject_CallMethodOneArg`) when available in the target headers, and
+    /// falls back to `PyObject_CallMethodObjArgs` for the Python 3.11 limited
+    /// API. Neither path allocates a Python string for `name`.
+    pub inline fn callMethodOneArg(
+        obj: *c.PyObject,
+        name: *c.PyObject,
+        arg: *c.PyObject,
+    ) !*c.PyObject {
+        if (comptime @hasDecl(c, "PyObject_VectorcallMethod")) {
+            var args = [2][*c]c.PyObject{ obj, arg };
+            const nargsf = 2 | vectorcall_arguments_offset;
+            return objectOrError(c.PyObject_VectorcallMethod(
+                name,
+                @ptrCast(&args),
+                nargsf,
+                null,
+            ));
+        }
+        return objectOrError(c.PyObject_CallMethodObjArgs(
+            @as([*c]c.PyObject, obj),
+            @as([*c]c.PyObject, name),
+            @as([*c]c.PyObject, arg),
+            @as([*c]c.PyObject, null),
+        ));
     }
 
     /// New reference.
@@ -394,6 +453,12 @@ pub const PyObject = struct {
     /// New reference.
     pub inline fn getAttrString(obj: *c.PyObject, name: [:0]const u8) !*c.PyObject {
         return objectOrError(c.PyObject_GetAttrString(obj, @ptrCast(name.ptr)));
+    }
+
+    /// New reference: `PyObject_GetAttr` with a pre-existing attribute name
+    /// object. `name` is borrowed and is not allocated or consumed.
+    pub inline fn getAttr(obj: *c.PyObject, name: *c.PyObject) !*c.PyObject {
+        return objectOrError(c.PyObject_GetAttr(obj, name));
     }
 
     pub inline fn setAttrString(obj: *c.PyObject, name: [:0]const u8, value: *c.PyObject) !void {
@@ -989,6 +1054,12 @@ pub const PyUnicode = struct {
     /// Create a new unicode object by copying slice data.
     pub inline fn fromSlice(data: []const u8) !*c.PyObject {
         return objectOrError(c.PyUnicode_FromStringAndSize(data.ptr, @intCast(data.len)));
+    }
+
+    /// Return a new reference to the interned copy of `name`
+    /// (`PyUnicode_InternFromString`). Requires the GIL.
+    pub inline fn internFromString(name: [:0]const u8) !*c.PyObject {
+        return objectOrError(c.PyUnicode_InternFromString(@ptrCast(name.ptr)));
     }
 
     /// Borrowed view into the unicode object's UTF-8 cache.

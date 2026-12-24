@@ -60,6 +60,9 @@ complete:
   higher-level `py.Visitor` traverse hooks
   ([#71](https://github.com/mattrobenolt/alloconda/issues/71)), extended
   default literals ([#63](https://github.com/mattrobenolt/alloconda/issues/63)),
+  interned method names and fast method calls
+  ([#68](https://github.com/mattrobenolt/alloconda/issues/68)), consuming
+  container setters ([#69](https://github.com/mattrobenolt/alloconda/issues/69)),
   typed IO adapters ([#47](https://github.com/mattrobenolt/alloconda/issues/47)),
   generated stub precision
   ([#59](https://github.com/mattrobenolt/alloconda/issues/59)), and nested
@@ -102,12 +105,15 @@ complete:
   [#65](https://github.com/mattrobenolt/alloconda/issues/65),
   [#66](https://github.com/mattrobenolt/alloconda/issues/66),
   [#67](https://github.com/mattrobenolt/alloconda/issues/67),
-  [#70](https://github.com/mattrobenolt/alloconda/issues/70)), leaving
-  post-0.1.0 issues
-  ([#68](https://github.com/mattrobenolt/alloconda/issues/68),
-  [#69](https://github.com/mattrobenolt/alloconda/issues/69),
-  [#71](https://github.com/mattrobenolt/alloconda/issues/71),
-  [#72](https://github.com/mattrobenolt/alloconda/issues/72)).
+  [#70](https://github.com/mattrobenolt/alloconda/issues/70)). Follow-up work
+  for interned names and fast method calls
+  ([#68](https://github.com/mattrobenolt/alloconda/issues/68)), consuming
+  container setters
+  ([#69](https://github.com/mattrobenolt/alloconda/issues/69)), and higher-level
+  `py.Visitor` traverse hooks
+  ([#71](https://github.com/mattrobenolt/alloconda/issues/71)) has landed in the
+  unreleased line, leaving [#72](https://github.com/mattrobenolt/alloconda/issues/72)
+  as the only remaining tracked post-0.1.0 issue.
 - Windows support has been removed; the toolkit targets macOS and Linux only.
 
 `0.1.0` shipped on 2026-12-23. All 12 issues assigned to the
@@ -117,7 +123,9 @@ covered by the [API stability policy](stability.md): there are no breaking
 changes in `0.1.x`, and breaking changes before `1.0.0` require a minor release
 (`0.2.0`, `0.3.0`, and so on). Reaching `1.0.0`, where breaking changes require
 a major release, is the longer-term stability goal. A small set of documented
-post-0.1.0 issues remains rather than an undifferentiated backlog.
+post-0.1.0 gaps remains, with
+[#72](https://github.com/mattrobenolt/alloconda/issues/72) as the only open
+tracked issue, rather than an undifferentiated backlog.
 
 ## Milestone 0.1.0 (shipped 2026-12-23)
 
@@ -167,6 +175,14 @@ All issues assigned to the `0.1.0` milestone landed in or before `0.1.0`:
   with `visit`/`visitOptional` and `visitOrError`/`visitOptionalOrError`
   methods plus alternate `bool` / `py.VisitError!void` hook forms, while the
   raw `py.VisitProc`/`py.VisitArg` signature remains compatible.
+- Interned method names and fast method-call helpers
+  ([#68](https://github.com/mattrobenolt/alloconda/issues/68)):
+  `py.InternedName` plus `Object.callMethodObj`, `Object.callMethodObjNoArgs`,
+  and `Object.callMethodObjOneArg`.
+- Consuming container setters
+  ([#69](https://github.com/mattrobenolt/alloconda/issues/69)):
+  `List.setOwned(index, obj)` and `Tuple.setOwned(index, obj)` transfer wrapper
+  ownership while `set` remains non-consuming.
 - Stabilization and documentation tasks
   ([#60](https://github.com/mattrobenolt/alloconda/issues/60),
   [#61](https://github.com/mattrobenolt/alloconda/issues/61),
@@ -210,7 +226,13 @@ The `0.1.0` release met these exit criteria:
 ## After 0.1.0 (pre-1.0.0)
 
 These gaps are documented and tracked for post-0.1.0 releases, with priority
-guided by adoption and feedback:
+guided by adoption and feedback. Interned names and fast method calls
+([#68](https://github.com/mattrobenolt/alloconda/issues/68)), consuming
+container setters ([#69](https://github.com/mattrobenolt/alloconda/issues/69)),
+and higher-level `py.Visitor` traverse hooks
+([#71](https://github.com/mattrobenolt/alloconda/issues/71)) have landed in the
+unreleased line, leaving [#72](https://github.com/mattrobenolt/alloconda/issues/72)
+as the only remaining tracked post-0.1.0 issue:
 
 - Async support beyond protocol slots: there is no async runtime or event-loop
   integration, and `am_send` / async generators are not implemented.
@@ -229,17 +251,6 @@ guided by adoption and feedback:
   use, `__del__` finalization, and pickling classes with `__del__` or inline
   payloads. See
   [Packaging](build-backend.md#stable-abi-abi3-wheels).
-- Interned names and fast method calls
-  ([#68](https://github.com/mattrobenolt/alloconda/issues/68)): add
-  `py.InternedName` plus object call-method helpers
-  (`Object.callMethodObj` and `PyObject_CallMethodNoArgs`/
-  `PyObject_CallMethodOneArg`-style) to avoid allocating a temporary Python
-  string on hot call paths, with lifecycle rules and benchmarks.
-- Consuming container setters
-  ([#69](https://github.com/mattrobenolt/alloconda/issues/69)): add
-  `List.setOwned(index, obj)` and `Tuple.setOwned(index, obj)` to transfer
-  ownership into a container slot and avoid the extra incref/decref of `set()`
-  plus `deinit()` in tight decoding loops; `set()` remains non-consuming.
 - Positional-or-keyword options params and omitted-vs-`None` sentinel
   ([#72](https://github.com/mattrobenolt/alloconda/issues/72)): support
   preserving positional callers alongside options-struct fields, and provide a

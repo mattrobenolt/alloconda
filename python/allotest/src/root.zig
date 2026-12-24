@@ -314,6 +314,41 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
         listOwnedSetError,
         .{ .doc = "Out-of-range list set preserves the owned wrapper and list" },
     ),
+    .list_set_owned_borrowed = py.function(
+        listSetOwnedBorrowed,
+        .{
+            .doc = "Transfer a borrowed wrapper into a list slot with setOwned",
+            .args = &.{ "lst", "index", "value" },
+        },
+    ),
+    .list_set_owned_owned = py.function(
+        listSetOwnedOwned,
+        .{
+            .doc = "Transfer an internally owned wrapper into a list slot with setOwned",
+            .args = &.{ "lst", "index", "value" },
+        },
+    ),
+    .list_set_owned_borrowed_bytes = py.function(
+        listSetOwnedBorrowedBytes,
+        .{
+            .doc = "Transfer a borrowed bytes wrapper into a list slot with setOwned",
+            .args = &.{ "lst", "index", "data" },
+        },
+    ),
+    .list_set_owned_owned_bytes = py.function(
+        listSetOwnedOwnedBytes,
+        .{
+            .doc = "Transfer an owned bytes wrapper into a list slot with setOwned",
+            .args = &.{ "lst", "index", "data" },
+        },
+    ),
+    .list_set_owned_int = py.function(
+        listSetOwnedInt,
+        .{
+            .doc = "Set a list slot from a Zig integer with setOwned",
+            .args = &.{ "lst", "index", "value" },
+        },
+    ),
 
     // Dict operations
     .dict_len = py.function(dictLen, .{ .doc = "Return length of dict" }),
@@ -334,6 +369,27 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .tuple_owned_set = py.function(
         tupleOwnedSet,
         .{ .doc = "Fill tuple slots with an owned wrapper and verify reuse" },
+    ),
+    .tuple_set_owned_borrowed = py.function(
+        tupleSetOwnedBorrowed,
+        .{
+            .doc = "Create a tuple slot from a borrowed wrapper with setOwned",
+            .args = &.{ "value", "index" },
+        },
+    ),
+    .tuple_set_owned_owned = py.function(
+        tupleSetOwnedOwned,
+        .{
+            .doc = "Create a tuple slot from an internally owned wrapper with setOwned",
+            .args = &.{"value"},
+        },
+    ),
+    .tuple_set_owned_owned_error = py.function(
+        tupleSetOwnedOwnedError,
+        .{
+            .doc = "Out-of-range tuple setOwned consumes the owned wrapper without leaking",
+            .args = &.{"value"},
+        },
     ),
 
     // Object operations
@@ -463,6 +519,104 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
         .{
             .doc = "Call method with one positional and one keyword argument",
             .args = &.{ "obj", "name", "positional", "keyword" },
+        },
+    ),
+    .interned_name_echo = py.function(
+        internedNameEcho,
+        .{
+            .doc = "Intern a name, return an owned reference, and release the handle",
+            .args = &.{"name"},
+        },
+    ),
+    .interned_name_into_object = py.function(
+        internedNameIntoObject,
+        .{
+            .doc = "Intern a name and transfer the handle with intoObject",
+            .args = &.{"name"},
+        },
+    ),
+    .interned_name_churn = py.function(
+        internedNameChurn,
+        .{
+            .doc = "Initialize and deinitialize an interned name repeatedly",
+            .args = &.{ "name", "iterations" },
+        },
+    ),
+    .interned_name_optional_churn = py.function(
+        internedNameOptionalChurn,
+        .{
+            .doc = "Initialize, visit, and clear an optional interned name repeatedly",
+            .args = &.{ "name", "iterations" },
+        },
+    ),
+    .obj_callmethodobj0 = py.function(
+        objCallMethodObj0,
+        .{
+            .doc = "Call a method via callMethodObj with no arguments",
+            .args = &.{ "obj", "name" },
+        },
+    ),
+    .obj_callmethodobj1 = py.function(
+        objCallMethodObj1,
+        .{
+            .doc = "Call a method via callMethodObj with one argument",
+            .args = &.{ "obj", "name", "arg" },
+        },
+    ),
+    .obj_callmethodobj2 = py.function(
+        objCallMethodObj2,
+        .{
+            .doc = "Call a method via callMethodObj with two arguments",
+            .args = &.{ "obj", "name", "arg1", "arg2" },
+        },
+    ),
+    .obj_callmethodobj_noargs = py.function(
+        objCallMethodObjNoArgs,
+        .{
+            .doc = "Call a method via callMethodObjNoArgs",
+            .args = &.{ "obj", "name" },
+        },
+    ),
+    .obj_callmethodobj_onearg = py.function(
+        objCallMethodObjOneArg,
+        .{
+            .doc = "Call a method via callMethodObjOneArg with a wrapper argument",
+            .args = &.{ "obj", "name", "arg" },
+        },
+    ),
+    .obj_callmethodobj_onearg_int = py.function(
+        objCallMethodObjOneArgInt,
+        .{
+            .doc = "Call a method via callMethodObjOneArg with a converted integer",
+            .args = &.{ "obj", "name", "value" },
+        },
+    ),
+    .obj_callmethodobj_named = py.function(
+        objCallMethodObjNamed,
+        .{
+            .doc = "Call a method via callMethodObjNoArgs with a borrowed name object",
+            .args = &.{ "obj", "name" },
+        },
+    ),
+    .obj_callmethodobj_named_owned = py.function(
+        objCallMethodObjNamedOwned,
+        .{
+            .doc = "Reuse an owned name object across callMethodObj helpers",
+            .args = &.{ "obj", "name" },
+        },
+    ),
+    .bench_call_method = py.function(
+        benchCallMethod,
+        .{
+            .doc = "Benchmark string vs interned no-argument method calls",
+            .args = &.{ "obj", "name", "iterations", "interned" },
+        },
+    ),
+    .bench_call_method_one_arg = py.function(
+        benchCallMethodOneArg,
+        .{
+            .doc = "Benchmark string vs interned one-argument method calls",
+            .args = &.{ "obj", "name", "arg", "iterations", "interned" },
         },
     ),
     .obj_is_callable = py.function(objIsCallable, .{ .doc = "Check if object is callable" }),
@@ -1744,6 +1898,35 @@ fn listOwnedSetError() !i64 {
     return preserved;
 }
 
+fn listSetOwnedBorrowed(list: py.List, index: i64, value: py.Object) !py.List {
+    try list.setOwned(@intCast(index), value);
+    return list;
+}
+
+fn listSetOwnedOwned(list: py.List, index: i64, value: py.Object) !py.List {
+    const i: usize = @intCast(index);
+    const owned: py.OwnedObject = value.incref();
+    try list.setOwned(i, owned);
+    return list;
+}
+
+fn listSetOwnedBorrowedBytes(list: py.List, index: i64, data: py.Bytes) !py.List {
+    try list.setOwned(@intCast(index), data);
+    return list;
+}
+
+fn listSetOwnedOwnedBytes(list: py.List, index: i64, data: py.Bytes) !py.List {
+    const i: usize = @intCast(index);
+    const owned: py.OwnedBytes = try .fromObjectOwned(data.obj.ptr);
+    try list.setOwned(i, owned);
+    return list;
+}
+
+fn listSetOwnedInt(list: py.List, index: i64, value: i64) !py.List {
+    try list.setOwned(@intCast(index), value);
+    return list;
+}
+
 // ============================================================================
 // Dict Operations
 // ============================================================================
@@ -1843,6 +2026,29 @@ fn tupleOwnedSet() !py.OwnedTuple {
     if (preserved != 1_000_007) {
         return py.raise(.RuntimeError, "owned wrapper corrupted after tuple set");
     }
+    return tuple;
+}
+
+fn tupleSetOwnedBorrowed(value: py.Object, index: i64) !py.OwnedTuple {
+    var tuple: py.OwnedTuple = try .init(1);
+    errdefer tuple.deinit();
+    try tuple.setOwned(@intCast(index), value);
+    return tuple;
+}
+
+fn tupleSetOwnedOwned(value: py.Object) !py.OwnedTuple {
+    var tuple: py.OwnedTuple = try .init(1);
+    errdefer tuple.deinit();
+    const owned: py.OwnedObject = value.incref();
+    try tuple.setOwned(0, owned);
+    return tuple;
+}
+
+fn tupleSetOwnedOwnedError(value: py.Object) !py.OwnedTuple {
+    var tuple: py.OwnedTuple = try .init(1);
+    errdefer tuple.deinit();
+    const owned: py.OwnedObject = value.incref();
+    try tuple.setOwned(1, owned);
     return tuple;
 }
 
@@ -2070,6 +2276,142 @@ fn objCallMethodKwMixed(
     keyword: py.Object,
 ) !py.OwnedObject {
     return obj.callMethodKw(name, .{positional}, .{ .keyword = keyword });
+}
+
+fn internedNameEcho(name: [:0]const u8) !py.OwnedObject {
+    const interned: py.InternedName = try .init(name);
+    defer interned.deinit();
+    return interned.incref();
+}
+
+fn internedNameIntoObject(name: [:0]const u8) !py.OwnedObject {
+    const interned: py.InternedName = try .init(name);
+    return interned.intoObject();
+}
+
+fn internedNameChurn(name: [:0]const u8, iterations: i64) !void {
+    var i: i64 = 0;
+    while (i < iterations) : (i += 1) {
+        const interned: py.InternedName = try .init(name);
+        interned.deinit();
+    }
+}
+
+fn internedNameOptionalChurn(name: [:0]const u8, iterations: i64) !void {
+    var slot: ?py.InternedName = try .init(name);
+    var i: i64 = 0;
+    while (i < iterations) : (i += 1) {
+        if (py.visitOptional(slot, null, null) != 0) {
+            return py.raise(.RuntimeError, "unexpected visit result");
+        }
+        py.clearOptional(&slot);
+        slot = try .init(name);
+    }
+    py.clearOptional(&slot);
+}
+
+fn objCallMethodObj0(obj: py.Object, name: [:0]const u8) !py.OwnedObject {
+    const interned: py.InternedName = try .init(name);
+    defer interned.deinit();
+    return obj.callMethodObj(interned, .{});
+}
+
+fn objCallMethodObj1(obj: py.Object, name: [:0]const u8, arg: py.Object) !py.OwnedObject {
+    const interned: py.InternedName = try .init(name);
+    defer interned.deinit();
+    return obj.callMethodObj(&interned, .{arg});
+}
+
+fn objCallMethodObj2(
+    obj: py.Object,
+    name: [:0]const u8,
+    arg1: py.Object,
+    arg2: py.Object,
+) !py.OwnedObject {
+    const interned: py.InternedName = try .init(name);
+    defer interned.deinit();
+    return obj.callMethodObj(interned, .{ arg1, arg2 });
+}
+
+fn objCallMethodObjNoArgs(obj: py.Object, name: [:0]const u8) !py.OwnedObject {
+    const interned: py.InternedName = try .init(name);
+    defer interned.deinit();
+    return obj.callMethodObjNoArgs(&interned);
+}
+
+fn objCallMethodObjOneArg(
+    obj: py.Object,
+    name: [:0]const u8,
+    arg: py.Object,
+) !py.OwnedObject {
+    const interned: py.InternedName = try .init(name);
+    defer interned.deinit();
+    return obj.callMethodObjOneArg(interned, arg);
+}
+
+fn objCallMethodObjOneArgInt(obj: py.Object, name: [:0]const u8, value: i64) !py.OwnedObject {
+    const interned: py.InternedName = try .init(name);
+    defer interned.deinit();
+    return obj.callMethodObjOneArg(interned, value);
+}
+
+fn objCallMethodObjNamed(obj: py.Object, name: py.Object) !py.OwnedObject {
+    return obj.callMethodObjNoArgs(name);
+}
+
+fn objCallMethodObjNamedOwned(obj: py.Object, name: py.Object) !py.OwnedObject {
+    const owned: py.OwnedObject = name.incref();
+    defer owned.deinit();
+    const first = try obj.callMethodObj(owned, .{});
+    first.deinit();
+    return obj.callMethodObjNoArgs(owned);
+}
+
+fn benchCallMethod(
+    obj: py.Object,
+    name: [:0]const u8,
+    iterations: i64,
+    interned: bool,
+) !void {
+    if (interned) {
+        const interned_name: py.InternedName = try .init(name);
+        defer interned_name.deinit();
+        var i: i64 = 0;
+        while (i < iterations) : (i += 1) {
+            const result = try obj.callMethodObjNoArgs(&interned_name);
+            result.deinit();
+        }
+        return;
+    }
+    var i: i64 = 0;
+    while (i < iterations) : (i += 1) {
+        const result = try obj.callMethod(name, .{});
+        result.deinit();
+    }
+}
+
+fn benchCallMethodOneArg(
+    obj: py.Object,
+    name: [:0]const u8,
+    arg: py.Object,
+    iterations: i64,
+    interned: bool,
+) !void {
+    if (interned) {
+        const interned_name: py.InternedName = try .init(name);
+        defer interned_name.deinit();
+        var i: i64 = 0;
+        while (i < iterations) : (i += 1) {
+            const result = try obj.callMethodObjOneArg(&interned_name, arg);
+            result.deinit();
+        }
+        return;
+    }
+    var i: i64 = 0;
+    while (i < iterations) : (i += 1) {
+        const result = try obj.callMethod(name, .{arg});
+        result.deinit();
+    }
 }
 
 fn objIsCallable(obj: py.Object) bool {

@@ -317,6 +317,128 @@ class TestHelperOwnership:
         assert allotest.tuple_owned_set() == (1000007, 1000007)
 
 
+class TestConsumingSetters:
+    """Test List.setOwned and Tuple.setOwned consuming ownership transfer."""
+
+    def test_list_set_owned_borrowed_transfers_reference(self) -> None:
+        sentinel = object()
+        lst: list[object] = [None]
+        before = sys.getrefcount(sentinel)
+        result = allotest.list_set_owned_borrowed(lst, 0, sentinel)
+        assert result is lst
+        assert result[0] is sentinel
+        assert sys.getrefcount(sentinel) == before + 1
+        result.clear()
+        assert sys.getrefcount(sentinel) == before
+
+    def test_list_set_owned_owned_transfers_without_extra_incref(self) -> None:
+        sentinel = object()
+        lst: list[object] = [None]
+        before = sys.getrefcount(sentinel)
+        result = allotest.list_set_owned_owned(lst, 0, sentinel)
+        assert result is lst
+        assert result[0] is sentinel
+        assert sys.getrefcount(sentinel) == before + 1
+        result.clear()
+        assert sys.getrefcount(sentinel) == before
+
+    def test_list_set_owned_borrowed_error_does_not_leak(self) -> None:
+        sentinel = object()
+        lst: list[object] = [1]
+        before = sys.getrefcount(sentinel)
+        with pytest.raises(IndexError):
+            allotest.list_set_owned_borrowed(lst, 5, sentinel)
+        assert lst == [1]
+        assert sys.getrefcount(sentinel) == before
+
+    def test_list_set_owned_owned_error_does_not_leak(self) -> None:
+        sentinel = object()
+        lst: list[object] = [1]
+        before = sys.getrefcount(sentinel)
+        with pytest.raises(IndexError):
+            allotest.list_set_owned_owned(lst, 5, sentinel)
+        assert lst == [1]
+        assert sys.getrefcount(sentinel) == before
+
+    def test_list_set_owned_error_releases_last_reference(self) -> None:
+        class Target:
+            pass
+
+        target = Target()
+        ref = weakref.ref(target)
+        lst: list[object] = [1]
+        before = sys.getrefcount(target)
+        for _ in range(3):
+            with pytest.raises(IndexError):
+                allotest.list_set_owned_owned(lst, 5, target)
+        assert sys.getrefcount(target) == before
+        del target
+        gc.collect()
+        assert ref() is None
+
+    def test_list_set_owned_borrowed_bytes(self) -> None:
+        data = bytes(bytearray(b"alloconda-consume-bytes"))
+        lst: list[object] = [None]
+        before = sys.getrefcount(data)
+        result = allotest.list_set_owned_borrowed_bytes(lst, 0, data)
+        assert result is lst
+        assert result[0] is data
+        assert sys.getrefcount(data) == before + 1
+        result.clear()
+        assert sys.getrefcount(data) == before
+
+    def test_list_set_owned_owned_bytes(self) -> None:
+        data = bytes(bytearray(b"alloconda-owned-bytes"))
+        lst: list[object] = [None]
+        before = sys.getrefcount(data)
+        result = allotest.list_set_owned_owned_bytes(lst, 0, data)
+        assert result is lst
+        assert result[0] is data
+        assert sys.getrefcount(data) == before + 1
+        result.clear()
+        assert sys.getrefcount(data) == before
+
+    def test_list_set_owned_int(self) -> None:
+        lst = [0]
+        result = allotest.list_set_owned_int(lst, 0, 7)
+        assert result is lst
+        assert result == [7]
+
+    def test_tuple_set_owned_borrowed_transfers_reference(self) -> None:
+        sentinel = object()
+        before = sys.getrefcount(sentinel)
+        result = allotest.tuple_set_owned_borrowed(sentinel, 0)
+        assert len(result) == 1
+        assert result[0] is sentinel
+        assert sys.getrefcount(sentinel) == before + 1
+        del result
+        assert sys.getrefcount(sentinel) == before
+
+    def test_tuple_set_owned_borrowed_error_does_not_leak(self) -> None:
+        sentinel = object()
+        before = sys.getrefcount(sentinel)
+        with pytest.raises(IndexError):
+            allotest.tuple_set_owned_borrowed(sentinel, 1)
+        assert sys.getrefcount(sentinel) == before
+
+    def test_tuple_set_owned_owned_transfers_without_extra_incref(self) -> None:
+        sentinel = object()
+        before = sys.getrefcount(sentinel)
+        result = allotest.tuple_set_owned_owned(sentinel)
+        assert len(result) == 1
+        assert result[0] is sentinel
+        assert sys.getrefcount(sentinel) == before + 1
+        del result
+        assert sys.getrefcount(sentinel) == before
+
+    def test_tuple_set_owned_owned_error_does_not_leak(self) -> None:
+        sentinel = object()
+        before = sys.getrefcount(sentinel)
+        with pytest.raises(IndexError):
+            allotest.tuple_set_owned_owned_error(sentinel)
+        assert sys.getrefcount(sentinel) == before
+
+
 class TestDict:
     """Test dict operations."""
 

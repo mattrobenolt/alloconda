@@ -376,6 +376,63 @@ pub fn ObjectBase(comptime owns: bool) type {
             defer meth.deinit();
             return meth.callKw(args, kwargs);
         }
+
+        /// Call a method using a pre-existing Python name object.
+        ///
+        /// `name` may be a `py.InternedName` (by value or pointer), a
+        /// `py.Object`/`py.OwnedObject` holding a Python `str`, or a raw
+        /// `*py.c.PyObject`; it is borrowed, not consumed. `args` is a Zig
+        /// tuple literal like `callMethod`. The empty and single-argument
+        /// forms dispatch through `callMethodObjNoArgs` and
+        /// `callMethodObjOneArg`; other arities use `PyObject_GetAttr` and
+        /// `Object.call`. No temporary Python string is allocated for the
+        /// method name. The result is owned and Python exceptions propagate as
+        /// `error.PythonError`.
+        pub fn callMethodObj(self: Self, name: anytype, args: anytype) PyError!ObjectBase(true) {
+            const Args = @TypeOf(args);
+            const info = @typeInfo(Args);
+            if (info != .@"struct" or !info.@"struct".is_tuple) {
+                @compileError("callMethodObj() expects a tuple of arguments");
+            }
+            const field_names = info.@"struct".field_names;
+            if (comptime field_names.len == 0) return self.callMethodObjNoArgs(name);
+            if (comptime field_names.len == 1) {
+                return self.callMethodObjOneArg(name, @field(args, field_names[0]));
+            }
+            const meth = try PyObject.getAttr(self.ptr, attributeNamePtr(name));
+            defer PyObject.decRef(meth);
+            return ObjectBase(false).borrowed(meth).call(args);
+        }
+
+        /// Call a method with no arguments using a pre-existing Python name
+        /// object.
+        ///
+        /// `name` is borrowed, not consumed, and must hold a Python `str`; no
+        /// temporary name string is allocated. The result is owned.
+        pub fn callMethodObjNoArgs(self: Self, name: anytype) PyError!ObjectBase(true) {
+            return .{ .ptr = try PyObject.callMethodNoArgs(self.ptr, attributeNamePtr(name)) };
+        }
+
+        /// Call a method with one positional argument using a pre-existing
+        /// Python name object.
+        ///
+        /// `name` is borrowed and must hold a Python `str`; `arg` is not
+        /// consumed. Wrapper arguments are passed by borrowed pointer and other
+        /// Zig values are converted with a temporary reference. No temporary
+        /// name string is allocated and the result is owned.
+        pub fn callMethodObjOneArg(self: Self, name: anytype, arg: anytype) PyError!ObjectBase(true) {
+            const name_ptr = attributeNamePtr(name);
+            const T = @TypeOf(arg);
+            if (comptime isWrapperType(T)) {
+                return .{ .ptr = try PyObject.callMethodOneArg(self.ptr, name_ptr, wrapperPtr(arg)) };
+            }
+            if (comptime T == *c.PyObject) {
+                return .{ .ptr = try PyObject.callMethodOneArg(self.ptr, name_ptr, arg) };
+            }
+            const arg_obj = try toPyNewRef(T, arg);
+            defer PyObject.decRef(arg_obj);
+            return .{ .ptr = try PyObject.callMethodOneArg(self.ptr, name_ptr, arg_obj) };
+        }
     };
 }
 
@@ -387,6 +444,80 @@ pub const BorrowedObject = ObjectBase(false);
 
 /// Borrowed object wrapper used for Python parameters and borrowed views.
 pub const Object = BorrowedObject;
+
+/// A strong reference to an interned Python `str` used as a method name.
+///
+/// `InternedName` owns one strong reference to the interned string. Treat it
+/// as move-only: call `deinit()` exactly once and do not copy the handle.
+/// `init()` and `deinit()` call the Python C API and require the GIL. A handle
+/// is tied to the interpreter that created it: it must not outlive that
+/// interpreter or be shared with another interpreter (for example a
+/// subinterpreter). Store long-lived names in module state or another owning
+/// payload that is cleared before interpreter shutdown.
+///
+/// The `callMethodObj*` helpers borrow a name for the duration of a call and
+/// never consume or incref it.
+pub const InternedName = struct {
+    ptr: *c.PyObject,
+
+    /// Owning wrapper marker used by ownership helpers such as
+    /// `py.clearOptional`.
+    pub const is_owned = true;
+
+    /// Intern `name` and return an owning handle.
+    ///
+    /// Requires the GIL. The handle holds one strong reference to the interned
+    /// Python `str`; release it with `deinit()`. Python exceptions propagate as
+    /// `error.PythonError`.
+    pub fn init(name: [:0]const u8) PyError!InternedName {
+        return .{ .ptr = try PyUnicode.internFromString(name) };
+    }
+
+    /// Release the strong reference to the interned string.
+    ///
+    /// Requires the GIL. Do not use or `deinit()` the handle again.
+    pub fn deinit(self: InternedName) void {
+        PyObject.decRef(self.ptr);
+    }
+
+    /// Return a borrowed `Object` view of the interned string.
+    ///
+    /// The view is valid while this handle is alive; it does not incref or
+    /// consume the handle.
+    pub fn borrow(self: InternedName) Object {
+        return .borrowed(self.ptr);
+    }
+
+    /// Return a new owned reference to the interned string.
+    pub fn incref(self: InternedName) OwnedObject {
+        PyObject.incRef(self.ptr);
+        return .{ .ptr = self.ptr };
+    }
+
+    /// Consume this handle and transfer its reference to an `OwnedObject`.
+    ///
+    /// No incref occurs; do not use or `deinit()` this handle afterwards.
+    pub fn intoObject(self: InternedName) OwnedObject {
+        return .{ .ptr = self.ptr };
+    }
+};
+
+/// Resolve a method-name argument to its borrowed Python `str` object.
+///
+/// Accepts a `py.InternedName` (by value or pointer), a
+/// `py.Object`/`py.OwnedObject`, or a raw `*py.c.PyObject`. The name object is
+/// borrowed and never consumed.
+fn attributeNamePtr(name: anytype) *c.PyObject {
+    const T = @TypeOf(name);
+    if (comptime T == InternedName) return name.ptr;
+    if (comptime T == *InternedName or T == *const InternedName) return name.ptr;
+    if (comptime T == *c.PyObject) return name;
+    if (comptime isObjectBaseType(T)) return name.ptr;
+    @compileError(fmt.comptimePrint(
+        "expected py.InternedName, py.Object, py.OwnedObject, or *py.c.PyObject as method name, got {s}",
+        .{@typeName(T)},
+    ));
+}
 
 /// Normalize an owned or borrowed object wrapper (or raw pointer) to a
 /// borrowed `Object` view without changing refcounts.
@@ -1853,6 +1984,21 @@ pub fn ListBase(comptime owns: bool) type {
             try PyList.setItem(self.obj.ptr, index, value_obj);
         }
 
+        /// Consuming variant of `set`: transfer `value` into the slot.
+        ///
+        /// Wrapper arguments follow `intoObject()` semantics: an owned wrapper
+        /// transfers its reference without an extra incref and must not be used
+        /// or `deinit()`ed afterwards, while a borrowed wrapper is incref'd
+        /// once. Non-wrapper values are converted with a fresh reference.
+        /// CPython's `PyList_SetItem` steals the reference even when the index
+        /// is out of range, so the reference/value is consumed on both success
+        /// and error. `set` remains the non-consuming variant.
+        pub fn setOwned(self: Self, index: usize, value: anytype) PyError!void {
+            const value_obj = try ownedSetValuePtr(value);
+            // PyList_SetItem steals value_obj even when it fails (e.g. out of range).
+            try PyList.setItem(self.obj.ptr, index, value_obj);
+        }
+
         /// Append an item without consuming `value`.
         pub fn append(self: Self, value: anytype) PyError!void {
             const value_obj = try toPyNewRef(@TypeOf(value), value);
@@ -2186,6 +2332,22 @@ pub fn TupleBase(comptime owns: bool) type {
         /// reference, even when `set` fails.
         pub fn set(self: Self, index: usize, value: anytype) PyError!void {
             const value_obj = try toPyNewRef(@TypeOf(value), value);
+            // PyTuple_SetItem steals value_obj even when it fails (e.g. out of range).
+            try PyTuple.setItem(self.obj.ptr, index, value_obj);
+        }
+
+        /// Consuming variant of `set`: transfer `value` into the slot.
+        ///
+        /// Wrapper arguments follow `intoObject()` semantics: an owned wrapper
+        /// transfers its reference without an extra incref and must not be used
+        /// or `deinit()`ed afterwards, while a borrowed wrapper is incref'd
+        /// once. Non-wrapper values are converted with a fresh reference.
+        /// Intended for tuples created with `Tuple.init`; CPython's
+        /// `PyTuple_SetItem` steals the reference even when the index is out of
+        /// range, so the reference/value is consumed on both success and error.
+        /// `set` remains the non-consuming variant.
+        pub fn setOwned(self: Self, index: usize, value: anytype) PyError!void {
+            const value_obj = try ownedSetValuePtr(value);
             // PyTuple_SetItem steals value_obj even when it fails (e.g. out of range).
             try PyTuple.setItem(self.obj.ptr, index, value_obj);
         }
@@ -3456,6 +3618,30 @@ pub fn toPyNewRef(comptime T: type, value: T) PyError!*c.PyObject {
     return toPyNewRefMode(T, value, .str);
 }
 
+/// Convert a value for a consuming container slot transfer.
+///
+/// Wrapper values are consumed through `intoObject()`: an owned wrapper
+/// transfers its reference without an incref, while a borrowed wrapper is
+/// incref'd once. Non-wrapper values convert with a fresh reference like
+/// `toPyNewRef`.
+fn ownedSetValuePtr(value: anytype) PyError!*c.PyObject {
+    const T = @TypeOf(value);
+    if (comptime isOptionalType(T)) {
+        if (value) |inner| return ownedSetValuePtr(inner);
+        PyObject.incRef(ffi.pyNone());
+        return ffi.pyNone();
+    }
+    if (comptime isWrapperType(T)) {
+        const owned = value.intoObject();
+        return owned.ptr;
+    }
+    if (comptime T == InternedName) {
+        const owned = value.intoObject();
+        return owned.ptr;
+    }
+    return toPyNewRef(T, value);
+}
+
 fn toPyNewRefMode(comptime T: type, value: T, comptime mode: ByteMode) PyError!*c.PyObject {
     // Handle optional: null -> None, otherwise unwrap recursively so optional
     // owned wrappers also get a fresh reference.
@@ -3997,6 +4183,7 @@ pub fn notImplemented() Object {
 fn visitPtr(obj: anytype) *c.PyObject {
     const T = @TypeOf(obj);
     if (comptime isWrapperType(T)) return wrapperPtr(obj);
+    if (comptime T == InternedName) return obj.ptr;
     if (comptime T == *c.PyObject) return obj;
     @compileError(fmt.comptimePrint(
         "visit expects a Python wrapper or *PyObject, got {s}",
@@ -4194,6 +4381,32 @@ test "ownership markers distinguish owned and borrowed wrappers" {
     try std.testing.expect(isWrapperType(Object));
     try std.testing.expect(isWrapperType(OwnedList));
     try std.testing.expect(!isWrapperType(Long));
+}
+
+test "InternedName resolves method-name pointers and owning metadata" {
+    const dummy: *c.PyObject = @ptrFromInt(@alignOf(c.PyObject));
+    const interned: InternedName = .{ .ptr = dummy };
+    try std.testing.expect(InternedName.is_owned);
+    try std.testing.expectEqual(dummy, attributeNamePtr(interned));
+    try std.testing.expectEqual(dummy, attributeNamePtr(&interned));
+    try std.testing.expectEqual(dummy, attributeNamePtr(@constCast(&interned)));
+    const borrowed: Object = .borrowed(dummy);
+    try std.testing.expectEqual(dummy, attributeNamePtr(borrowed));
+    const owned: OwnedObject = .owned(dummy);
+    try std.testing.expectEqual(dummy, attributeNamePtr(owned));
+    try std.testing.expectEqual(dummy, attributeNamePtr(dummy));
+
+    const Probe = struct {
+        var last: ?*c.PyObject = null;
+
+        fn callback(obj: [*c]c.PyObject, _: VisitArg) callconv(.c) c_int {
+            last = @ptrCast(obj);
+            return 1;
+        }
+    };
+    Probe.last = null;
+    try std.testing.expectEqual(@as(c_int, 1), visit(interned, Probe.callback, null));
+    try std.testing.expect(Probe.last == dummy);
 }
 
 test "deinitConverted releases owned wrappers and no-ops borrowed wrappers" {
