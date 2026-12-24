@@ -4,9 +4,11 @@ import importlib.metadata
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import tomllib
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -21,7 +23,7 @@ from .cli_helpers import resolve_zig_command
 
 DEFAULT_ALLOCONDA_URL = "git+https://github.com/mattrobenolt/alloconda?ref=main"
 ALLOCONDA_DIST_NAME = "alloconda"
-FINGERPRINT_RE = re.compile(r"use this value: (0x[0-9a-fA-F]+)")
+PACKAGE_NAME_RE = re.compile(r"\.name\s*=\s*\.([A-Za-z_][A-Za-z0-9_]*)")
 ZON_VERSION = "0.0.1"
 MINIMUM_ZIG_VERSION = "0.17.0"
 DEFAULT_REQUIRES_PYTHON = ">=3.11"
@@ -103,32 +105,31 @@ def save_alloconda_dependency(
 
 
 def resolve_fingerprint(dest_dir: Path, use_pypi_zig: bool = False) -> str:
-    cache_dir = dest_dir / ".zig-cache"
-    had_cache = cache_dir.exists()
-    cmd = [*resolve_zig_command(use_pypi_zig), "build"]
-    out.verbose_cmd(cmd)
+    """Return a Zig 0.17-compatible fingerprint for the project in ``dest_dir``.
+
+    Zig 0.17 stores a fingerprint as a packed u64 containing a nonzero 32-bit
+    project id and the CRC32 of the package name (see
+    ``lib/compiler/Maker/Package.zig``). Compute it directly instead of running
+    ``zig build`` to read the mismatch diagnostic: on a cold global cache,
+    ``zig build`` compiles Zig's build runner first (~55s) even though the
+    fingerprint check then fails immediately. ``use_pypi_zig`` is accepted for
+    backwards compatibility but is no longer needed because Zig is not invoked.
+    """
+    del use_pypi_zig
+    build_zon_path = dest_dir / "build.zig.zon"
+    match = PACKAGE_NAME_RE.search(build_zon_path.read_text())
+    if match is None:
+        raise click.ClickException(
+            f"Could not determine package name from {build_zon_path}"
+        )
+    package_name = match.group(1)
     with out.spinner(
         "Resolving project fingerprint...",
         success="Resolved project fingerprint",
     ):
-        try:
-            result = subprocess.run(
-                cmd,
-                cwd=dest_dir,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-        finally:
-            if not had_cache and cache_dir.exists():
-                shutil.rmtree(cache_dir)
-        if result.returncode == 0:
-            return ""
-        match = FINGERPRINT_RE.search(result.stderr)
-        if not match:
-            message = result.stderr.strip() or "zig build failed"
-            raise click.ClickException(f"Could not determine fingerprint: {message}")
-        return match.group(1)
+        checksum = zlib.crc32(package_name.encode("utf-8")) & 0xFFFFFFFF
+        project_id = secrets.randbelow(0xFFFFFFFE) + 1
+        return f"0x{((checksum << 32) | project_id):x}"
 
 
 def update_fingerprint(path: Path, fingerprint: str) -> None:

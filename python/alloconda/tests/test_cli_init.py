@@ -5,9 +5,11 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import re
 import shutil
 import subprocess
 import tomllib
+import zlib
 from pathlib import Path
 
 import pytest
@@ -37,6 +39,49 @@ def _write_dest_with_project(dest: Path) -> None:
         '[project]\nname = "demo"\nversion = "0.2.0"\n'
         'description = "Existing project"\n'
     )
+
+
+def _assert_valid_fingerprint(zon: str, package_name: str) -> None:
+    match = re.search(r"\.fingerprint = (0x[0-9a-fA-F]+)", zon)
+    assert match is not None
+    value = int(match.group(1), 16)
+    assert value >> 32 == zlib.crc32(package_name.encode("utf-8")) & 0xFFFFFFFF
+    assert value & 0xFFFFFFFF not in {0, 0xFFFFFFFF}
+
+
+def test_resolve_fingerprint_matches_zig_0_17_format(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "build.zig.zon").write_text(
+        ".{ .name = .demo, .fingerprint = 0x0, .dependencies = .{} }\n"
+    )
+    monkeypatch.setattr(cli_init.secrets, "randbelow", lambda _upper: 0)
+
+    assert cli_init.resolve_fingerprint(tmp_path) == "0xd642dfa000000001"
+
+
+def test_init_local_path_resolves_fingerprint_without_zig(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(cli_init, "_read_alloconda_direct_url", lambda: (True, None))
+    _patch_zig(monkeypatch, available=True)
+    local_alloconda = tmp_path / "alloconda"
+    local_alloconda.mkdir()
+    dest = tmp_path / "demo"
+    dest.mkdir()
+
+    def fail_run(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("scaffolding with a local path must not invoke zig")
+
+    monkeypatch.setattr(cli_init.subprocess, "run", fail_run)
+
+    result = CliRunner().invoke(
+        init, ["--dir", str(dest), "--alloconda-path", str(local_alloconda)]
+    )
+
+    assert result.exit_code == 0, result.output
+    zon = (dest / "build.zig.zon").read_text()
+    _assert_valid_fingerprint(zon, "demo")
 
 
 def test_released_install_uses_plain_requirement(
@@ -611,12 +656,7 @@ def _patch_slow_zig_commands(
 
     def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
         if "build" in cmd:
-            return subprocess.CompletedProcess(
-                cmd,
-                1,
-                stdout="",
-                stderr="error: missing fingerprint\nuse this value: 0x1234abcd\n",
-            )
+            raise AssertionError(f"unexpected build command: {cmd}")
         if "fetch" in cmd:
             return subprocess.CompletedProcess(
                 cmd,
@@ -657,7 +697,7 @@ def test_init_reports_progress_for_fingerprint_and_fetch(
     assert "\x1b" not in output
     assert all(frame not in output for frame in out.SPINNER_FRAMES)
     zon = (dest / "build.zig.zon").read_text()
-    assert ".fingerprint = 0x1234abcd" in zon
+    _assert_valid_fingerprint(zon, "demo")
 
 
 def test_new_reports_progress_messages(
@@ -691,12 +731,7 @@ def test_scaffold_project_prints_progress_before_slow_commands(
     def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
         snapshots.append(stream.getvalue())
         if "build" in cmd:
-            return subprocess.CompletedProcess(
-                cmd,
-                1,
-                stdout="",
-                stderr="use this value: 0xfeedface\n",
-            )
+            raise AssertionError(f"unexpected build command: {cmd}")
         if "fetch" in cmd:
             return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
         raise AssertionError(f"unexpected command: {cmd}")
@@ -705,15 +740,14 @@ def test_scaffold_project_prints_progress_before_slow_commands(
     with contextlib.redirect_stdout(stream):
         cli_init.scaffold_project(tmp_path / "demo", alloconda_path=ALLOCONDA_URL)
 
-    assert len(snapshots) == 2
+    assert len(snapshots) == 1
     assert "Resolving project fingerprint..." in snapshots[0]
-    assert (
-        "Fetching alloconda dependency (this may take a moment)..." not in snapshots[0]
-    )
-    assert "Resolved project fingerprint" in snapshots[1]
-    assert "Fetching alloconda dependency (this may take a moment)..." in snapshots[1]
+    assert "Resolved project fingerprint" in snapshots[0]
+    assert "Fetching alloconda dependency (this may take a moment)..." in snapshots[0]
+    assert "Fetched alloconda dependency" not in snapshots[0]
     output = stream.getvalue()
     assert "Fetched alloconda dependency" in output
+    _assert_valid_fingerprint((tmp_path / "demo" / "build.zig.zon").read_text(), "demo")
     assert "\r" not in output
     assert "\x1b" not in output
 

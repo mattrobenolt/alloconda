@@ -215,12 +215,7 @@ def patch_failing_fetch(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
         if "build" in cmd:
-            return subprocess.CompletedProcess(
-                cmd,
-                1,
-                stdout="",
-                stderr="error: missing fingerprint\nuse this value: 0x1234abcd\n",
-            )
+            raise AssertionError(f"unexpected build command: {cmd}")
         if "fetch" in cmd:
             return subprocess.CompletedProcess(
                 cmd,

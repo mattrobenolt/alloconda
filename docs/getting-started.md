@@ -86,12 +86,14 @@ Python versions your project supports. That field controls installation and
 wheel `Requires-Python`, separate from the Python 3.14+ requirement of the
 `alloconda` CLI and build backend.
 
-Scaffolding resolves a project fingerprint and fetches the alloconda Zig
-dependency. On a machine with a cold Zig global cache, the first `alloconda
-init` or `alloconda new` can spend about a minute warming Zig's cache; repeat
-runs on the same machine usually take about a second. This time is Zig cache
-warmup, not the generated project's build cost, and the initial cost depends on
-the host and Zig cache state (tracked in
+Scaffolding computes the project fingerprint locally and fetches the alloconda
+Zig dependency. On a machine with a cold Zig global cache, the first `alloconda
+init` or `alloconda new` that fetches the default dependency can still spend
+about a minute in `zig fetch` while Zig 0.17 compiles its build runner; repeat
+runs on the same machine usually take about a second, and scaffolds using
+`--alloconda-path` do not invoke Zig at all. This time is Zig cache warmup,
+not the generated project's build cost, and the initial cost depends on the
+host and Zig cache state (tracked in
 [#78](https://github.com/mattrobenolt/alloconda/issues/78)). Interactive
 terminals show a spinner during the long phase; non-interactive and verbose
 logs show status and completion lines plus periodic elapsed-time heartbeat

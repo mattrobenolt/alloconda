@@ -31,8 +31,12 @@ testing with Python 3.14+ as described in
 The scaffold adds alloconda as a Zig dependency. By default it fetches
 `git+https://github.com/mattrobenolt/alloconda?ref=main`, which gives you a
 pinned hash in `build.zig.zon`. Use `--alloconda-path` if you want a local
-checkout instead. Whether scaffolds should pin a release-compatible ref instead
-is tracked in [#79](https://github.com/mattrobenolt/alloconda/issues/79).
+checkout instead; that path computes the project fingerprint locally and does
+not invoke Zig during scaffolding. On a cold Zig global cache, the first
+`zig fetch` also compiles Zig 0.17's build runner into the global cache, which
+accounts for most of the first scaffold's wait when the default dependency is
+fetched. Whether scaffolds should pin a release-compatible ref instead is
+tracked in [#79](https://github.com/mattrobenolt/alloconda/issues/79).
 
 ## Why does `alloconda init` pin or warn about the build requirement?
 

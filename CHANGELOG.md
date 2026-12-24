@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- `alloconda init` and `alloconda new` now compute the project fingerprint
+  locally instead of running `zig build` and parsing its fingerprint-mismatch
+  error, so fingerprint resolution no longer warms Zig's cache. Cold-cache
+  scaffolds that fetch the default alloconda dependency still compile Zig's
+  build runner once during `zig fetch`; `--alloconda-path` scaffolds no longer
+  invoke Zig at all.
+
 ## [0.1.1] - 2026-12-24
 
 ### Added

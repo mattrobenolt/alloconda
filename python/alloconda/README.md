@@ -331,10 +331,12 @@ If `--alloconda-path` is omitted, alloconda is fetched from GitHub and pinned in
 `build.zig.zon`. Fingerprint resolution and dependency fetching display an
 animated spinner on interactive terminals and single-line status messages in
 non-interactive, CI, and verbose logs; long-running non-interactive steps also
-emit periodic elapsed-time heartbeat lines. On a machine with a cold Zig global
-cache, the first `init` or `new` can spend about a minute warming Zig's cache
-during fingerprint resolution; repeat runs are usually about a second. This
-time is Zig cache warmup, not the generated project's build cost, and the
+emit periodic elapsed-time heartbeat lines. Project fingerprints are computed
+locally without invoking Zig. On a machine with a cold Zig global cache, the
+first `init` or `new` that fetches the default dependency can still spend about
+a minute in `zig fetch` while Zig 0.17 compiles its build runner; repeat runs
+are usually about a second, and `--alloconda-path` scaffolds do not invoke Zig.
+This time is Zig cache warmup, not the generated project's build cost, and the
 initial cost depends on the host and Zig cache state. Pass `-v` to print the
 underlying commands.
 
