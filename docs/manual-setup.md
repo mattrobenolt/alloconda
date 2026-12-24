@@ -37,16 +37,29 @@ for reproducible builds and CI, for example
 Use `zig fetch` to add alloconda to your `build.zig.zon`:
 
 ```bash
-zig fetch --save git+https://github.com/mattrobenolt/alloconda?ref=main
+zig fetch --save git+https://github.com/mattrobenolt/alloconda#v0.1.1
 ```
 
-This adds alloconda to your dependencies with a pinned commit hash.
+With Zig 0.17 the ref is supplied as the URL fragment (`#<ref>`). This resolves
+the `v0.1.1` release tag and records it with a pinned commit and hash:
+
+```zig
+.alloconda = .{
+    .url = "git+https://github.com/mattrobenolt/alloconda?ref=v0.1.1#<commit>",
+    .hash = "...",
+},
+```
+
+Use `#main` or `#<commit>` if you intentionally track another revision.
+`alloconda init` selects `#v<version>` for released installs, a release tag or
+reachable source commit for checkouts, and falls back to `#main` with a warning
+for unreleased or unpushed checkouts.
 
 If the dependency is marked `.lazy = true` in `build.zig.zon`:
 
 ```zig
 .alloconda = .{
-    .url = "git+https://github.com/mattrobenolt/alloconda?ref=main",
+    .url = "git+https://github.com/mattrobenolt/alloconda?ref=v0.1.1#<commit>",
     .hash = "...",
     .lazy = true,
 },

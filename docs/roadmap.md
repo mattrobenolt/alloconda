@@ -98,6 +98,14 @@ complete:
   Zig API reference is rendered as an mdBook chapter at `/zig-docs/`.
 - `ziglang` PyPI resolution and a `uvx` fallback make it possible to build
   without a system Zig install.
+- Operational and CLI follow-ups from the `0.1.0` new-user-experience
+  walkthrough have landed on `main` after `0.1.1`: `alloconda develop` records
+  uv build settings so the next `uv run` reuses the editable install
+  ([#76](https://github.com/mattrobenolt/alloconda/issues/76)), scaffold
+  fingerprints are computed locally without invoking Zig
+  ([#78](https://github.com/mattrobenolt/alloconda/issues/78)), and
+  `alloconda init`/`new` pin the default alloconda Zig dependency to a release
+  tag or source ref ([#79](https://github.com/mattrobenolt/alloconda/issues/79)).
 - The pgz consumer proof ([#49](https://github.com/mattrobenolt/alloconda/issues/49))
   is complete: pgz's binding is now a standalone alloconda module on pgz main,
   with 51/51 tests passing and benchmark parity. The port drove many of the
@@ -144,14 +152,9 @@ support ([#80](https://github.com/mattrobenolt/alloconda/issues/80),
 ([#82](https://github.com/mattrobenolt/alloconda/issues/82)), lazy submodules
 and import specs ([#83](https://github.com/mattrobenolt/alloconda/issues/83)),
 Windows ([#84](https://github.com/mattrobenolt/alloconda/issues/84)), and ABI3
-limitations ([#85](https://github.com/mattrobenolt/alloconda/issues/85))—alongside
-operational and CLI follow-ups
-([#76](https://github.com/mattrobenolt/alloconda/issues/76),
-[#77](https://github.com/mattrobenolt/alloconda/issues/77),
-[#78](https://github.com/mattrobenolt/alloconda/issues/78),
-[#79](https://github.com/mattrobenolt/alloconda/issues/79)). They are tracked
-open issues that are triageable in the issue tracker, not silently prioritized
-commitments.
+limitations ([#85](https://github.com/mattrobenolt/alloconda/issues/85)). They
+are tracked open issues that are triageable in the issue tracker, not silently
+prioritized commitments.
 
 ## Milestone 0.1.1 (shipped 2026-12-24)
 
@@ -301,16 +304,15 @@ feedback, and the issue tracker:
   post-0.1.1 priorities follow consumer feedback and issues.
 
 Operational and CLI follow-ups from the `0.1.0` new-user-experience walkthrough
-remain tracked as open issues as well:
-
-- Avoid the duplicate editable re-sync after `alloconda develop`
-  ([#76](https://github.com/mattrobenolt/alloconda/issues/76)).
-- Vendor or mirror `translate-c` and `aro` to remove Codeberg cold-cache
-  fetches ([#77](https://github.com/mattrobenolt/alloconda/issues/77)).
-- Reduce first-scaffold cold Zig cache warmup (~57s)
-  ([#78](https://github.com/mattrobenolt/alloconda/issues/78)).
-- Pin the scaffolded alloconda Zig dependency to a release-compatible ref
-  ([#79](https://github.com/mattrobenolt/alloconda/issues/79)).
+are also resolved: avoiding duplicate editable re-sync after `alloconda develop`
+([#76](https://github.com/mattrobenolt/alloconda/issues/76)), computing scaffold
+fingerprints locally without invoking Zig
+([#78](https://github.com/mattrobenolt/alloconda/issues/78)), and pinning the
+scaffolded alloconda Zig dependency to a release-compatible ref
+([#79](https://github.com/mattrobenolt/alloconda/issues/79)) landed on `main`
+after `0.1.1`, while mirroring `translate-c` and `aro`
+([#77](https://github.com/mattrobenolt/alloconda/issues/77)) was closed as not
+planned.
 
 ## Tracking and contributing
 

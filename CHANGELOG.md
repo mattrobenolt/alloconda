@@ -8,12 +8,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- `alloconda init` and `alloconda new` now pin the default alloconda Zig
+  dependency to a release-compatible ref instead of always `main`
+  ([#79](https://github.com/mattrobenolt/alloconda/issues/79)). Released
+  installs fetch the matching release tag
+  (`git+https://github.com/mattrobenolt/alloconda#v<version>`, recorded in
+  `build.zig.zon` as `?ref=v<version>#<commit>`), source checkouts pin an exact
+  release tag or a reachable source commit, and unreleased/unpushed checkouts
+  warn and fall back to `main`. Explicit `--alloconda-path` behavior and
+  `build-system.requires` pinning are unchanged.
 - `alloconda init` and `alloconda new` now compute the project fingerprint
   locally instead of running `zig build` and parsing its fingerprint-mismatch
-  error, so fingerprint resolution no longer warms Zig's cache. Cold-cache
+  error, so fingerprint resolution no longer warms Zig's cache
+  ([#78](https://github.com/mattrobenolt/alloconda/issues/78)). Cold-cache
   scaffolds that fetch the default alloconda dependency still compile Zig's
   build runner once during `zig fetch`; `--alloconda-path` scaffolds no longer
   invoke Zig at all.
+
+### Fixed
+
+- `alloconda develop` now records the active debug/release mode and CLI build
+  overrides for the project package in `[tool.uv.config-settings-package]` (in
+  `pyproject.toml` or the uv workspace root) when using `uv pip`, so the next
+  `uv run` sees matching PEP 517 config settings and reuses the editable
+  install instead of rebuilding and reinstalling it
+  ([#76](https://github.com/mattrobenolt/alloconda/issues/76)).
 
 ## [0.1.1] - 2026-12-24
 

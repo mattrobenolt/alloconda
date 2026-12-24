@@ -64,6 +64,10 @@ pins `build-system.requires` to the running revision so build isolation matches
 the CLI only when that commit is reachable from `origin`; if the revision is
 unpushed or cannot be determined, it warns and keeps the plain requirement. A
 local `--alloconda-path` checkout writes a local `file://` build requirement.
+When `--alloconda-path` is omitted, the scaffolded Zig dependency is pinned to
+the matching release tag (`?ref=v<version>#<commit>`) for released installs; a
+source checkout pins an exact release tag or reachable commit and warns before
+falling back to `main`.
 
 `alloconda new` creates the project directory, `build.zig`, `build.zig.zon`,
 `src/root.zig`, `python/<project_name>/`, a minimal `README.md`, and a basic
@@ -80,19 +84,21 @@ from `uv init --bare`); if so, add `readme = "README.md"` and keep a README
 file, but do not add a duplicate key if `readme` already exists. Adjust
 `requires-python` to the Python versions you support.
 `alloconda develop` builds the extension and installs the project in editable
-mode. `alloconda build`, `develop`, `wheel`, and `wheel-all` also install the
-generated `<module>.pyi` stub and a `py.typed` marker when the stub was
-produced by stub generation.
+mode. When uv is used, `develop` records its build settings for the project in
+`pyproject.toml` (or the uv workspace root), so the next normal `uv run` reuses
+the editable install without rebuilding or reinstalling it. `alloconda build`,
+`develop`, `wheel`, and `wheel-all` also install the generated `<module>.pyi`
+stub and a `py.typed` marker when the stub was produced by stub generation.
 
-Scaffolding computes the project fingerprint locally without invoking Zig. On
-a machine with a cold Zig global cache, the first `alloconda new` or
-`alloconda init` that fetches the default alloconda dependency can still spend
-about a minute in `zig fetch` while Zig 0.17 compiles its build runner; repeats
-on the same machine usually take about a second. This time is Zig cache warmup,
-not the generated project's build cost, and the initial cost depends on the
-host and Zig cache state; reducing it further is tracked in
-[#78](https://github.com/mattrobenolt/alloconda/issues/78). Scaffolds using
-`--alloconda-path` do not invoke Zig at all. Interactive terminals show a
+Scaffolding computes the project fingerprint locally without invoking Zig
+([#78](https://github.com/mattrobenolt/alloconda/issues/78)). On a machine with
+a cold Zig global cache, the first `alloconda new` or `alloconda init` that
+fetches the default alloconda dependency can still spend about a minute in
+`zig fetch` while Zig 0.17 compiles its build runner; repeats on the same
+machine usually take about a second. This time is Zig cache warmup, not the
+generated project's build cost, and the initial cost depends on the host and
+Zig cache state. Scaffolds using `--alloconda-path` do not invoke Zig at all.
+Interactive terminals show a
 spinner during long phases; non-interactive and verbose logs show status and
 completion lines plus periodic elapsed-time heartbeat lines. Use `-v` to print
 the underlying commands.

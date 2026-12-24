@@ -103,8 +103,7 @@ invoking Zig. On a machine with a cold Zig global cache, the first `init` or
 `zig fetch` while Zig 0.17 compiles its build runner; repeat runs are usually
 about a second, and `--alloconda-path` scaffolds do not invoke Zig. This time is
 Zig cache warmup, not the generated project's build cost, and the initial cost
-depends on the host and Zig cache state (tracked in
-[#78](https://github.com/mattrobenolt/alloconda/issues/78)). Pass `-v` (for
+depends on the host and Zig cache state. Pass `-v` (for
 example `uvx alloconda -v new ...`) to print the underlying commands.
 
 For a released alloconda install, the generated `[build-system] requires` is
@@ -125,7 +124,27 @@ root or its `python/alloconda` project), `alloconda init` uses a local file
 requirement for `[build-system] requires`, for example
 `alloconda[zig] @ file:///path/to/alloconda/python/alloconda`, matching the
 `.path` dependency it records in `build.zig.zon`. A `git+https` URL for
-`--alloconda-path` only controls the Zig dependency in `build.zig.zon`.
+`--alloconda-path` only controls the Zig dependency in `build.zig.zon` and is
+passed to `zig fetch` unchanged.
+
+When `--alloconda-path` is omitted, `alloconda init` and `alloconda new` choose
+the alloconda Zig dependency ref from the running CLI:
+
+- Released installs use the matching release tag, for example
+  `zig fetch --save=alloconda git+https://github.com/mattrobenolt/alloconda#v0.1.1`,
+  which records `.url = "git+https://github.com/mattrobenolt/alloconda?ref=v0.1.1#<commit>"`
+  and a content `.hash` in `build.zig.zon`.
+- Source or git checkouts pin an exact release tag at `HEAD` when present,
+  otherwise the running commit when it is reachable from an `origin`
+  remote-tracking branch (using the checkout's normalized origin URL).
+- Unreleased or unpushed checkouts, or checkouts whose remote or revision
+  cannot be determined, warn and fall back to the `main` branch ref, which may
+  include unreleased changes; pass `--alloconda-path` with a local checkout to
+  pin local source instead.
+
+Zig 0.17 accepts the ref in the URL fragment (`#<ref>`);
+`zig fetch --save=alloconda` resolves it to a commit and writes the
+`?ref=<ref>#<commit>` URL plus hash into `build.zig.zon`.
 
 ## Build
 
@@ -195,7 +214,21 @@ uvx alloconda develop
 Performs an editable install via `pip install -e .` (or `uv pip` if available).
 `develop` builds the extension (debug by default; pass `--release` for an
 optimized build), installs it into the source package directory, refreshes the
-generated stub, and reinstalls the editable package once.
+generated stub, and installs the editable package once.
+
+When `uv` is used, `develop` also records the active debug/release mode and any
+CLI build overrides for the project package in
+`[tool.uv.config-settings-package]` in `pyproject.toml` (or the uv workspace
+root). uv compares those PEP 517 config settings with the installed editable
+package's build metadata on the next `uv run` or `uv sync`; recording them keeps
+the editable install fresh, so a normal `uv run` imports immediately without
+rebuilding or reinstalling the package. Values already configured in
+`[tool.alloconda]` are read by the build backend and are not duplicated. If the
+settings cannot be recorded (for example, `pyproject.toml` has no `[project]`
+name), `develop` falls back to passing `--config-settings` on the install
+command and warns that the next `uv run` may reinstall once. A project-level
+`uv.toml` takes precedence over `[tool.uv]`; configure matching
+`config-settings-package` there or run `uv run --no-sync` if you use one.
 
 Editable installs do not watch files. After editing `src/root.zig` or other Zig
 sources, rerun `alloconda develop` (or `alloconda build` to rebuild the

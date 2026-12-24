@@ -282,6 +282,19 @@ Python process; an extension module already imported in a running process is not
 replaced. `develop` builds in debug mode by default; pass `--release` for an
 optimized build.
 
+When `uv` is used, `develop` records the active debug/release mode and any CLI
+build overrides for the project package in `[tool.uv.config-settings-package]`
+in `pyproject.toml` (or the uv workspace root). uv compares those PEP 517 config
+settings with the installed editable package's build metadata on the next
+`uv run`/`uv sync`, so recording them lets the first normal `uv run` import
+without rebuilding or reinstalling the package. Values already set in
+`[tool.alloconda]` are read by the build backend and are not duplicated. If the
+settings cannot be recorded (for example, `pyproject.toml` has no `[project]`
+name), `develop` passes `--config-settings` on the install command and warns
+that the next `uv run` may reinstall once. A project-level `uv.toml` takes
+precedence over `[tool.uv]`; configure matching `config-settings-package` there
+or use `uv run --no-sync` if you use one.
+
 Options:
 - `--release`: use `-Doptimize=fast`
 - `--debug`: use `-Doptimize=debug`
@@ -328,7 +341,19 @@ Options:
 - `--use-pypi-zig`: use the `ziglang` PyPI package instead of system zig
 
 If `--alloconda-path` is omitted, alloconda is fetched from GitHub and pinned in
-`build.zig.zon`. Fingerprint resolution and dependency fetching display an
+`build.zig.zon` using a ref chosen from the running CLI. Released installs use
+the matching release tag (`git+https://github.com/mattrobenolt/alloconda#v<version>`),
+which `zig fetch --save=alloconda` records as
+`.url = "git+https://github.com/mattrobenolt/alloconda?ref=v<version>#<commit>"`
+plus a content `.hash`. Source or git checkouts pin an exact release tag at
+`HEAD` when present, otherwise the running commit when it is reachable from an
+`origin` remote-tracking branch. Unreleased or unpushed checkouts, or checkouts
+without a usable remote or revision, warn and fall back to `#main`; pass
+`--alloconda-path` with a local checkout to pin local source instead. With Zig
+0.17 the ref is passed in the URL fragment (`#<ref>`), and `zig fetch` writes
+the resolved `?ref=<ref>#<commit>` URL and hash. An explicit `--alloconda-path`
+`git+https` URL is passed to `zig fetch` unchanged; a local path writes a
+`.path` dependency. Fingerprint resolution and dependency fetching display an
 animated spinner on interactive terminals and single-line status messages in
 non-interactive, CI, and verbose logs; long-running non-interactive steps also
 emit periodic elapsed-time heartbeat lines. Project fingerprints are computed
@@ -379,7 +404,8 @@ to publish it, or pass `--alloconda-path` to use local source. When
 Python project (for example `alloconda[zig] @
 file:///path/to/alloconda/python/alloconda`), matching the local `.path`
 dependency in `build.zig.zon`. A `git+https` URL for `--alloconda-path` only
-controls the Zig dependency in `build.zig.zon`.
+controls the Zig dependency in `build.zig.zon` and is passed to `zig fetch`
+unchanged.
 
 ### `alloconda inspect`
 

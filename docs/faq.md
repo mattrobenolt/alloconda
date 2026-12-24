@@ -28,15 +28,37 @@ testing with Python 3.14+ as described in
 
 ## Why does `alloconda init` run `zig fetch`?
 
-The scaffold adds alloconda as a Zig dependency. By default it fetches
-`git+https://github.com/mattrobenolt/alloconda?ref=main`, which gives you a
-pinned hash in `build.zig.zon`. Use `--alloconda-path` if you want a local
-checkout instead; that path computes the project fingerprint locally and does
-not invoke Zig during scaffolding. On a cold Zig global cache, the first
-`zig fetch` also compiles Zig 0.17's build runner into the global cache, which
-accounts for most of the first scaffold's wait when the default dependency is
-fetched. Whether scaffolds should pin a release-compatible ref instead is
-tracked in [#79](https://github.com/mattrobenolt/alloconda/issues/79).
+The scaffold adds alloconda as a Zig dependency. When `--alloconda-path` is
+omitted, `alloconda init`/`new` choose a ref from the running CLI and pass
+`git+https://github.com/mattrobenolt/alloconda#<ref>` to `zig fetch --save`,
+which resolves it to a commit and records `.url = "git+https://github.com/mattrobenolt/alloconda?ref=<ref>#<commit>"`
+plus a content `.hash` in `build.zig.zon`. Released installs use the matching release
+tag (`ref=v<version>`), keeping the scaffolded Zig library aligned with the
+CLI and build backend. Source checkouts pin an exact release tag at `HEAD` when
+present, otherwise the running commit when it is reachable from `origin`;
+unreleased or unpushed checkouts warn and fall back to `main`, which may include
+unreleased changes. Use `--alloconda-path` to use a local checkout or explicit
+`git+https` URL instead (an explicit URL is passed to `zig fetch` unchanged).
+The project fingerprint is computed locally instead of running `zig build`
+([#78](https://github.com/mattrobenolt/alloconda/issues/78)), so
+`--alloconda-path` scaffolds do not invoke Zig at all. On a cold Zig global
+cache, the first `zig fetch` compiles Zig 0.17's build runner into the global
+cache, which accounts for most of the first scaffold's wait when the default
+dependency is fetched.
+
+## Why does `uv run` reinstall after `alloconda develop`?
+
+It should not. When `develop` uses uv, it records the active debug/release mode
+and CLI build overrides for the project package under
+`[tool.uv.config-settings-package]` in `pyproject.toml` (or the uv workspace
+root), matching the PEP 517 config settings that `uv run` expects. The next
+normal `uv run` then reuses the editable install without rebuilding or
+reinstalling it. If `develop` cannot record the settings (for example,
+`pyproject.toml` has no `[project] name`), it warns and passes
+`--config-settings` on the install command instead, and the first `uv run` may
+re-sync once; `uv run --no-sync` avoids that sync. A project-level `uv.toml`
+takes precedence over `[tool.uv]`, so configure matching
+`config-settings-package` there if you use one.
 
 ## Why does `alloconda init` pin or warn about the build requirement?
 

@@ -208,6 +208,14 @@ The toolchain covers the full local build, distribution, and release path:
   `alloconda` CLI and build backend themselves require Python 3.14+.
 - Optional `ziglang` PyPI resolution and a `uvx` fallback when a system Zig is
   not installed.
+- Scaffolding computes project fingerprints locally without invoking Zig
+  ([#78](https://github.com/mattrobenolt/alloconda/issues/78)), and
+  `alloconda init`/`new` pin the default alloconda Zig dependency to a release
+  tag or source-compatible ref
+  ([#79](https://github.com/mattrobenolt/alloconda/issues/79)). When `uv` is
+  used, `develop` records its build settings so the next `uv run` reuses the
+  editable install
+  ([#76](https://github.com/mattrobenolt/alloconda/issues/76)).
 
 The repository's examples exercise this surface: `python/allotest` is the
 canonical API test suite, `python/zigzon` exposes a ZON codec implemented in
@@ -255,13 +263,8 @@ post-0.1.1 gaps are tracked as open GitHub issues—async support
 ([#82](https://github.com/mattrobenolt/alloconda/issues/82)), lazy submodules
 and import specs ([#83](https://github.com/mattrobenolt/alloconda/issues/83)),
 Windows ([#84](https://github.com/mattrobenolt/alloconda/issues/84)), and ABI3
-limitations ([#85](https://github.com/mattrobenolt/alloconda/issues/85))—plus
-operational/CLI follow-ups
-([#76](https://github.com/mattrobenolt/alloconda/issues/76),
-[#77](https://github.com/mattrobenolt/alloconda/issues/77),
-[#78](https://github.com/mattrobenolt/alloconda/issues/78),
-[#79](https://github.com/mattrobenolt/alloconda/issues/79)), rather than
-existing only as prose.
+limitations ([#85](https://github.com/mattrobenolt/alloconda/issues/85)),
+rather than existing only as prose.
 
 ### 0.1.1 release status
 
@@ -352,15 +355,16 @@ by adoption and feedback rather than silently assumed commitments:
   projects.
 
 Operational and CLI follow-ups from the `0.1.0` new-user-experience walkthrough
-remain tracked as open issues: avoiding duplicate editable re-sync after
-`alloconda develop`
-([#76](https://github.com/mattrobenolt/alloconda/issues/76)), removing Codeberg
-cold-cache fetches for `translate-c` and `aro`
-([#77](https://github.com/mattrobenolt/alloconda/issues/77)), reducing
-first-scaffold cold Zig cache warmup
+are resolved: avoiding duplicate editable re-sync after `alloconda develop`
+([#76](https://github.com/mattrobenolt/alloconda/issues/76)), computing scaffold
+fingerprints locally without invoking Zig
 ([#78](https://github.com/mattrobenolt/alloconda/issues/78)), and pinning the
 scaffolded alloconda Zig dependency to a release-compatible ref
-([#79](https://github.com/mattrobenolt/alloconda/issues/79)).
+([#79](https://github.com/mattrobenolt/alloconda/issues/79)) landed on `main`
+after `0.1.1`, while removing Codeberg cold-cache fetches for `translate-c` and
+`aro`
+([#77](https://github.com/mattrobenolt/alloconda/issues/77)) was closed as not
+planned.
 
 Keep these gaps in mind when evaluating the project; if a missing feature is a
 blocker, open an issue or comment on the linked issue with your use case.

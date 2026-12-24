@@ -18,12 +18,15 @@ import click
 import tomlkit
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
+from . import __version__
 from . import cli_output as out
 from .cli_helpers import resolve_zig_command
 
-DEFAULT_ALLOCONDA_URL = "git+https://github.com/mattrobenolt/alloconda?ref=main"
+ALLOCONDA_REPO_URL = "https://github.com/mattrobenolt/alloconda"
+DEFAULT_ALLOCONDA_URL = f"git+{ALLOCONDA_REPO_URL}#main"
 ALLOCONDA_DIST_NAME = "alloconda"
 PACKAGE_NAME_RE = re.compile(r"\.name\s*=\s*\.([A-Za-z_][A-Za-z0-9_]*)")
+RELEASE_VERSION_RE = re.compile(r"^\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?(?:\.post\d+)?$")
 ZON_VERSION = "0.0.1"
 MINIMUM_ZIG_VERSION = "0.17.0"
 DEFAULT_REQUIRES_PYTHON = ">=3.11"
@@ -157,6 +160,16 @@ class BuildRequirement:
     warning: str | None = None
 
 
+@dataclass(frozen=True)
+class ZigDependency:
+    """Resolved ``build.zig.zon`` alloconda dependency for a scaffold."""
+
+    url: str
+    ref: str | None = None
+    label: str | None = None
+    warning: str | None = None
+
+
 def _alloconda_requirement_name(use_zig_extra: bool) -> str:
     return "alloconda[zig]" if use_zig_extra else "alloconda"
 
@@ -200,6 +213,206 @@ def _source_tree_dir() -> Path | None:
     if (package_dir / "pyproject.toml").is_file():
         return package_dir
     return None
+
+
+def _git_package_url(repo_url: str, ref: str) -> str:
+    base = repo_url.strip().rstrip("/")
+    if not base.startswith("git+"):
+        base = f"git+{base}"
+    return f"{base}#{ref}"
+
+
+def _release_tag_for_version(version: str) -> str | None:
+    value = version.strip()
+    if not value or not RELEASE_VERSION_RE.fullmatch(value):
+        return None
+    return f"v{value}"
+
+
+def _fallback_zig_dependency(warning: str) -> ZigDependency:
+    return ZigDependency(
+        url=DEFAULT_ALLOCONDA_URL,
+        ref="main",
+        warning=warning,
+    )
+
+
+def _release_tag_at_head(git_root: Path, version: str) -> str | None:
+    tags_output = _git_output(git_root, "tag", "--points-at", "HEAD")
+    if not tags_output:
+        return None
+    tags = [line.strip() for line in tags_output.splitlines() if line.strip()]
+    release_tag = _release_tag_for_version(version)
+    if release_tag is not None:
+        return release_tag if release_tag in tags else None
+    for tag in tags:
+        if tag.startswith("v") and _release_tag_for_version(tag[1:]) == tag:
+            return tag
+    return None
+
+
+def _zig_dependency_from_local_checkout(
+    source_path: Path, version: str
+) -> ZigDependency:
+    try:
+        resolved = source_path.expanduser().resolve()
+    except OSError:
+        resolved = source_path
+    checkout_dir = resolved if resolved.is_dir() else resolved.parent
+    git_root = _find_git_root(checkout_dir)
+    if git_root is None:
+        return _fallback_zig_dependency(
+            f"alloconda is running from a local source checkout at {resolved} "
+            "without a usable git remote; build.zig.zon will fetch the main "
+            "branch of alloconda, which may include unreleased changes. Pass "
+            "--alloconda-path with a local checkout to pin the local source."
+        )
+
+    revision = _git_output(git_root, "rev-parse", "HEAD")
+    remote = _git_output(git_root, "remote", "get-url", "origin")
+    if remote is None:
+        remote = _git_output(git_root, "config", "--get", "remote.origin.url")
+    git_url = _normalize_git_url(remote) if remote else None
+    if git_url is None or revision is None or not _valid_revision(revision):
+        return _fallback_zig_dependency(
+            f"alloconda is running from a local source checkout at {resolved} "
+            "but its git revision or remote could not be determined; "
+            "build.zig.zon will fetch the main branch of alloconda, which may "
+            "include unreleased changes. Pass --alloconda-path with a local "
+            "checkout to pin the local source."
+        )
+
+    revision = revision.strip()
+    release_tag = _release_tag_at_head(git_root, version)
+    if release_tag is not None:
+        return ZigDependency(
+            url=_git_package_url(git_url, release_tag),
+            ref=release_tag,
+            label=f"release tag {release_tag}",
+        )
+    if not _revision_reachable_on_origin(git_root, revision):
+        return _fallback_zig_dependency(
+            f"alloconda is running from a local source checkout at {resolved} "
+            f"but commit {revision[:12]} is not reachable from the origin "
+            "remote (it may be unpushed or local-only); build.zig.zon will "
+            "fetch the main branch of alloconda, which may not match the "
+            "running source. Push the commit or pass --alloconda-path with "
+            "a local checkout."
+        )
+    return ZigDependency(
+        url=_git_package_url(git_url, revision),
+        ref=revision,
+        label=f"source commit {revision[:12]}",
+    )
+
+
+def _zig_dependency_from_direct_url(
+    data: dict[str, Any], version: str
+) -> ZigDependency:
+    vcs_info = data.get("vcs_info")
+    if isinstance(vcs_info, dict):
+        vcs = vcs_info.get("vcs")
+        url = data.get("url")
+        commit_id = vcs_info.get("commit_id")
+        requested = vcs_info.get("requested_revision")
+        git_url = _normalize_git_url(url) if isinstance(url, str) else None
+        if vcs == "git" and git_url is not None:
+            release_tag = _release_tag_for_version(version)
+            requested_text = requested.strip() if isinstance(requested, str) else None
+            if release_tag is not None and requested_text == release_tag:
+                return ZigDependency(
+                    url=_git_package_url(git_url, release_tag),
+                    ref=release_tag,
+                    label=f"release tag {release_tag}",
+                )
+            revision = (
+                commit_id
+                if isinstance(commit_id, str) and _valid_revision(commit_id)
+                else requested
+            )
+            if isinstance(revision, str) and _valid_revision(revision):
+                revision = revision.strip()
+                label = (
+                    f"source commit {revision[:12]}"
+                    if revision == commit_id
+                    else f"source revision {revision}"
+                )
+                return ZigDependency(
+                    url=_git_package_url(git_url, revision),
+                    ref=revision,
+                    label=label,
+                )
+        return _fallback_zig_dependency(
+            "alloconda is installed from a git source checkout but its "
+            "revision or URL could not be determined; build.zig.zon will "
+            "fetch the main branch of alloconda, which may include unreleased "
+            "changes. Pass --alloconda-path to pin a local checkout or "
+            "specific URL."
+        )
+
+    url = data.get("url")
+    if isinstance(url, str) and url.startswith("file:"):
+        source_path = _file_url_to_path(url)
+        if source_path is not None:
+            subdirectory = data.get("subdirectory")
+            if isinstance(subdirectory, str) and subdirectory:
+                candidate = source_path / subdirectory
+                if candidate.exists():
+                    source_path = candidate
+            return _zig_dependency_from_local_checkout(source_path, version)
+        return _fallback_zig_dependency(
+            "alloconda is running from a local source checkout with an "
+            "invalid file URL; build.zig.zon will fetch the main branch of "
+            "alloconda, which may include unreleased changes. Pass "
+            "--alloconda-path with a local checkout to pin the local source."
+        )
+
+    return _fallback_zig_dependency(
+        "alloconda is installed from a direct source URL; build.zig.zon will "
+        "fetch the main branch of alloconda, which may include unreleased "
+        "changes. Pass --alloconda-path to pin a local checkout or specific "
+        "URL."
+    )
+
+
+def resolve_default_alloconda_zig_dependency(
+    version: str | None = None,
+) -> ZigDependency:
+    """Resolve the default ``build.zig.zon`` dependency for scaffolds.
+
+    Released index installs pin the matching release tag (``v<version>``).
+    Source checkouts pin an exact release tag at ``HEAD`` when present, else
+    the running commit when reachable from ``origin``; unreleased or
+    unpushed checkouts fall back to ``main`` with a warning.
+    """
+    if version is None:
+        version = __version__
+    installed, direct_url = _read_alloconda_direct_url()
+    if installed:
+        if direct_url is None:
+            release_tag = _release_tag_for_version(version)
+            if release_tag is not None:
+                return ZigDependency(
+                    url=_git_package_url(ALLOCONDA_REPO_URL, release_tag),
+                    ref=release_tag,
+                    label=f"release tag {release_tag}",
+                )
+            return _fallback_zig_dependency(
+                f"alloconda version {version!r} does not map to a release tag; "
+                "build.zig.zon will fetch the main branch of alloconda, which "
+                "may include unreleased changes. Pass --alloconda-path to pin "
+                "a local checkout or specific URL."
+            )
+        return _zig_dependency_from_direct_url(direct_url, version)
+    source_dir = _source_tree_dir()
+    if source_dir is not None:
+        return _zig_dependency_from_local_checkout(source_dir, version)
+    return _fallback_zig_dependency(
+        "could not determine the running alloconda installation or source "
+        "checkout; build.zig.zon will fetch the main branch of alloconda, "
+        "which may include unreleased changes. Pass --alloconda-path to pin "
+        "a local checkout or specific URL."
+    )
 
 
 def _normalize_git_url(value: str) -> str | None:
@@ -645,7 +858,7 @@ def scaffold_project(
     *,
     project_name: str | None = None,
     module_name: str | None = None,
-    alloconda_path: str = DEFAULT_ALLOCONDA_URL,
+    alloconda_path: str | None = None,
     force: bool = False,
     use_pypi_zig: bool = False,
 ) -> None:
@@ -653,7 +866,9 @@ def scaffold_project(
 
     Creates ``build.zig``, ``build.zig.zon``, ``src/root.zig``, the Python
     package directory, a minimal ``README.md`` when absent, and a basic
-    ``pyproject.toml`` when one does not exist.
+    ``pyproject.toml`` when one does not exist. When ``alloconda_path`` is
+    omitted, the Zig dependency defaults to the running release tag for a
+    released install and to a source-compatible ref for checkouts.
     """
     dest_dir = dest_dir.resolve()
     inferred_name = project_name or read_project_name(dest_dir) or dest_dir.name
@@ -664,6 +879,15 @@ def scaffold_project(
     out.verbose_detail("package name", package_name)
     out.verbose_detail("module name", module_name)
     out.verbose_detail("destination", dest_dir)
+
+    if alloconda_path is None:
+        zig_dependency = resolve_default_alloconda_zig_dependency()
+        alloconda_path = zig_dependency.url
+        if zig_dependency.warning:
+            out.warning(zig_dependency.warning)
+        elif zig_dependency.label:
+            out.info(f"Pinned alloconda Zig dependency to {zig_dependency.label}")
+    out.verbose_detail("alloconda path", alloconda_path)
 
     build_requirement = resolve_alloconda_requirement(
         use_zig_extra=shutil.which("zig") is None,
@@ -794,8 +1018,11 @@ def scaffold_project(
 )
 @click.option(
     "--alloconda-path",
-    default=DEFAULT_ALLOCONDA_URL,
-    help="Local alloconda checkout or git+https URL for build.zig.zon",
+    default=None,
+    help=(
+        "Local alloconda checkout or git+https URL for build.zig.zon "
+        "(default: release tag for the running alloconda)"
+    ),
 )
 @click.option("--force", is_flag=True, help="Overwrite existing files")
 @click.option(
@@ -807,7 +1034,7 @@ def init(
     project_name: str | None,
     module_name: str | None,
     dest_dir: Path,
-    alloconda_path: str,
+    alloconda_path: str | None,
     force: bool,
     use_pypi_zig: bool,
 ) -> None:
@@ -831,8 +1058,11 @@ def init(
 )
 @click.option(
     "--alloconda-path",
-    default=DEFAULT_ALLOCONDA_URL,
-    help="Local alloconda checkout or git+https URL for build.zig.zon",
+    default=None,
+    help=(
+        "Local alloconda checkout or git+https URL for build.zig.zon "
+        "(default: release tag for the running alloconda)"
+    ),
 )
 @click.option("--force", is_flag=True, help="Overwrite existing files")
 @click.option(
@@ -844,7 +1074,7 @@ def new(
     path: Path | None,
     project_name: str | None,
     module_name: str | None,
-    alloconda_path: str,
+    alloconda_path: str | None,
     force: bool,
     use_pypi_zig: bool,
 ) -> None:

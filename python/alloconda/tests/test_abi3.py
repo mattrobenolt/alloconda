@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -536,5 +537,9 @@ class TestAbi3Cli:
 
         assert result.exit_code == 0, result.output
         cmd = captured["cmd"]
-        assert "abi3=true" in cmd
-        assert "abi3-version=3.12" in cmd
+        assert "--config-settings" not in cmd
+        data = tomllib.loads((root / "pyproject.toml").read_text())
+        settings = data["tool"]["uv"]["config-settings-package"]["demo"]
+        assert settings["debug"] == "true"
+        assert settings["abi3"] == "true"
+        assert settings["abi3-version"] == "3.12"

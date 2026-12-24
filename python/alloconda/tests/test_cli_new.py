@@ -301,3 +301,39 @@ def test_new_removes_newly_created_parent_directories_on_failure(
     assert result.exit_code != 0
     assert not dest.exists()
     assert not (tmp_path / "nested").exists()
+
+
+def test_new_default_uses_release_tag_for_released_install(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(cli_init, "_read_alloconda_direct_url", lambda: (True, None))
+    monkeypatch.setattr(cli_init, "__version__", "0.1.1")
+    monkeypatch.setattr(cli_init, "resolve_fingerprint", lambda *_args, **_kw: "")
+    monkeypatch.setattr(
+        cli_init.shutil,
+        "which",
+        lambda name: "/usr/bin/zig" if name == "zig" else None,
+    )
+    commands: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        commands.append(list(cmd))
+        if "fetch" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        raise AssertionError(f"unexpected command: {cmd}")
+
+    monkeypatch.setattr(cli_init.subprocess, "run", fake_run)
+    dest = tmp_path / "myproj"
+
+    result = CliRunner().invoke(new, [str(dest)])
+
+    assert result.exit_code == 0, result.output
+    assert commands == [
+        [
+            "zig",
+            "fetch",
+            "--save=alloconda",
+            "git+https://github.com/mattrobenolt/alloconda#v0.1.1",
+        ]
+    ]
+    assert "Pinned alloconda Zig dependency to release tag v0.1.1" in result.output

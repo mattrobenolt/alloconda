@@ -772,3 +772,299 @@ def test_init_fetch_failure_reports_stderr_without_success(
     assert "\x1b" not in result.output
     assert dest.is_dir()
     assert list(dest.iterdir()) == []
+
+
+def test_default_zig_dependency_uses_release_tag_for_index_install(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cli_init, "_read_alloconda_direct_url", lambda: (True, None))
+
+    resolved = cli_init.resolve_default_alloconda_zig_dependency("0.1.1")
+
+    assert resolved.url == "git+https://github.com/mattrobenolt/alloconda#v0.1.1"
+    assert resolved.ref == "v0.1.1"
+    assert resolved.label == "release tag v0.1.1"
+    assert resolved.warning is None
+
+
+@pytest.mark.parametrize("version", ["unknown", "0.1.1+local", "0.1.1.dev0"])
+def test_default_zig_dependency_warns_for_unreleased_version(
+    monkeypatch: pytest.MonkeyPatch, version: str
+) -> None:
+    monkeypatch.setattr(cli_init, "_read_alloconda_direct_url", lambda: (True, None))
+
+    resolved = cli_init.resolve_default_alloconda_zig_dependency(version)
+
+    assert resolved.url == "git+https://github.com/mattrobenolt/alloconda#main"
+    assert resolved.ref == "main"
+    assert resolved.warning is not None
+    assert "main" in resolved.warning
+    assert "--alloconda-path" in resolved.warning
+
+
+def test_init_defaults_to_release_tag_for_released_install(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(cli_init, "_read_alloconda_direct_url", lambda: (True, None))
+    monkeypatch.setattr(cli_init, "__version__", "0.1.1")
+    _patch_zig(monkeypatch, available=True)
+    _patch_fingerprint(monkeypatch)
+    commands: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        commands.append(list(cmd))
+        if "fetch" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        raise AssertionError(f"unexpected command: {cmd}")
+
+    monkeypatch.setattr(cli_init.subprocess, "run", fake_run)
+    dest = tmp_path / "demo"
+    _write_dest_with_project(dest)
+
+    result = CliRunner().invoke(init, ["--dir", str(dest)])
+
+    assert result.exit_code == 0, result.output
+    assert commands == [
+        [
+            "zig",
+            "fetch",
+            "--save=alloconda",
+            "git+https://github.com/mattrobenolt/alloconda#v0.1.1",
+        ]
+    ]
+    assert "Pinned alloconda Zig dependency to release tag v0.1.1" in result.output
+    data = tomllib.loads((dest / "pyproject.toml").read_text())
+    assert data["build-system"]["requires"] == ["alloconda"]
+    assert "PyPI" not in result.output
+
+
+def test_init_explicit_url_preserves_requested_ref(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(cli_init, "_read_alloconda_direct_url", lambda: (True, None))
+    monkeypatch.setattr(cli_init, "__version__", "0.1.1")
+    _patch_zig(monkeypatch, available=True)
+    _patch_fingerprint(monkeypatch)
+    commands: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        commands.append(list(cmd))
+        if "fetch" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        raise AssertionError(f"unexpected command: {cmd}")
+
+    monkeypatch.setattr(cli_init.subprocess, "run", fake_run)
+    dest = tmp_path / "demo"
+    _write_dest_with_project(dest)
+
+    result = CliRunner().invoke(
+        init, ["--dir", str(dest), "--alloconda-path", ALLOCONDA_URL]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert commands[0][-1] == ALLOCONDA_URL
+    assert "Pinned alloconda Zig dependency" not in result.output
+
+
+def _make_local_checkout(tmp_path: Path) -> tuple[Path, Path]:
+    repo = tmp_path / "repo"
+    project = repo / "python" / "alloconda"
+    project.mkdir(parents=True)
+    (project / "pyproject.toml").write_text(
+        '[project]\nname = "alloconda"\nversion = "0.1.1"\n'
+    )
+    (repo / ".git").mkdir()
+    return repo, project
+
+
+def _patch_local_checkout_direct_url(
+    monkeypatch: pytest.MonkeyPatch, project: Path
+) -> None:
+    monkeypatch.setattr(
+        cli_init,
+        "_read_alloconda_direct_url",
+        lambda: (
+            True,
+            {"url": project.as_uri(), "dir_info": {"editable": True}},
+        ),
+    )
+
+
+def test_default_zig_dependency_pins_release_tag_at_source_head(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    repo, project = _make_local_checkout(tmp_path)
+
+    def fake_git_output(git_root: Path, *args: str) -> str | None:
+        assert git_root == repo
+        if args == ("rev-parse", "HEAD"):
+            return "abcdef1234567890"
+        if args == ("remote", "get-url", "origin"):
+            return "git@github.com:mattrobenolt/alloconda.git"
+        if args == ("tag", "--points-at", "HEAD"):
+            return "v0.1.1"
+        return None
+
+    monkeypatch.setattr(cli_init, "_git_output", fake_git_output)
+    _patch_local_checkout_direct_url(monkeypatch, project)
+
+    resolved = cli_init.resolve_default_alloconda_zig_dependency("0.1.1")
+
+    assert resolved.url == "git+https://github.com/mattrobenolt/alloconda#v0.1.1"
+    assert resolved.ref == "v0.1.1"
+    assert resolved.label == "release tag v0.1.1"
+    assert resolved.warning is None
+
+
+def test_default_zig_dependency_pins_reachable_source_commit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    repo, project = _make_local_checkout(tmp_path)
+
+    def fake_git_output(git_root: Path, *args: str) -> str | None:
+        assert git_root == repo
+        if args == ("rev-parse", "HEAD"):
+            return "abcdef1234567890"
+        if args == ("remote", "get-url", "origin"):
+            return "git@github.com:mattrobenolt/alloconda.git"
+        if args == ("tag", "--points-at", "HEAD"):
+            return None
+        if args[:2] == ("for-each-ref", "--contains"):
+            return "refs/remotes/origin/main"
+        return None
+
+    monkeypatch.setattr(cli_init, "_git_output", fake_git_output)
+    _patch_local_checkout_direct_url(monkeypatch, project)
+
+    resolved = cli_init.resolve_default_alloconda_zig_dependency("0.1.1")
+
+    assert resolved.url == (
+        "git+https://github.com/mattrobenolt/alloconda#abcdef1234567890"
+    )
+    assert resolved.ref == "abcdef1234567890"
+    assert resolved.label == "source commit abcdef123456"
+    assert resolved.warning is None
+
+
+def test_default_zig_dependency_warns_and_falls_back_for_unpushed_source(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    repo, project = _make_local_checkout(tmp_path)
+
+    def fake_git_output(git_root: Path, *args: str) -> str | None:
+        assert git_root == repo
+        if args == ("rev-parse", "HEAD"):
+            return "abcdef1234567890"
+        if args == ("remote", "get-url", "origin"):
+            return "git@github.com:mattrobenolt/alloconda.git"
+        return None
+
+    monkeypatch.setattr(cli_init, "_git_output", fake_git_output)
+    _patch_local_checkout_direct_url(monkeypatch, project)
+
+    resolved = cli_init.resolve_default_alloconda_zig_dependency("0.1.1")
+
+    assert resolved.url == "git+https://github.com/mattrobenolt/alloconda#main"
+    assert resolved.ref == "main"
+    assert resolved.label is None
+    assert resolved.warning is not None
+    assert "not reachable" in resolved.warning
+    assert "unpushed" in resolved.warning
+    assert "--alloconda-path" in resolved.warning
+
+
+def test_default_zig_dependency_vcs_direct_url_pins_tag_or_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        cli_init,
+        "_read_alloconda_direct_url",
+        lambda: (
+            True,
+            {
+                "url": "https://github.com/mattrobenolt/alloconda",
+                "vcs_info": {
+                    "vcs": "git",
+                    "requested_revision": "v0.1.1",
+                    "commit_id": "0123456789abcdef",
+                },
+            },
+        ),
+    )
+
+    resolved = cli_init.resolve_default_alloconda_zig_dependency("0.1.1")
+
+    assert resolved.url == "git+https://github.com/mattrobenolt/alloconda#v0.1.1"
+    assert resolved.label == "release tag v0.1.1"
+
+    monkeypatch.setattr(
+        cli_init,
+        "_read_alloconda_direct_url",
+        lambda: (
+            True,
+            {
+                "url": "https://github.com/mattrobenolt/alloconda",
+                "vcs_info": {
+                    "vcs": "git",
+                    "requested_revision": "main",
+                    "commit_id": "0123456789abcdef",
+                },
+            },
+        ),
+    )
+
+    resolved = cli_init.resolve_default_alloconda_zig_dependency("0.1.1")
+
+    assert resolved.url == (
+        "git+https://github.com/mattrobenolt/alloconda#0123456789abcdef"
+    )
+    assert resolved.label == "source commit 0123456789ab"
+    assert resolved.warning is None
+
+
+def test_default_zig_dependency_vcs_direct_url_without_revision_warns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        cli_init,
+        "_read_alloconda_direct_url",
+        lambda: (
+            True,
+            {
+                "url": "https://github.com/mattrobenolt/alloconda",
+                "vcs_info": {"vcs": "git"},
+            },
+        ),
+    )
+
+    resolved = cli_init.resolve_default_alloconda_zig_dependency("0.1.1")
+
+    assert resolved.url == "git+https://github.com/mattrobenolt/alloconda#main"
+    assert resolved.warning is not None
+    assert "main" in resolved.warning
+
+
+def test_default_zig_dependency_source_tree_without_metadata_pins_commit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    repo, project = _make_local_checkout(tmp_path)
+
+    def fake_git_output(git_root: Path, *args: str) -> str | None:
+        assert git_root == repo
+        if args == ("rev-parse", "HEAD"):
+            return "deadbeef"
+        if args == ("remote", "get-url", "origin"):
+            return "https://github.com/mattrobenolt/alloconda.git"
+        if args[:2] == ("for-each-ref", "--contains"):
+            return "refs/remotes/origin/main"
+        return None
+
+    monkeypatch.setattr(cli_init, "_read_alloconda_direct_url", lambda: (False, None))
+    monkeypatch.setattr(cli_init, "_source_tree_dir", lambda: project)
+    monkeypatch.setattr(cli_init, "_git_output", fake_git_output)
+
+    resolved = cli_init.resolve_default_alloconda_zig_dependency("unknown")
+
+    assert resolved.url == ("git+https://github.com/mattrobenolt/alloconda#deadbeef")
+    assert resolved.ref == "deadbeef"
+    assert resolved.warning is None

@@ -49,11 +49,15 @@ the project directory, `pyproject.toml`, and the same scaffolded files in one
 command; then `cd hello_alloconda`.
 
 If you want to use a local alloconda checkout during development, pass
-`--alloconda-path ../alloconda`. Otherwise `alloconda init` will pin the
-Zig dependency via `zig fetch`. When `alloconda init` itself is running from a
-source or git checkout, it also pins `build-system.requires` to the running
-revision only when that commit is reachable from `origin`; if the revision is
-unpushed or cannot be determined, it warns and keeps the plain requirement.
+`--alloconda-path ../alloconda`. Otherwise `alloconda init` pins the Zig
+dependency via `zig fetch`: released CLI installs fetch the matching release
+tag (recorded in `build.zig.zon` as `?ref=v<version>#<commit>`), source
+checkouts pin an exact release tag or reachable commit, and unreleased or
+unpushed checkouts warn and fall back to `main`. When `alloconda init` itself is
+running from a source or git checkout, it also pins `build-system.requires` to
+the running revision only when that commit is reachable from `origin`; if the
+revision is unpushed or cannot be determined, it warns and keeps the plain
+requirement.
 Local `--alloconda-path` checkouts also produce a local `file://` build
 requirement; released installs keep the plain PyPI `alloconda` requirement.
 For reproducible projects and CI, replace the plain requirement with an exact
@@ -93,9 +97,8 @@ about a minute in `zig fetch` while Zig 0.17 compiles its build runner; repeat
 runs on the same machine usually take about a second, and scaffolds using
 `--alloconda-path` do not invoke Zig at all. This time is Zig cache warmup,
 not the generated project's build cost, and the initial cost depends on the
-host and Zig cache state (tracked in
-[#78](https://github.com/mattrobenolt/alloconda/issues/78)). Interactive
-terminals show a spinner during the long phase; non-interactive and verbose
+host and Zig cache state. Interactive terminals show a spinner during the long
+phase; non-interactive and verbose
 logs show status and completion lines plus periodic elapsed-time heartbeat
 lines. Pass `-v` (`uvx alloconda -v new ...`) to print the underlying
 commands.
@@ -133,6 +136,11 @@ If you prefer an editable install, use:
 uvx alloconda develop
 uv run python -c "import hello_alloconda; print(hello_alloconda.hello('alloconda'))"
 ```
+
+When `alloconda develop` uses uv, it records its build settings for the project
+in `pyproject.toml` (or the uv workspace root) under
+`[tool.uv.config-settings-package]`, so this next `uv run` (and later runs)
+reuse the editable install without rebuilding or reinstalling it.
 
 ## 5) Edit the module
 
