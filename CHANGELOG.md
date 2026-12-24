@@ -8,11 +8,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- Fetch the `translate-c` dependency from a commit-pinned GitHub mirror
-  tarball instead of the Codeberg Git URL
-  ([#73](https://github.com/mattrobenolt/alloconda/issues/73)), avoiding
-  intermittent `ProtocolError` failures while fetching dependencies on GitHub
-  Actions.
 - Always include the wheel `RECORD` file's own `<dist-info>/RECORD,,` entry with
   an empty hash and size in emitted wheel `RECORD` files, keeping entries
   deterministically sorted, for CLI, PEP 517, and editable wheel builds. This

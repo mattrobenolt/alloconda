@@ -13,8 +13,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Test with system zig installed via setup-zig
-  test-system-zig:
+  # Populate the Zig package cache once so the parallel test jobs share it.
+  prefetch:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -26,6 +26,40 @@ jobs:
       - uses: baskingspot/gh-actions/actions/setup-zig@6e5a35ac8a17242822bdd04249e548485ed0a839 # v0.15.1
         with:
           version: 0.17.1
+
+      - name: Cache Zig packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/zig
+          key: ${{ runner.os }}-zig-${{ hashFiles('build.zig.zon') }}
+          restore-keys: |
+            ${{ runner.os }}-zig-
+
+      - name: Sync dependencies
+        run: uv sync --all-packages --all-groups
+
+  # Test with system zig installed via setup-zig
+  test-system-zig:
+    needs: prefetch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - uses: baskingspot/gh-actions/actions/setup-zig@6e5a35ac8a17242822bdd04249e548485ed0a839 # v0.15.1
+        with:
+          version: 0.17.1
+
+      - name: Cache Zig packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/zig
+          key: ${{ runner.os }}-zig-${{ hashFiles('build.zig.zon') }}
+          restore-keys: |
+            ${{ runner.os }}-zig-
 
       - name: Sync dependencies
         run: uv sync --all-packages --all-groups
@@ -42,6 +76,7 @@ jobs:
 
   # Test with ziglang PyPI package (no system zig)
   test-ziglang-pypi:
+    needs: prefetch
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,6 +84,14 @@ jobs:
           persist-credentials: false
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Cache Zig packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/zig
+          key: ${{ runner.os }}-zig-${{ hashFiles('build.zig.zon') }}
+          restore-keys: |
+            ${{ runner.os }}-zig-
 
       - name: Sync dependencies with ziglang
         run: uv sync --all-packages --all-groups --extra zig
@@ -72,6 +115,7 @@ jobs:
 
   # Test uvx fallback (no system zig, no ziglang installed)
   test-uvx-fallback:
+    needs: prefetch
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -79,6 +123,14 @@ jobs:
           persist-credentials: false
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Cache Zig packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/zig
+          key: ${{ runner.os }}-zig-${{ hashFiles('build.zig.zon') }}
+          restore-keys: |
+            ${{ runner.os }}-zig-
 
       - name: Sync dependencies (without ziglang)
         run: uv sync --all-packages --all-groups
