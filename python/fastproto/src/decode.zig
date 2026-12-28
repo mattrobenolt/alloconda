@@ -13,7 +13,7 @@ const wire = fastproto.wire;
 
 const wrap = @import("errors.zig").wrap;
 const FieldInfo = @import("FieldInfo.zig");
-const PyReader = @import("Reader.zig").Reader;
+const PyReader = @import("reader.zig").Reader;
 
 pub const DecodeError = error{ OutOfMemory, PythonError };
 

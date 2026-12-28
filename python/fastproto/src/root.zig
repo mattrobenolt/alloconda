@@ -6,9 +6,9 @@ const py = @import("alloconda");
 
 const decode = @import("decode.zig");
 const encode = @import("encode.zig");
-const field_mod = @import("Field.zig");
-const reader_mod = @import("Reader.zig");
-const writer_mod = @import("Writer.zig");
+const field_mod = @import("field.zig");
+const reader_mod = @import("reader.zig");
+const writer_mod = @import("writer.zig");
 
 // ziglint-ignore: Z006
 pub const MODULE = py.module("Fast protobuf wire format encoding/decoding.", .{

@@ -7,7 +7,7 @@ const fastproto = @import("fastproto");
 const wire = fastproto.wire;
 
 const wrap = @import("errors.zig").wrap;
-const Reader = @import("Reader.zig");
+const Reader = @import("reader.zig");
 
 // py.Class returns a type; ziglint cannot see through the .withPayload call.
 // ziglint-ignore: Z006

@@ -2,7 +2,7 @@ const py = @import("alloconda");
 const fastproto = @import("fastproto");
 
 const wrap = @import("errors.zig").wrap;
-const Field = @import("Field.zig");
+const Field = @import("field.zig");
 
 const default_buffer_size = 8192;
 

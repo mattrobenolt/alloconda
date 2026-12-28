@@ -15,7 +15,7 @@ const Writer = fastproto.Writer;
 const wrap = @import("errors.zig").wrap;
 const FieldInfo = @import("FieldInfo.zig");
 const writeScalarValue = @import("scalar.zig").writeScalarValue;
-const PyWriter = @import("Writer.zig").Writer;
+const PyWriter = @import("writer.zig").Writer;
 
 pub const EncodeError = py.PyError || wire.Error;
 
