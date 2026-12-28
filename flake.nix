@@ -26,7 +26,7 @@
         { pkgs, config, ... }:
         let
           wrangler = pkgs.writeShellScriptBin "wrangler" ''
-            exec ${pkgs.bun}/bin/bunx --bun wrangler@4.58.0 "$@"
+            exec ${pkgs.bun}/bin/bunx --bun wrangler@4.177.0 "$@"
           '';
         in
         {
