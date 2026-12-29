@@ -19,6 +19,7 @@
       imports = with inputs.baskingspot.flakeModules; [
         base
         docs
+        shed
         (zig.fromBuildZon ./build.zig.zon)
       ];
 
@@ -34,6 +35,7 @@
             LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc ];
             inputsFrom = [
               config.devShells.base
+              config.devShells.shed
               config.devShells.zig
             ];
 
