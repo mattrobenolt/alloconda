@@ -133,8 +133,9 @@ complete:
   sentinel ([#72](https://github.com/mattrobenolt/alloconda/issues/72))
   shipped in `0.1.1`.
 - Windows support has been removed; the toolkit targets macOS and Linux only.
-  Evaluating and restoring Windows support is tracked in
-  [#84](https://github.com/mattrobenolt/alloconda/issues/84).
+  Restoring Windows support was evaluated in
+  [#84](https://github.com/mattrobenolt/alloconda/issues/84) and deferred; see
+  that issue for the evaluation and requirements.
 - ABI3 limited-API reductions
   ([#85](https://github.com/mattrobenolt/alloconda/issues/85)): ABI3 builds
   targeting Python 3.15+ use the stable `PyObject_CallFinalizerFromDealloc`
@@ -142,10 +143,21 @@ complete:
   without double-calling Python subclass finalizers; and ABI3 no-dict classes
   avoid forced GC tracking. Remaining ABI3 caveats are inherent to the limited
   API and documented in [Packaging](build-backend.md#abi3-limitations).
+- All tracked post-0.1.2 issues
+  ([#80](https://github.com/mattrobenolt/alloconda/issues/80),
+  [#81](https://github.com/mattrobenolt/alloconda/issues/81),
+  [#82](https://github.com/mattrobenolt/alloconda/issues/82),
+  [#83](https://github.com/mattrobenolt/alloconda/issues/83),
+  [#84](https://github.com/mattrobenolt/alloconda/issues/84),
+  [#85](https://github.com/mattrobenolt/alloconda/issues/85)) are resolved or
+  decided: async support remains protocol/plumbing only, subinterpreters,
+  import specs/lazy submodules, and the ABI3 reductions have landed, and
+  Windows remains unsupported with restoration deferred. Remaining limitations
+  are documented inherent constraints and decisions.
 
 `0.1.0` shipped on 2026-12-23. All 12 issues assigned to the
 [0.1.0 milestone](https://github.com/mattrobenolt/alloconda/milestone/4) are
-closed and the [exit criteria](#exit-criteria) are met. The `0.1.x` line is
+closed and the [exit criteria](#exit-criteria-met) are met. The `0.1.x` line is
 covered by the [API stability policy](stability.md): there are no breaking
 changes in `0.1.x`, and breaking changes before `1.0.0` require a minor release
 (`0.2.0`, `0.3.0`, and so on). Reaching `1.0.0`, where breaking changes require
@@ -168,26 +180,7 @@ release-compatible ref
 [Milestone 0.1.1](#milestone-011-shipped-2026-12-24)). It includes the wheel
 RECORD self-entry fix and `inspect` validation, the macOS Python 3.13+ header
 translation fix, the Zig API reference mdBook integration, GitHub Actions
-dependency caching, and the post-0.1.0 additions. Async support
-([#80](https://github.com/mattrobenolt/alloconda/issues/80),
-[#81](https://github.com/mattrobenolt/alloconda/issues/81)) is resolved:
-`Py_am_send`, async generator wrappers, and explicit asyncio integration have
-landed, with alloconda staying protocol/plumbing only (no built-in event loop
-or async runtime). Lazy submodules and import specs
-([#83](https://github.com/mattrobenolt/alloconda/issues/83)) are implemented:
-child modules carry specs/loaders/`__path__` and opt-in `.lazy()` deferred
-population. Subinterpreter support
-([#82](https://github.com/mattrobenolt/alloconda/issues/82)) is implemented:
-class/exception type registries, cached Python modules, and submodule runtime
-state live in per-interpreter storage, and modules emit
-`Py_mod_multiple_interpreters` when headers expose the slot. The ABI3
-limited-API reduction work tracked in
-[#85](https://github.com/mattrobenolt/alloconda/issues/85) is complete, with
-the remaining caveats inherent to the limited API and documented in
-[Packaging](build-backend.md#abi3-limitations). Windows
-([#84](https://github.com/mattrobenolt/alloconda/issues/84)) remains the open
-issue requiring separate evaluation; it is triageable in the issue tracker,
-not a silently prioritized commitment.
+dependency caching, and the post-0.1.0 additions.
 
 ## Milestone 0.1.2 (shipped 2026-12-24)
 
@@ -355,14 +348,27 @@ Post-`0.1.2` work that has landed:
   import-system-compatible access to descendants. Submodule runtime caches
   are per-interpreter alongside [#82](https://github.com/mattrobenolt/alloconda/issues/82).
 
-The remaining gaps below are tracked as open GitHub issues rather than
-silently prioritized commitments; triage and priority follow adoption,
-feedback, and the issue tracker:
+All tracked post-0.1.2 issues
+([#80](https://github.com/mattrobenolt/alloconda/issues/80),
+[#81](https://github.com/mattrobenolt/alloconda/issues/81),
+[#82](https://github.com/mattrobenolt/alloconda/issues/82),
+[#83](https://github.com/mattrobenolt/alloconda/issues/83),
+[#84](https://github.com/mattrobenolt/alloconda/issues/84),
+[#85](https://github.com/mattrobenolt/alloconda/issues/85)) are resolved or
+decided. The remaining limitations below are documented inherent constraints
+and explicit decisions rather than open issues; priorities follow adoption and
+feedback:
 
-- Windows: not supported; the toolkit targets macOS and Linux (manylinux and
-  musllinux) only. Evaluating and restoring Windows support is tracked in
-  [#84](https://github.com/mattrobenolt/alloconda/issues/84).
-- ABI3 limitations: the investigation and limited-API reductions tracked in
+- Async scope ([#80](https://github.com/mattrobenolt/alloconda/issues/80),
+  [#81](https://github.com/mattrobenolt/alloconda/issues/81)): alloconda remains
+  protocol/plumbing only and does not provide a built-in event loop or async
+  runtime. Explicit asyncio integration is documented and tested through normal
+  Python calls.
+- Windows ([#84](https://github.com/mattrobenolt/alloconda/issues/84)): not
+  supported; the toolkit targets macOS and Linux (manylinux and musllinux)
+  only. Windows support was evaluated and closed as not planned; restoration is
+  deferred, and the issue records the evaluation and requirements.
+- ABI3 limitations: the limited-API reductions in
   [#85](https://github.com/mattrobenolt/alloconda/issues/85) are complete.
   ABI3 builds targeting Python 3.15+ use CPython's stable
   `PyObject_CallFinalizerFromDealloc` finalizer path; Python 3.11–3.14 ABI3
@@ -375,7 +381,8 @@ feedback, and the issue tracker:
   are inherent and documented in
   [Packaging](build-backend.md#abi3-limitations).
 - Adoption and feedback: adoption is early compared with PyO3 and maturin, and
-  post-0.1.2 priorities follow consumer feedback and issues.
+  future post-0.1.2 priorities follow consumer feedback and issues filed in the
+  tracker.
 
 Operational and CLI follow-ups from the `0.1.0` new-user-experience walkthrough
 are also resolved: avoiding duplicate editable re-sync after `alloconda develop`
@@ -390,10 +397,10 @@ planned.
 
 ## Tracking and contributing
 
-Open issues use labels to separate areas: `core` for the Zig binding library,
+Issues use labels to separate areas: `core` for the Zig binding library,
 `cli` for the CLI and build backend, `fastproto` for the protobuf example,
 `documentation` for docs, and `good first issue` for smaller tasks.
 
-See [Why alloconda](why-alloconda.md) for the current capability and gap
+See [Why alloconda](why-alloconda.md) for the current capability and limitation
 summary, and [Contributing](contributing.md) for development setup and the
 issue and pull request templates.

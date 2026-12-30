@@ -32,8 +32,9 @@ wheels from one machine.
   the `alloconda` CLI and build backend require Python 3.14+.
 - **Zig:** 0.17 (or the `ziglang` PyPI package).
 - **Supported targets:** macOS, manylinux, and musllinux; Windows is not
-  supported (tracked in
-  [#84](https://github.com/mattrobenolt/alloconda/issues/84)).
+  supported (evaluated in
+  [#84](https://github.com/mattrobenolt/alloconda/issues/84); restoration is
+  deferred).
 
 ## Quickstart
 
@@ -143,7 +144,7 @@ or by editing its commands, including ABI3 and cross targets. See
 - [Documentation](https://alloconda.withmatt.com/) — tutorial, guides, and CLI
   reference.
 - [Why alloconda](https://alloconda.withmatt.com/why-alloconda.html) — how it
-  compares to PyO3 and maturin, what Zig adds, and current gaps.
+  compares to PyO3 and maturin, what Zig adds, and current limitations.
 - [API stability policy](https://alloconda.withmatt.com/stability.html) —
   Semantic Versioning expectations, public API definition, and deprecation
   process.

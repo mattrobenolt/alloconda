@@ -284,8 +284,9 @@ uvx alloconda wheel-all
 `wheel` builds a single wheel for the current platform. `wheel-all` builds a
 matrix across Python versions and platforms. Cross-compilation is a first-class
 feature: you can target manylinux, musllinux, and macOS from one host. Windows
-is not supported (tracked in
-[#84](https://github.com/mattrobenolt/alloconda/issues/84)). Missing headers are
+is not supported (evaluated in
+[#84](https://github.com/mattrobenolt/alloconda/issues/84); restoration is
+deferred). Missing headers are
 fetched automatically; use `--no-fetch` to disable.
 
 ### Stable ABI (abi3) builds

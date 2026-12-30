@@ -223,8 +223,9 @@ Then run the build (headers are fetched automatically by default):
 uvx alloconda wheel-all --python-version 3.15 --include-musllinux
 ```
 
-Windows is not supported; the matrix covers macOS and Linux targets (tracked in
-[#84](https://github.com/mattrobenolt/alloconda/issues/84)). Pass
+Windows is not supported; the matrix covers macOS and Linux targets (evaluated
+in [#84](https://github.com/mattrobenolt/alloconda/issues/84); restoration is
+deferred). Pass
 `--abi3` for stable-ABI wheels, or use `alloconda publish` / `alloconda
 generate-ci` for releases. For detailed targeting and configuration, see the
 cross-compilation and publishing chapters.

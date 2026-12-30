@@ -191,7 +191,7 @@ the host Python headers with `Py_LIMITED_API=0x030B0000`.
   semantics, including `gc.is_finalized()` state, are available when targeting
   Python 3.15+.
 
-The ABI3 limited-API reduction work tracked in
+The ABI3 limited-API reduction work in
 [#85](https://github.com/mattrobenolt/alloconda/issues/85) is complete; the
 remaining points above are inherent to the Python limited API.
 
