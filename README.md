@@ -114,7 +114,7 @@ python-build-standalone headers on demand. Use `--dry-run` to inspect the
 matrix, `--target` to override targets, or `uvx alloconda wheel` for a single
 wheel. Add `--abi3` (or set `abi3 = true` in `[tool.alloconda]`) to build an
 opt-in stable-ABI wheel (`cp3XX-abi3-<platform>`, Python 3.11 minimum); see
-[Packaging](https://alloconda.withmatt.com/build-backend.html#stable-abi-abi3-wheels)
+[Packaging](https://alloconda.withmatt.com/build-backend.html#abi3-limitations)
 for the limited-API limitations. Build a source distribution with `uvx alloconda
 sdist` (or `uv build --sdist`), which writes a `PKG-INFO`-equipped `.tar.gz` to
 `dist/` by default. Publish everything with `uvx alloconda publish

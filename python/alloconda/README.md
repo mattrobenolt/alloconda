@@ -557,14 +557,17 @@ ABI3 limitations:
 - Python 3.11 is the minimum ABI3 target; Windows remains unsupported.
 - Direct `py.c` / `py.ffi.c` usage must stay within the Python limited API;
   alloconda's wrapper API is limited-API safe.
-- `Py_LIMITED_API` does not expose `PyObject_CallFinalizerFromDealloc`, so
-  `__del__` is invoked manually during dealloc and classes with `__del__`
-  reserve one trailing byte for finalization tracking. Define
-  `__getstate__`/`__setstate__` when pickling classes that define `__del__`
-  (or that carry inline payloads).
+- ABI3 builds targeting Python 3.15+ use `Py_tp_finalize` with
+  `PyObject_CallFinalizerFromDealloc` (stable ABI in Python 3.15). Targets
+  before 3.15 invoke `__del__` manually during dealloc and reserve one trailing
+  byte for finalization tracking; Python subclass finalizers are detected
+  through `PyObject_GC_IsFinalized` so they run once. Define
+  `__getstate__`/`__setstate__` when pickling classes with inline payloads (in
+  all builds), or classes with `__del__` under ABI3 targets before 3.15.
 - Instance `__dict__` state uses the classic inline `tp_dictoffset` layout and
   payload receiver checks use `__basicsize__` because `PyTypeObject` is opaque
-  under the limited API.
+  under the limited API. No-dict ABI3 classes are GC-tracked only when their
+  payload defines `traverse`/`clear`.
 
 ## Build backend
 

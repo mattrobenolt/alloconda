@@ -294,6 +294,18 @@ class TestClassModuleAndPickle:
         assert type(restored) is allotest.BaseAdder
         assert restored.add(2, 3) == 5
 
+    def test_del_class_pickle_roundtrip(self) -> None:
+        box = allotest.DelBox()
+        if allotest.DelBox.__basicsize__ % 2 != 0:
+            # Limited-API builds before Python 3.15 reserve one trailing
+            # finalization byte per instance, exceeding the size CPython's
+            # default object.__getstate__ accepts for pickling.
+            with pytest.raises(TypeError, match="cannot pickle"):
+                pickle.dumps(box)
+            return
+        restored = pickle.loads(pickle.dumps(box))
+        assert type(restored) is allotest.DelBox
+
 
 class TestInstanceDictAndState:
     """Test instance __dict__ storage, pickling, and copying stateful instances."""

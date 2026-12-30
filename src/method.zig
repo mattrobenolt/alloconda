@@ -2011,6 +2011,12 @@ fn BoolBinaryWrapperType(comptime func: anytype, comptime layout: ClassLayout, c
 fn DelWrapperType(comptime func: anytype, comptime layout: ClassLayout, comptime bytes: bool) type {
     return struct {
         fn call(self: ?*c.PyObject) callconv(.c) void {
+            // Finalizers can run while another exception is active (for
+            // example during error unwinding). Save and restore it so only
+            // exceptions from __del__ itself are reported as unraisable,
+            // matching CPython's slot_tp_finalize behavior.
+            const saved = errors.saveError();
+            defer saved.restore();
             const result = callSlotUnary(func, self, layout, bytes) catch |err| {
                 errors.setPythonError(err);
                 if (errors.errorOccurred()) {

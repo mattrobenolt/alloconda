@@ -134,6 +134,13 @@ complete:
 - Windows support has been removed; the toolkit targets macOS and Linux only.
   Evaluating and restoring Windows support is tracked in
   [#84](https://github.com/mattrobenolt/alloconda/issues/84).
+- ABI3 limited-API reductions
+  ([#85](https://github.com/mattrobenolt/alloconda/issues/85)): ABI3 builds
+  targeting Python 3.15+ use the stable `PyObject_CallFinalizerFromDealloc`
+  path; Python 3.11–3.14 ABI3 builds keep the documented manual fallback
+  without double-calling Python subclass finalizers; and ABI3 no-dict classes
+  avoid forced GC tracking. Remaining ABI3 caveats are inherent to the limited
+  API and documented in [Packaging](build-backend.md#abi3-limitations).
 
 `0.1.0` shipped on 2026-12-23. All 12 issues assigned to the
 [0.1.0 milestone](https://github.com/mattrobenolt/alloconda/milestone/4) are
@@ -165,15 +172,15 @@ dependency caching, and the post-0.1.0 additions. Async support
 [#81](https://github.com/mattrobenolt/alloconda/issues/81)) is resolved:
 `Py_am_send`, async generator wrappers, and explicit asyncio integration have
 landed, with alloconda staying protocol/plumbing only (no built-in event loop
-or async runtime). The remaining post-0.1.2 gaps are tracked as open issues in
-the [issue tracker](https://github.com/mattrobenolt/alloconda/issues)—
+or async runtime). The ABI3 limited-API reduction work tracked in
+[#85](https://github.com/mattrobenolt/alloconda/issues/85) is complete, with
+the remaining caveats inherent to the limited API and documented in
+[Packaging](build-backend.md#abi3-limitations). The remaining open issues are
 subinterpreters ([#82](https://github.com/mattrobenolt/alloconda/issues/82)),
 lazy submodules and import specs
-([#83](https://github.com/mattrobenolt/alloconda/issues/83)), Windows
-([#84](https://github.com/mattrobenolt/alloconda/issues/84)), and ABI3
-limitations ([#85](https://github.com/mattrobenolt/alloconda/issues/85)). They
-are tracked open issues that are triageable in the issue tracker, not silently
-prioritized commitments.
+([#83](https://github.com/mattrobenolt/alloconda/issues/83)), and Windows
+([#84](https://github.com/mattrobenolt/alloconda/issues/84)); they are
+triageable in the issue tracker, not silently prioritized commitments.
 
 ## Milestone 0.1.2 (shipped 2026-12-24)
 
@@ -332,13 +339,18 @@ feedback, and the issue tracker:
 - Windows: not supported; the toolkit targets macOS and Linux (manylinux and
   musllinux) only. Evaluating and restoring Windows support is tracked in
   [#84](https://github.com/mattrobenolt/alloconda/issues/84).
-- ABI3 limitations: stable-ABI wheels are opt-in with a Python 3.11 minimum,
-  and the documented limited-API limitations apply to direct `py.c`/`py.ffi.c`
-  use, `__del__` finalization, and pickling classes with `__del__` or inline
-  payloads. See
-  [Packaging](build-backend.md#stable-abi-abi3-wheels); reducing these
-  limitations is tracked in
-  [#85](https://github.com/mattrobenolt/alloconda/issues/85).
+- ABI3 limitations: the investigation and limited-API reductions tracked in
+  [#85](https://github.com/mattrobenolt/alloconda/issues/85) are complete.
+  ABI3 builds targeting Python 3.15+ use CPython's stable
+  `PyObject_CallFinalizerFromDealloc` finalizer path; Python 3.11–3.14 ABI3
+  builds avoid double-calling Python subclass finalizers and keep the manual
+  `__del__` fallback with a trailing finalization byte; ABI3 no-dict classes
+  follow the same GC-tracking rule as non-ABI3 builds. Remaining caveats
+  (direct `py.c`/`py.ffi.c` limited-API use, inline `__dict__` layout and
+  `__basicsize__` payload checks, custom `__getstate__`/`__setstate__` for
+  inline payload pickling in all builds, and pre-3.15 `__del__` class pickling)
+  are inherent and documented in
+  [Packaging](build-backend.md#abi3-limitations).
 - Adoption and feedback: adoption is early compared with PyO3 and maturin, and
   post-0.1.2 priorities follow consumer feedback and issues.
 

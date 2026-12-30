@@ -154,24 +154,46 @@ the host Python headers with `Py_LIMITED_API=0x030B0000`.
   limited API in Python 3.13. ABI3 builds with a minimum below 3.13 implement
   `py.rawAllocator` with libc `malloc`/`realloc`/`free` instead.
 - Code that reaches into `py.c` / `py.ffi.c` directly must restrict itself to
-the Python limited API; alloconda's own wrappers are limited-API safe.
-- `Py_LIMITED_API` does not expose `PyObject_CallFinalizerFromDealloc`.
-  Alloconda invokes a class's `__del__` wrapper manually during dealloc and
-tracks finalization in a trailing byte reserved only for classes that define
-`__del__`. Define `__getstate__`/`__setstate__` if you need to pickle such
-classes; classes with inline payloads or `__del__` may otherwise be rejected
-by CPython's default `object.__getstate__` size check.
-- `PyTypeObject` is opaque under `Py_LIMITED_API`; alloconda stores instance
-  `__dict__` state inline using the classic `tp_dictoffset` layout and verifies
-  payload receiver sizes through `__basicsize__` rather than direct struct
-  access.
-- `__del__` finalization and GC traversal work in ABI3 builds, but they are
-  implemented with the stable API rather than CPython's private finalizer
-  hooks; avoid relying on resurrection edge cases that are not covered by the
-  core test suite.
+  the Python limited API; alloconda's own wrappers are limited-API safe.
+- Finalization uses CPython's standard `tp_finalize` protocol when
+  `abi3-version` is Python 3.15 or newer: alloconda installs `Py_tp_finalize`
+  and dealloc calls `PyObject_CallFinalizerFromDealloc`, which joined the
+  stable ABI in Python 3.15. Limited-API targets before 3.15 do not expose
+  that function (and `PyObject_CallFinalizer` was never part of the limited
+  API), so alloconda invokes the `__del__` wrapper manually during dealloc and
+  reserves one trailing byte per instance for classes with `__del__`. Python
+  subclass finalizers are detected with the stable `PyObject_GC_IsFinalized`
+  API so the wrapper is not called twice and a subclass `__del__` override is
+  respected; the wrapper also saves and restores any pending exception while
+  it runs.
+- CPython's default `object.__getstate__`, used by `object.__reduce_ex__` for
+  pickling, rejects objects whose `tp_basicsize` exceeds the size it computes
+  from `__dict__` and `__slots__`. Inline payload storage increases
+  `tp_basicsize` in every build, ABI3 and non-ABI3, so pickling a payload class
+  with the default implementation raises `TypeError: cannot pickle ...`.
+  Define `__getstate__` and `__setstate__` to serialize payload state; a
+  custom `__getstate__` bypasses the default size check. ABI3 builds targeting
+  Python 3.11–3.14 also reserve the trailing finalization byte, which makes
+  classes with `__del__` but no payload exceed that size as well; those
+  classes need a custom `__getstate__` (or an `abi3-version` of 3.15+) to
+  pickle without one.
+- `PyTypeObject` is opaque under `Py_LIMITED_API`. Dict-enabled ABI3 classes
+  store instance `__dict__` state inline using the classic `tp_dictoffset`
+  layout because `Py_TPFLAGS_MANAGED_DICT` and the managed-dict GC helpers are
+  not part of the limited API. Payload receiver checks read `__basicsize__`
+  because there is no stable `tp_basicsize` accessor. No-dict ABI3 classes are
+  GC-tracked only when their payload defines `traverse`/`clear` (or through a
+  Python subclass); `tp_free` is resolved through the stable
+  `PyType_GetSlot(type, Py_tp_free)` call.
+- `__del__` finalization and GC traversal work in ABI3 builds. On limited-API
+  targets before 3.15, base-instance resurrection relies on the manual
+  refcount check after the wrapper; full CPython finalizer resurrection
+  semantics, including `gc.is_finalized()` state, are available when targeting
+  Python 3.15+.
 
-Reducing these limited-API limitations is tracked in
-[#85](https://github.com/mattrobenolt/alloconda/issues/85).
+The ABI3 limited-API reduction work tracked in
+[#85](https://github.com/mattrobenolt/alloconda/issues/85) is complete; the
+remaining points above are inherent to the Python limited API.
 
 ## Source distributions
 

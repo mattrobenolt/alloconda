@@ -41,6 +41,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `Future`/`Task`, `add_reader`/`add_writer`, cancellation and exception
   propagation, and using `asyncio.run` only when no loop is running).
 
+### Changed
+
+- ABI3 builds targeting Python 3.15 or newer now use CPython's standard
+  finalizer protocol (`Py_tp_finalize` with
+  `PyObject_CallFinalizerFromDealloc`, which joined the stable ABI in Python
+  3.15) instead of the manual `__del__` fallback and trailing per-instance
+  byte. Limited-API targets before 3.15 keep the manual fallback and trailing
+  byte ([#85](https://github.com/mattrobenolt/alloconda/issues/85)).
+- ABI3 no-dict classes no longer force GC tracking when their payload has no
+  `traverse`/`clear` hooks; dealloc resolves `tp_free` through the stable
+  `PyType_GetSlot(type, Py_tp_free)` API, matching non-ABI3 GC tracking and
+  object sizes ([#85](https://github.com/mattrobenolt/alloconda/issues/85)).
+- Clarified the remaining inherent ABI3 limited-API caveats in the
+  documentation: direct `py.c`/`py.ffi.c` use, the pre-3.15 manual finalization
+  fallback and trailing byte, inline `__dict__` layout and `__basicsize__`
+  payload checks, and custom `__getstate__`/`__setstate__` for pickling inline
+  payload classes in both ABI3 and non-ABI3 builds
+  ([#85](https://github.com/mattrobenolt/alloconda/issues/85)).
+
+### Fixed
+
+- ABI3 limited-API builds targeting Python 3.11–3.14 no longer call `__del__`
+  twice for Python subclasses, and no longer call the base `__del__` when a
+  subclass overrides it, by checking CPython's stable
+  `PyObject_GC_IsFinalized` state before the manual finalizer fallback
+  ([#85](https://github.com/mattrobenolt/alloconda/issues/85)).
+- `__del__` wrappers now save and restore the pending Python exception around
+  the finalizer call, matching CPython's `slot_tp_finalize` so an active
+  exception is preserved and only exceptions raised by `__del__` itself are
+  reported as unraisable ([#85](https://github.com/mattrobenolt/alloconda/issues/85)).
+
 ## [0.1.2] - 2026-12-24
 
 ### Changed

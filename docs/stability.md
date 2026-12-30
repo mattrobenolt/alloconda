@@ -164,7 +164,10 @@ The `0.1.2` support ranges are:
 
 - **Extension targets and wheels:** CPython 3.11–3.15. Opt-in ABI3 wheels
   (`cp3XX-abi3`) have a minimum target of Python 3.11 and the documented
-  [limited-API limitations](build-backend.md#abi3-limitations).
+  [limited-API limitations](build-backend.md#abi3-limitations). ABI3 builds
+  targeting Python 3.15+ use CPython's stable
+  `PyObject_CallFinalizerFromDealloc` finalizer path; remaining ABI3 caveats
+  are inherent to the limited API.
 - **CLI and build backend:** Python 3.14+ (Python 3.15 is recommended and used
   in the examples). Running the CLI or build backend on older Python versions
   is unsupported.

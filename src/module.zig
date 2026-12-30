@@ -51,6 +51,17 @@ const OwnedObject = py_types.OwnedObject;
 const toPy = py_types.toPy;
 const Visitor = py_types.Visitor;
 
+/// `PyObject_CallFinalizerFromDealloc` joined the stable ABI in Python 3.15
+/// (`Py_LIMITED_API >= 0x030F0000`). The `Py_tp_finalize` slot itself is a
+/// stable slot on every supported version, but limited-API builds before 3.15
+/// cannot invoke CPython's finalizer protocol for a custom `tp_dealloc`.
+const has_stable_call_finalizer = !limited_api or
+    (ffi.limitedApiAtLeast(0x030f0000) and @hasDecl(c, "PyObject_CallFinalizerFromDealloc"));
+
+/// Limited-API targets before 3.15 must call the `__del__` wrapper manually
+/// during dealloc and track completion with a trailing per-instance byte.
+const uses_manual_finalizer = limited_api and !has_stable_call_finalizer;
+
 /// Supported signatures for payload/module-state `traverse` hooks.
 const TraverseHookKind = enum {
     /// `fn (*State, py.VisitProc, py.VisitArg) c_int`
@@ -952,11 +963,10 @@ const PyClass = struct {
 
         if (self.no_dict) {
             // No managed dict and no inline dict storage, so only GC-track the
-            // type when the payload itself participates in GC. ABI3 builds
-            // always track GC so dealloc can free through PyObject_GC_Del.
-            if (comptime limited_api) {
-                flags |= @intCast(c.Py_TPFLAGS_HAVE_GC);
-            } else if (self.payload) |payload| {
+            // type when the payload itself participates in GC. ABI3 dealloc
+            // reads tp_free through PyType_GetSlot, so non-GC no-dict classes
+            // do not need forced GC tracking.
+            if (self.payload) |payload| {
                 if (payload.has_gc) flags |= @intCast(c.Py_TPFLAGS_HAVE_GC);
             }
         } else if (comptime managedDictGcEnabled()) {
@@ -1753,14 +1763,18 @@ fn classSlotsFor(
     // require it.
     const managed_gc = comptime managedDictGcEnabled();
     const hooks = comptime payloadHooks(Payload);
-    const has_gc = (managed_gc and layout.has_dict) or limited_api or hooks.gc;
+    // Dict-enabled ABI3 classes traverse their inline dict pointer and must be
+    // GC-tracked; no-dict classes follow the same payload-hook rule as
+    // non-ABI3 builds now that ABI3 dealloc can resolve tp_free via
+    // PyType_GetSlot.
+    const has_gc = (layout.has_dict and (managed_gc or limited_api)) or hooks.gc;
     const Runtime = PayloadRuntime(Payload, layout);
 
     const new_fn: ?*anyopaque = if (slot_config.new) |custom|
         custom
     else
         @ptrCast(@constCast(&Runtime.new));
-    const finalizer: ?*anyopaque = if (comptime limited_api) slot_config.del else null;
+    const finalizer: ?*anyopaque = if (comptime uses_manual_finalizer) slot_config.del else null;
     const Dealloc = DeallocRuntime(Payload, layout, finalizer);
     const dealloc_fn: ?*anyopaque = @ptrCast(@constCast(&Dealloc.call));
     const traverse_fn: ?*anyopaque = if (!has_gc)
@@ -1818,7 +1832,7 @@ fn slotCount(
     if (slot_config.bf_releasebuffer != null) count += 1;
     if (slot_config.call != null) count += 1;
     if (slot_config.init != null) count += 1;
-    if (comptime !limited_api) {
+    if (comptime !uses_manual_finalizer) {
         if (slot_config.del != null) count += 1;
     }
     if (slot_config.repr != null) count += 1;
@@ -1931,7 +1945,7 @@ fn buildSlotArray(
         slots[i] = .{ .slot = c.Py_tp_init, .pfunc = init_fn };
         i += 1;
     }
-    if (comptime !limited_api) {
+    if (comptime !uses_manual_finalizer) {
         if (slot_config.del) |del_fn| {
             slots[i] = .{ .slot = c.Py_tp_finalize, .pfunc = del_fn };
             i += 1;
@@ -2332,9 +2346,10 @@ fn payloadPtrFor(comptime Payload: type, obj: *c.PyObject, comptime layout: ffi.
 
 fn classBasicSize(payload_info: ?PayloadInfo, layout: ffi.ClassLayout, has_finalizer: bool) usize {
     const base = if (payload_info) |info| payloadOffset(info, layout) + info.size else layout.base_size;
-    // ABI3 reserves one trailing byte for classes with __del__ to remember
-    // whether the manually invoked finalizer already ran.
-    if (comptime limited_api) return base + @intFromBool(has_finalizer);
+    // Limited-API targets before Python 3.15 reserve one trailing byte for
+    // classes with __del__ to remember whether the manually invoked finalizer
+    // already ran.
+    if (comptime uses_manual_finalizer) return base + @intFromBool(has_finalizer);
     return base;
 }
 
@@ -2383,13 +2398,19 @@ fn deallocObject(
 ) void {
     const obj = obj_opt orelse return;
 
-    // Run finalizers before touching instance state. Py_LIMITED_API has no
-    // PyObject_CallFinalizerFromDealloc, so ABI3 invokes the __del__ wrapper
-    // directly and tracks completion in a trailing per-instance byte.
-    if (comptime limited_api) {
+    // Run finalizers before touching instance state. Limited-API builds
+    // targeting Python 3.15+ call PyObject_CallFinalizerFromDealloc, which
+    // invokes the Py_tp_finalize slot through CPython's standard finalizer
+    // protocol. Limited-API targets 3.11-3.14 lack that stable-ABI function,
+    // so ABI3 invokes the __del__ wrapper directly and tracks completion in a
+    // trailing per-instance byte. Python subclasses have their own
+    // slot_tp_finalize run by subtype_dealloc before our base dealloc; the
+    // stable PyObject_GC_IsFinalized check prevents a second call and respects
+    // a subclass __del__ override.
+    if (comptime uses_manual_finalizer) {
         if (finalizer) |finalizer_ptr| {
             const finalized = finalizedFlagPtr(Payload, layout, obj);
-            if (finalized.* == 0) {
+            if (c.PyObject_GC_IsFinalized(obj) == 0 and finalized.* == 0) {
                 finalized.* = 1;
                 const finalize: *const fn (?*c.PyObject) callconv(.c) void = @ptrCast(@alignCast(finalizer_ptr));
                 finalize(obj);
@@ -2410,7 +2431,8 @@ fn deallocObject(
     // CRITICAL: If this type is GC-tracked, we must untrack BEFORE any cleanup.
     // Failing to do this causes the GC to find dangling pointers during collection,
     // which manifests as segfaults during interpreter shutdown (especially on 3.11).
-    if ((c.PyType_GetFlags(type_obj) & c.Py_TPFLAGS_HAVE_GC) != 0) {
+    const type_flags = c.PyType_GetFlags(type_obj);
+    if ((type_flags & c.Py_TPFLAGS_HAVE_GC) != 0) {
         PyGc.untrack(obj);
     }
 
@@ -2441,9 +2463,18 @@ fn deallocObject(
     // - For non-GC types: tp_free = PyObject_Free
     // - For GC types: tp_free = PyObject_GC_Del
     if (comptime limited_api) {
-        // tp_free cannot be read from the opaque PyTypeObject. ABI3 classes
-        // are always GC-tracked and set Py_tp_free to PyObject_GC_Del.
-        PyGc.del(obj);
+        // PyTypeObject is opaque under Py_LIMITED_API, but PyType_GetSlot is
+        // part of the stable ABI and exposes the type's tp_free callback
+        // (PyObject_Free for non-GC types, PyObject_GC_Del for GC types).
+        if (c.PyType_GetSlot(type_obj, c.Py_tp_free)) |free_ptr| {
+            const free_fn: *const fn (?*c.PyObject) callconv(.c) void =
+                @ptrCast(@alignCast(free_ptr));
+            free_fn(obj);
+        } else if ((type_flags & c.Py_TPFLAGS_HAVE_GC) != 0) {
+            PyGc.del(obj);
+        } else {
+            c.PyObject_Free(@ptrCast(obj));
+        }
     } else if (type_obj.tp_free) |free_fn| {
         free_fn(obj);
     }

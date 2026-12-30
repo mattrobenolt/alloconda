@@ -1,10 +1,21 @@
 """Tests for direct *Payload receivers on payload-class handlers."""
 
 import gc
+import pickle
 
 import pytest
 
 import allotest
+
+
+class PicklablePayload(allotest.DirectPayload):
+    """Payload subclass demonstrating the __getstate__/__setstate__ workaround."""
+
+    def __getstate__(self) -> dict[str, int]:
+        return {"value": self.get()}
+
+    def __setstate__(self, state: dict[str, int]) -> None:
+        self.set(state["value"])
 
 
 class TestDirectPayloadReceivers:
@@ -81,6 +92,61 @@ class TestDirectPayloadReceivers:
         del box
         gc.collect()
         assert allotest.get_direct_del_count() >= before + 1
+
+    def test_subclass_finalizer_runs_once(self) -> None:
+        allotest.reset_direct_del_count()
+
+        class Derived(allotest.DirectPayload):
+            pass
+
+        box = Derived(7)
+        del box
+        gc.collect()
+        assert allotest.get_direct_del_count() == 1
+
+    def test_subclass_finalizer_override_replaces_base(self) -> None:
+        calls: list[str] = []
+
+        class Derived(allotest.DirectPayload):
+            def __del__(self) -> None:
+                calls.append("derived")
+
+        allotest.reset_direct_del_count()
+        box = Derived(7)
+        del box
+        gc.collect()
+        assert calls == ["derived"]
+        assert allotest.get_direct_del_count() == 0
+
+    def test_subclass_finalizer_super_calls_base_once(self) -> None:
+        calls: list[str] = []
+
+        class Derived(allotest.DirectPayload):
+            def __del__(self) -> None:
+                calls.append("derived")
+                super().__del__()  # ty: ignore[missing-attribute]
+
+        allotest.reset_direct_del_count()
+        box = Derived(7)
+        del box
+        gc.collect()
+        assert calls == ["derived"]
+        assert allotest.get_direct_del_count() == 1
+
+    def test_payload_classes_reject_default_pickle(self) -> None:
+        # CPython's default object.__getstate__ rejects tp_basicsize values
+        # larger than the __dict__/__slots__ layout it accounts for.
+        with pytest.raises(TypeError, match="cannot pickle"):
+            pickle.dumps(allotest.PayloadBox(1))
+        with pytest.raises(TypeError, match="cannot pickle"):
+            pickle.dumps(allotest.DirectPayload(1))
+        gc.collect()
+
+    def test_payload_class_pickle_with_getstate_roundtrip(self) -> None:
+        box = PicklablePayload(11)
+        restored = pickle.loads(pickle.dumps(box))
+        assert type(restored) is PicklablePayload
+        assert restored.get() == 11
 
     def test_checked_payload_pointer_on_wrong_class(self) -> None:
         with pytest.raises(TypeError, match="inline payload"):

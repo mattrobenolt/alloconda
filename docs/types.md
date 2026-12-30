@@ -969,16 +969,21 @@ instance-size expectations, so payload access is layout-aware:
   alignment on 64-bit); no-dict classes omit `tp_dictoffset` and start payload
   storage at `@sizeOf(PyObject)` (16 bytes on 64-bit), saving 8 bytes in
   `__basicsize__` plus the runtime dictionary. ABI3 builds use the inline
-  dict-pointer layout for dict-enabled classes regardless of host version.
+  dict-pointer layout for dict-enabled classes regardless of host version
+  because `Py_TPFLAGS_MANAGED_DICT` and the managed-dict GC helpers are not
+  part of the limited API.
 - `__basicsize__` for a no-dict class with payload is
   `alignForward(16, @alignOf(Payload)) + @sizeOf(Payload)` on 64-bit targets
-  (16 bytes without a payload), plus one trailing byte in ABI3 builds that
-  define `__del__`. The no-dict layout is stable across Python 3.11–3.15 on a
-  given architecture, so size assertions such as `Token.__basicsize__ == 96`
-  (16-byte header + 80-byte payload) are predictable. `sys.getsizeof` includes
-  the 16-byte GC header for GC-tracked instances, so a GC-tracked no-dict class
-  reports `__basicsize__ + 16` on 64-bit CPython; a non-GC no-dict class reports
-  `__basicsize__`. ABI3 no-dict classes are always GC-tracked.
+  (16 bytes without a payload), plus one trailing byte in ABI3 builds targeting
+  Python 3.11–3.14 that define `__del__`. ABI3 builds targeting Python 3.15+
+  use `PyObject_CallFinalizerFromDealloc` and do not reserve the byte. The
+  no-dict layout is stable across Python 3.11–3.15 on a given architecture, so
+  size assertions such as `Token.__basicsize__ == 96` (16-byte header + 80-byte
+  payload) are predictable. `sys.getsizeof` includes the 16-byte GC header for
+  GC-tracked instances, so a GC-tracked no-dict class reports
+  `__basicsize__ + 16` on 64-bit CPython; a non-GC no-dict class reports
+  `__basicsize__`. ABI3 builds resolve `tp_free` through `PyType_GetSlot`, so
+  no-dict ABI3 classes follow the same GC-tracking rule as non-ABI3 builds.
 - `Class.payloadFrom`, `payloadFromOrNull`, `Class.new()`,
   `Class.newWithPayload()`, direct `*Payload` method/property/buffer receivers,
   and payload lifecycle hooks all use the class's compile-time layout.
@@ -986,13 +991,14 @@ instance-size expectations, so payload access is layout-aware:
   `checkedPayloadPtrWithLayout` expose the same layout calculation for custom
   code; the older `classBaseSize` / `payloadOffset` / `payloadPtrFor` helpers
   remain the default dict-enabled layout. Payload receiver checks use
-  `tp_basicsize` (or `__basicsize__` under the limited API) and raise
-  `TypeError` when an instance is too small for the payload.
+  `tp_basicsize` (or `__basicsize__` under the limited API, because no stable
+  `tp_basicsize` accessor exists) and raise `TypeError` when an instance is too
+  small for the payload.
 - No-dict classes are GC-tracked only when their payload defines
-  `traverse`/`clear` (on non-ABI3 builds); otherwise they allocate as plain
-  non-GC objects. Python subclasses that define an instance dictionary are
-  GC-tracked by CPython and collect cycles normally even when the no-dict base
-  has no GC hooks; a subclass with `__slots__ = ()` remains dict-free and
+  `traverse`/`clear` (in all builds, including ABI3); otherwise they allocate
+  as plain non-GC objects. Python subclasses that define an instance dictionary
+  are GC-tracked by CPython and collect cycles normally even when the no-dict
+  base has no GC hooks; a subclass with `__slots__ = ()` remains dict-free and
   keeps the inherited payload offset.
 
 See [No-dict (slots-only)
@@ -1005,18 +1011,28 @@ When a GC-tracked instance is collected, CPython may first call `tp_clear`:
 alloconda clears the instance dict, then calls the payload `clear` hook.
 `tp_dealloc` then runs in this order:
 
-1. `PyObject_CallFinalizerFromDealloc` runs `__del__` (the finalizer). If it
-   returns a negative value because the object was resurrected, deallocation
-   stops here and the payload `deinit` hook does not run.
+1. On non-ABI3 builds and ABI3 builds targeting Python 3.15+,
+   `PyObject_CallFinalizerFromDealloc` runs `__del__` (the finalizer) through
+   the `Py_tp_finalize` slot. If it returns a negative value because the object
+   was resurrected, deallocation stops here and the payload `deinit` hook does
+   not run. ABI3 builds targeting Python 3.11–3.14 lack that stable-ABI
+   function: they invoke the `__del__` wrapper directly unless
+   `PyObject_GC_IsFinalized` reports that CPython's Python-subclass finalizer
+   already ran, track manual completion in the trailing byte described above,
+   and stop when the wrapper resurrected the object (`Py_REFCNT > 0`). The
+   wrapper saves and restores any pending exception while it runs, so only
+   exceptions raised by `__del__` itself are reported as unraisable.
 2. The heap type pointer is saved; its reference is decremented only after the
    object memory is freed.
 3. The object is untracked from the GC if the type is GC-tracked.
 4. The instance dict is cleared (`PyObject_ClearManagedDict` on Python 3.12+;
    the inline dict reference is decref'd and its slot set to null on Python
-   3.11). No-dict classes skip this step.
+   3.11 and ABI3 builds). No-dict classes skip this step.
 5. The payload `deinit` hook runs, if defined.
-6. The object memory is freed through the type's `tp_free`
-   (`PyObject_GC_Del` for GC types, `PyObject_Free` otherwise).
+6. The object memory is freed through the type's `tp_free` (`tp_free` on
+   non-ABI3 builds, `PyType_GetSlot(type, Py_tp_free)` under
+   `Py_LIMITED_API`; `PyObject_GC_Del` for GC types, `PyObject_Free`
+   otherwise).
 7. The deferred decref of the heap type object runs.
 
 For comparison, `tp_traverse` visits the type object first, then the instance

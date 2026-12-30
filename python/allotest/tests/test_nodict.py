@@ -124,6 +124,8 @@ class TestNoDictPlain:
     def test_non_gc_payload_methods_and_size(self) -> None:
         obj = allotest.NoDictPlain(3)
         assert obj.get() == 3
+        assert not gc.is_tracked(obj)
+        assert sys.getsizeof(obj) == type(obj).__basicsize__
         with pytest.raises(AttributeError):
             obj.extra = 1  # ty: ignore[missing-attribute]
         with pytest.raises(TypeError):

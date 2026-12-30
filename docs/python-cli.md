@@ -328,9 +328,11 @@ chosen minimum version's cached headers. `build` and `develop` use the local
 Python include path and emit `-Dabi3=true -Dabi3-min-version=<version>` for
 Zig.
 
-ABI3 limitations (raw `py.c` access, `__del__` finalization, pickling with a
-custom `__getstate__`, and minimum Python 3.11) are documented in
-[Packaging](build-backend.md#stable-abi-abi3-wheels).
+ABI3 limitations (raw `py.c`/`py.ffi.c` limited-API use, the manual
+`__del__` finalization fallback for Python 3.11–3.14, inline `__dict__` and
+`__basicsize__` layout checks, custom `__getstate__`/`__setstate__` for inline
+payload pickling, and the Python 3.11 minimum) are documented in
+[ABI3 limitations](build-backend.md#abi3-limitations).
 
 ## Source distributions
 

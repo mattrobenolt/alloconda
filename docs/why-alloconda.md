@@ -200,8 +200,9 @@ The toolchain covers the full local build, distribution, and release path:
   generics, and unions is documented under
   [#70](https://github.com/mattrobenolt/alloconda/issues/70).
 - Opt-in ABI3 stable-ABI wheels (`--abi3` / `abi3 = true`, Python 3.11 minimum)
-  with documented limited-API limitations; reducing those limitations is
-  tracked in [#85](https://github.com/mattrobenolt/alloconda/issues/85).
+  with the stable `PyObject_CallFinalizerFromDealloc` finalizer path when
+  targeting Python 3.15+, and documented inherent limited-API limitations
+  ([#85](https://github.com/mattrobenolt/alloconda/issues/85)).
 - `alloconda publish` building wheels and an sdist, verifying with `twine check
   --strict`, and uploading with `uv publish` or `twine upload`;
   `alloconda generate-ci` emits a pinned GitHub Actions workflow with PyPI
@@ -265,13 +266,16 @@ changes in `0.1.x`, and breaking changes before `1.0.0` require a minor release
 remaining post-0.1.2 gaps are tracked as open GitHub issues—subinterpreters
 ([#82](https://github.com/mattrobenolt/alloconda/issues/82)), lazy submodules
 and import specs ([#83](https://github.com/mattrobenolt/alloconda/issues/83)),
-Windows ([#84](https://github.com/mattrobenolt/alloconda/issues/84)), and ABI3
-limitations ([#85](https://github.com/mattrobenolt/alloconda/issues/85)),
+and Windows ([#84](https://github.com/mattrobenolt/alloconda/issues/84)),
 rather than existing only as prose. Async support
 ([#80](https://github.com/mattrobenolt/alloconda/issues/80),
 [#81](https://github.com/mattrobenolt/alloconda/issues/81)) is resolved:
 `Py_am_send`, async generators, and explicit asyncio integration are
-implemented and tested, and alloconda remains protocol/plumbing only.
+implemented and tested, and alloconda remains protocol/plumbing only. The ABI3
+limited-API reduction work tracked in
+[#85](https://github.com/mattrobenolt/alloconda/issues/85) is complete, with
+remaining caveats inherent to the limited API and documented in
+[Packaging](build-backend.md#abi3-limitations).
 
 ### 0.1.2 release status
 
@@ -360,14 +364,20 @@ by adoption and feedback rather than silently assumed commitments:
 - Windows ([#84](https://github.com/mattrobenolt/alloconda/issues/84)): not
   supported; the CLI and wheel targets cover macOS and Linux (manylinux and
   musllinux) only.
-- ABI3 ([#85](https://github.com/mattrobenolt/alloconda/issues/85)):
-  stable-ABI wheels are opt-in with a Python 3.11 minimum, and the documented
-  limited-API limitations apply to direct `py.c`/`py.ffi.c` use, `__del__`
-  finalization, and pickling classes with `__del__` or inline payloads. See
-  [Packaging](build-backend.md#stable-abi-abi3-wheels).
 - Adoption and maturity: adoption is early compared with PyO3 and maturin, and
   post-0.1.2 priorities will be guided by feedback from users and downstream
   projects.
+
+The ABI3 limited-API reductions tracked in
+[#85](https://github.com/mattrobenolt/alloconda/issues/85) are complete: ABI3
+builds targeting Python 3.15+ use `PyObject_CallFinalizerFromDealloc`,
+Python 3.11–3.14 ABI3 builds avoid double-calling Python subclass finalizers,
+and ABI3 no-dict classes are no longer forced GC-tracked. Remaining ABI3
+caveats (direct `py.c`/`py.ffi.c` limited-API use, pre-3.15 manual finalization
+and trailing byte, inline `__dict__` layout and `__basicsize__` payload checks,
+and custom `__getstate__`/`__setstate__` for inline payload pickling in all
+builds) are inherent to the limited API and documented in
+[Packaging](build-backend.md#abi3-limitations).
 
 Operational and CLI follow-ups from the `0.1.0` new-user-experience walkthrough
 are resolved: avoiding duplicate editable re-sync after `alloconda develop`
@@ -401,7 +411,7 @@ the latest PyO3 or maturin releases.
 | Buffer and IO interop | Buffer inputs via `PyBuffer` and stream handling through Python APIs | `py.Buffer`/`py.BytesView`/`py.StrOrBytes` inputs, `py.buffer` export slots, manual `py.IoReader`/`py.IoWriter`, and typed call-boundary IO adapters |
 | Submodules | Supported through PyO3 module APIs | PEP 489 multi-phase modules (`PyModuleDef_Init` + `Py_mod_exec`), opt-in module state/cleanup (`.withState`), and `py.submodule`/`.withSubmodules` eagerly creating plain module objects during exec; subinterpreter support is not claimed (CPython 3.12+ rejects imports; [#82](https://github.com/mattrobenolt/alloconda/issues/82)), and lazy loading/`__path__` remain post-0.1.2 gaps ([#83](https://github.com/mattrobenolt/alloconda/issues/83)) |
 | Async/await | Available through PyO3 async integrations | Protocol slots (`__await__`, `__aiter__`, `__anext__`), `Py_am_send`/`Object.send()`, async generator wrappers, and explicit asyncio integration; no built-in event loop or async runtime ([#80](https://github.com/mattrobenolt/alloconda/issues/80), [#81](https://github.com/mattrobenolt/alloconda/issues/81)) |
-| Stable ABI (`abi3`) | Supported via PyO3's `abi3` feature | Opt-in ABI3 wheels (`--abi3`/`abi3 = true`) with a Python 3.11 minimum and documented limited-API caveats ([#85](https://github.com/mattrobenolt/alloconda/issues/85)) |
+| Stable ABI (`abi3`) | Supported via PyO3's `abi3` feature | Opt-in ABI3 wheels (`--abi3`/`abi3 = true`) with a Python 3.11 minimum, the stable finalizer path on Python 3.15+, and documented inherent limited-API caveats ([#85](https://github.com/mattrobenolt/alloconda/issues/85)) |
 | Stub generation | Available through ecosystem tooling | Generated `.pyi` from module/class metadata, including nested submodules, installed with `py.typed`; hand-written stubs preserved; `MethodOptions.returns` and built-in dunder annotations cover `py.Object` returns and properties, and hand-authored aliases/generics/union coexistence docs in [#70](https://github.com/mattrobenolt/alloconda/issues/70) |
 | Windows | Supported | Not supported ([#84](https://github.com/mattrobenolt/alloconda/issues/84)) |
 | Maturity | Established, widely used | Early adoption; `0.1.x` API is stable under the [stability policy](stability.md), breaking changes before `1.0.0` require a minor release, and remaining gaps are tracked in GitHub issues |
@@ -441,10 +451,12 @@ multi-phase initialization with opt-in module state/cleanup
 conversions ([#7](https://github.com/mattrobenolt/alloconda/issues/7)), and
 the rest of the 0.1.0 issue work; the gaps above are tracked as open issues.
 The `0.1.x` API is stable under the [API stability policy](stability.md), while
-breaking changes before `1.0.0` require a minor release. ABI3 limited-API
-caveats ([#85](https://github.com/mattrobenolt/alloconda/issues/85)) and stub
-generation have documented limitations, and [Roadmap](roadmap.md) and the
-issue tracker cover remaining work.
+breaking changes before `1.0.0` require a minor release. The ABI3 limited-API
+work tracked in [#85](https://github.com/mattrobenolt/alloconda/issues/85) is
+complete; remaining ABI3 caveats are inherent to the limited API and documented
+in [Packaging](build-backend.md#abi3-limitations), and stub generation has
+documented limitations. [Roadmap](roadmap.md) and the issue tracker cover
+remaining work.
 
 ## Where to go next
 

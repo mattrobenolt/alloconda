@@ -1370,8 +1370,13 @@ alongside any property descriptors; Python 3.11 keeps the inline
 `tp_dictoffset`/`__dict__` member path. Attribute storage is visible to
 `vars()`, `object.__getstate__()`, `copy`, and `pickle`, so pickled stateful
 instances restore their Python-level attributes (inline payload state is not
-serialized). Declaring an explicit `__dict__` member in the class methods
-struct suppresses the automatic descriptor.
+serialized automatically). CPython's default `object.__getstate__` rejects
+classes whose `tp_basicsize` exceeds its computed `__dict__`/`__slots__` size,
+so classes with inline payloads raise `TypeError: cannot pickle ...` unless
+they define custom `__getstate__`/`__setstate__` methods; ABI3 builds targeting
+Python 3.11–3.14 also reserve a trailing finalization byte for `__del__`
+classes, which triggers the same check. Declaring an explicit `__dict__` member
+in the class methods struct suppresses the automatic descriptor.
 
 ### No-dict (slots-only) classes
 
@@ -1412,8 +1417,10 @@ No-dict classes omit per-instance dictionary storage. On 64-bit targets:
   bytes on every supported Python version (3.11–3.15). Payload storage starts
   at `alignForward(16, @alignOf(Payload))`, so a normally aligned payload starts
   at byte 16. `__basicsize__` is the payload offset plus `@sizeOf(Payload)`;
-  without a payload it is 16 bytes. ABI3 builds with `__del__` reserve one
-  trailing finalization byte, so expect `__basicsize__` to be one byte larger.
+  without a payload it is 16 bytes. ABI3 builds targeting Python 3.11–3.14
+  with `__del__` reserve one trailing finalization byte, so expect
+  `__basicsize__` to be one byte larger; ABI3 builds targeting Python 3.15+ use
+  `PyObject_CallFinalizerFromDealloc` and do not reserve the extra byte.
 - On Python 3.11 (and in ABI3 builds), dict-enabled classes store an inline
   `__dict__` pointer in the object header, so their base is 24 bytes on 64-bit
   targets and payload storage starts after that aligned offset. A no-dict class
@@ -1431,23 +1438,26 @@ No-dict classes omit per-instance dictionary storage. On 64-bit targets:
   present) reports 16 bytes more before any payload-owned external memory.
   Dict-enabled instances additionally carry managed-dict/dict storage.
 - The no-dict layout is stable across Python 3.11–3.15 on a given architecture
-  (aside from the ABI3 `__del__` byte), so `Class.__basicsize__` assertions are
-  predictable across the supported target range. For example, a class with a
-  16-byte header and an 80-byte inline payload reports
+  (aside from the pre-3.15 ABI3 `__del__` byte), so `Class.__basicsize__`
+  assertions are predictable across the supported target range. For example, a
+  class with a 16-byte header and an 80-byte inline payload reports
   `Token.__basicsize__ == 96` on 64-bit targets.
 
 #### GC tracking, payloads, and Python versions
 
 A no-dict class is GC-tracked only when its payload defines `traverse`/`clear`
-(on non-ABI3 builds); otherwise it allocates as a plain non-GC object. When
-`traverse` and `clear` are present, the type is GC-tracked on every supported
-Python version, including 3.11 and no-dict classes without managed dicts: it
-installs `tp_traverse`, `tp_clear`, and `tp_free` (`PyObject_GC_Del`) and visits
-the type, the (empty) instance dict, and the payload. ABI3 builds always track
-no-dict classes for GC so deallocation can use `PyObject_GC_Del`; the usual
-payload lifecycle rules still apply (define `deinit` plus `traverse`/`clear`
-when the payload owns Python references; `tp_clear` may run before `deinit`, so
-make `clear` idempotent and `deinit` safe after `clear`).
+(in all builds, including ABI3); otherwise it allocates as a plain non-GC
+object. When `traverse` and `clear` are present, the type is GC-tracked on
+every supported Python version, including 3.11 and no-dict classes without
+managed dicts: it installs `tp_traverse`, `tp_clear`, and `tp_free`
+(`PyObject_GC_Del`) and visits the type, the (empty) instance dict, and the
+payload. ABI3 builds resolve `tp_free` through the stable
+`PyType_GetSlot(type, Py_tp_free)` call, so non-GC no-dict ABI3 classes use
+`PyObject_Free` just like non-ABI3 builds; dict-enabled ABI3 classes remain
+GC-tracked to traverse their inline instance dict. The usual payload lifecycle
+rules still apply (define `deinit` plus `traverse`/`clear` when the payload owns
+Python references; `tp_clear` may run before `deinit`, so make `clear`
+idempotent and `deinit` safe after `clear`).
 
 Payload layout for `.withNoDict()`/`.withSlots()` classes is used consistently
 by `payloadFrom`, `payloadFromOrNull`, `new()`, `newWithPayload()`, direct

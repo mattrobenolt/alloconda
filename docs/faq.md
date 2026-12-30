@@ -117,8 +117,8 @@ Use `.withNoDict()` or its `.withSlots()` alias on `py.Class`/`py.BaseClass`
 to omit the per-instance dictionary. The layout starts payload storage at the
 base object header (no managed-dict preheader or inline dict pointer), rejects
 dynamic attributes like Python `__slots__`, and is GC-tracked only when the
-payload defines `traverse`/`clear` (or on ABI3 builds). See [No-dict
-(slots-only) classes](zig-api.md#no-dict-slots-only-classes) for the
+payload defines `traverse`/`clear` (in all builds, including ABI3). See
+[No-dict (slots-only) classes](zig-api.md#no-dict-slots-only-classes) for the
 `__basicsize__` formula and a high-volume example.
 
 ## How do I publish wheels or generate a release workflow?
@@ -134,7 +134,7 @@ writes a pinned GitHub Actions workflow with a PyPI trusted-publishing job. See
 Yes. Pass `--abi3` to `build`, `wheel`, `wheel-all`, or `develop`, or set
 `abi3 = true` (and optionally `abi3-version = "3.11"`) in `[tool.alloconda]`.
 The minimum ABI3 target is Python 3.11; limited-API caveats are documented in
-[Packaging](build-backend.md#stable-abi-abi3-wheels).
+[ABI3 limitations](build-backend.md#abi3-limitations).
 
 ## Why does `alloconda build` ask for a package directory?
 
