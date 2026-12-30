@@ -310,11 +310,17 @@ pub const has_module_get_def = @hasDecl(c, "PyModule_GetDef");
 pub const has_module_get_state = @hasDecl(c, "PyModule_GetState");
 pub const has_module_exec_slot = @hasDecl(c, "Py_mod_exec") and @hasDecl(c, "PyModuleDef_Slot");
 
-/// Py_mod_multiple_interpreters (Python 3.12+, limited API >= 3.12). alloconda
-/// does not emit this slot by default because shared static caches (class and
-/// exception type references, cached Python modules) are not per-interpreter.
-pub const has_multiple_interpreters_slot = @hasDecl(c, "Py_mod_multiple_interpreters") and
-    @hasDecl(c, "Py_MOD_MULTIPLE_INTERPRETERS_SUPPORTED");
+/// Py_mod_multiple_interpreters (Python 3.12+, limited API >= 3.12).
+///
+/// When the target headers expose the slot and its values, alloconda emits
+/// the slot with `Py_MOD_PER_INTERPRETER_GIL_SUPPORTED` (see module.zig for
+/// the per-interpreter GIL justification). Native Python 3.11 headers and
+/// ABI3 builds with a minimum below 3.12 lack these declarations and omit
+/// the slot.
+pub const has_multiple_interpreters_slot = limitedApiAtLeast(0x030c0000) and
+    @hasDecl(c, "Py_mod_multiple_interpreters") and
+    @hasDecl(c, "Py_MOD_MULTIPLE_INTERPRETERS_SUPPORTED") and
+    @hasDecl(c, "Py_MOD_PER_INTERPRETER_GIL_SUPPORTED");
 
 /// Base object storage layout for types with __dict__ on Python <3.12 and
 /// ABI3 builds.
@@ -537,6 +543,32 @@ pub const PyMem = struct {
 
     pub inline fn free(ptr: *anyopaque) void {
         c.PyMem_Free(ptr);
+    }
+};
+
+/// C API analog: PyInterpreterState_* helpers.
+///
+/// `PyInterpreterState_Get` is part of the stable ABI since Python 3.9 and
+/// `PyInterpreterState_GetDict` since Python 3.8; both are available for all
+/// supported targets (Python 3.11+ and ABI3 >= 3.11).
+pub const PyInterpreterState = struct {
+    /// Borrowed pointer to the current interpreter state. Requires the GIL.
+    ///
+    /// CPython documents that this cannot fail or return null when an
+    /// interpreter is active; the translated signature is optional, so callers
+    /// still handle null defensively.
+    pub inline fn get() ?*c.PyInterpreterState {
+        return c.PyInterpreterState_Get();
+    }
+
+    /// Borrowed per-interpreter dictionary owned by `interp`, or null when
+    /// unavailable. The caller must not decref the returned dictionary; values
+    /// inserted with `PyDict_SetItemString` are owned by the interpreter and
+    /// released when the interpreter state is cleared.
+    pub inline fn getDict(interp: *c.PyInterpreterState) ?*c.PyObject {
+        const raw = c.PyInterpreterState_GetDict(interp);
+        if (raw == null) return null;
+        return @ptrCast(raw);
     }
 };
 
@@ -1088,6 +1120,16 @@ pub const PyDict = struct {
             return null;
         }
         return item;
+    }
+
+    /// Borrowed reference or null for a string key.
+    ///
+    /// `PyDict_GetItemString` suppresses errors and returns null when the key
+    /// is missing; callers must not decref the result.
+    pub inline fn getItemString(obj: *c.PyObject, key: [:0]const u8) ?*c.PyObject {
+        const raw = c.PyDict_GetItemString(obj, @ptrCast(key.ptr));
+        if (raw == null) return null;
+        return @ptrCast(raw);
     }
 
     /// Does not steal references.

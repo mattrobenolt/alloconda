@@ -46,7 +46,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `__loader__` implementing `create_module`/`exec_module`, parent `__package__`
   metadata, a sorted runtime `__all__`, and a module `__dir__`; the root
   extension and children with descendants get an empty `__path__` (matching
-  `spec.submodule_search_locations`) so they act as packages. A process-wide
+  `spec.submodule_search_locations`) so they act as packages. A per-interpreter
   `sys.meta_path` finder makes `importlib.util.find_spec` and
   `importlib.reload` work for child modules, including unloaded descendants of
   lazy children; reload preserves module identity, metadata, and existing
@@ -64,6 +64,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `import parent.child.deep` work before the parent child is populated, and
   later parent population reuses the imported descendant module. Eager
   population remains the default for compatibility.
+- Subinterpreter support and per-interpreter runtime caches
+  ([#82](https://github.com/mattrobenolt/alloconda/issues/82)): class and
+  custom-exception type registries and cached Python modules
+  (`py.builtins()`, `py.typing()`, `py.dataclasses()`, `py.noneType()`, and
+  `types.AsyncGeneratorType` for async-generator checks) now live in
+  per-interpreter storage obtained from `PyInterpreterState_GetDict` instead of
+  process-wide static variables. Submodule runtime state—the definition
+  registry, generation counter, `importlib.machinery.ModuleSpec` class, custom
+  loader/finder types, and finder instance—is also cached per interpreter, so
+  `sys.meta_path` registration, `isSubmoduleLoader`, and lazy/eager population
+  never share Python objects across interpreters. Each interpreter gets
+  isolated type identities and cached references, and CPython releases the
+  references when the interpreter state is cleared. Modules emit the
+  `Py_mod_multiple_interpreters` slot with
+  `Py_MOD_PER_INTERPRETER_GIL_SUPPORTED` when headers expose the slot and
+  value (native Python 3.12+ and ABI3 builds with minimum 3.12+), allowing
+  imports in both shared-GIL and own-GIL subinterpreters (the default
+  `_interpreters`/`_xxsubinterpreters` configuration on Python 3.12+). Native
+  Python 3.11 headers and ABI3 builds with minimum 3.11 omit the slot: native
+  3.11 has no subinterpreter import gate, while ABI3 minimum-3.11 builds are
+  rejected by CPython 3.12+'s default own-GIL subinterpreter configuration
+  (`ImportError: module ... does not support loading in subinterpreters`).
+  Added subinterpreter tests for import, isolated class/exception identities,
+  module state, cached module APIs, submodule specs/finders/lazy loading,
+  re-imports, GC/cleanup, and repeated interpreter teardown, plus updated
+  documentation in `docs/zig-api.md`, `docs/types.md`, `docs/roadmap.md`, and
+  `docs/why-alloconda.md`.
 
 ### Changed
 

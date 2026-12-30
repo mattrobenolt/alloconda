@@ -782,6 +782,32 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .is_tuple = py.function(isTuple, .{ .doc = "Check if object is tuple" }),
     .is_dict = py.function(isDict, .{ .doc = "Check if object is dict" }),
     .is_dataclass = py.function(isDataclass, .{ .doc = "Check if object is a dataclass" }),
+
+    // Per-interpreter cached module APIs and subinterpreter capability
+    .cached_builtins_name = py.function(cachedBuiltinsName, .{
+        .doc = "Return the cached builtins module name for this interpreter",
+    }),
+    .cached_builtins_has_len = py.function(cachedBuiltinsHasLen, .{
+        .doc = "Check whether the cached builtins module exposes len",
+    }),
+    .cached_typing_name = py.function(cachedTypingName, .{
+        .doc = "Return the cached typing module name for this interpreter",
+    }),
+    .cached_typing_has_any = py.function(cachedTypingHasAny, .{
+        .doc = "Check whether the cached typing module exposes Any",
+    }),
+    .cached_dataclasses_name = py.function(cachedDataclassesName, .{
+        .doc = "Return the cached dataclasses module name for this interpreter",
+    }),
+    .cached_none_type_name = py.function(cachedNoneTypeName, .{
+        .doc = "Return the cached type(None) name for this interpreter",
+    }),
+    .cached_unwrap_optional_name = py.function(cachedUnwrapOptionalName, .{
+        .doc = "Return the inner type name of Optional[T] using cached typing/NoneType",
+    }),
+    .multiple_interpreters_slot = py.function(multipleInterpretersSlot, .{
+        .doc = "Return whether this build emits Py_mod_multiple_interpreters",
+    }),
     .obj_is_instance = py.function(
         objIsInstance,
         .{ .doc = "Check Object.isInstance against a runtime Python type", .args = &.{ "obj", "py_type" } },
@@ -2762,6 +2788,45 @@ fn isDict(obj: py.Object) bool {
 
 fn isDataclass(obj: py.Object) !bool {
     return obj.isDataclass();
+}
+
+fn cachedBuiltinsName() !py.OwnedObject {
+    return py.builtins().getAttr("__name__");
+}
+
+fn cachedBuiltinsHasLen() !bool {
+    const value = (try py.builtins().getAttrOrNull("len")) orelse return false;
+    value.deinit();
+    return true;
+}
+
+fn cachedTypingName() !py.OwnedObject {
+    return py.typing().getAttr("__name__");
+}
+
+fn cachedTypingHasAny() !bool {
+    const value = (try py.typing().getAttrOrNull("Any")) orelse return false;
+    value.deinit();
+    return true;
+}
+
+fn cachedDataclassesName() !py.OwnedObject {
+    return py.dataclasses().getAttr("__name__");
+}
+
+fn cachedNoneTypeName() !py.OwnedObject {
+    return py.noneType().getAttr("__name__");
+}
+
+fn cachedUnwrapOptionalName(obj: py.Object) !?py.OwnedObject {
+    const inner = (try py.unwrapOptional(obj)) orelse return null;
+    defer inner.deinit();
+    const name = try inner.getAttr("__name__");
+    return name;
+}
+
+fn multipleInterpretersSlot() bool {
+    return py.ffi.has_multiple_interpreters_slot;
 }
 
 fn objIsInstance(obj: py.Object, py_type: py.Object) !bool {

@@ -199,13 +199,47 @@ fn moduleExec(module_obj_raw: ?*c.PyObject) callconv(.c) c_int {
     return 0;
 }
 
-// No Py_mod_multiple_interpreters slot: alloconda keeps shared static caches
-// (class/exception type references and cached Python modules), so Python
-// 3.12+ rejects subinterpreter imports instead of sharing unsafe state.
-const module_slots: [2]c.PyModuleDef_Slot = .{
-    .{ .slot = c.Py_mod_exec, .value = @ptrCast(@constCast(&moduleExec)) },
-    .{ .slot = 0, .value = null },
-};
+fn moduleSlotCount() usize {
+    return if (ffi.has_multiple_interpreters_slot) 3 else 2;
+}
+
+fn multipleInterpretersSlotValue() ?*anyopaque {
+    return @ptrCast(c.Py_MOD_PER_INTERPRETER_GIL_SUPPORTED);
+}
+
+/// PEP 489 slots shared by every alloconda module.
+///
+/// Python 3.12+ and ABI3 builds targeting >= 3.12 expose
+/// `Py_mod_multiple_interpreters`; alloconda reports
+/// `Py_MOD_PER_INTERPRETER_GIL_SUPPORTED`. After moving all Python object
+/// caches and class/exception type registries into `PyInterpreterState_GetDict`,
+/// alloconda's runtime has no mutable process-global state: comptime module
+/// definitions, method/type slots, and metadata are read-only, each
+/// interpreter creates independent heap types, and teardown of the
+/// per-interpreter dictionary releases cached references. Subinterpreters with
+/// their own GIL can therefore import alloconda modules (Python 3.12+'s
+/// default `_interpreters`/`_xxsubinterpreters` configuration uses an own
+/// GIL). Native Python 3.11 headers and ABI3 builds with a minimum below 3.12
+/// lack the slot constants and omit the slot; see docs/zig-api.md for the
+/// resulting behavior.
+fn moduleSlots() [moduleSlotCount()]c.PyModuleDef_Slot {
+    if (comptime ffi.has_multiple_interpreters_slot) {
+        return .{
+            .{ .slot = c.Py_mod_exec, .value = @ptrCast(@constCast(&moduleExec)) },
+            .{
+                .slot = c.Py_mod_multiple_interpreters,
+                .value = multipleInterpretersSlotValue(),
+            },
+            .{ .slot = 0, .value = null },
+        };
+    }
+    return .{
+        .{ .slot = c.Py_mod_exec, .value = @ptrCast(@constCast(&moduleExec)) },
+        .{ .slot = 0, .value = null },
+    };
+}
+
+const module_slots = moduleSlots();
 
 /// Mutable storage for a module definition passed to `PyModuleDef_Init`.
 ///
@@ -394,7 +428,7 @@ pub const Module = struct {
         var generation: u64 = 0;
         if (self.submodules) |submodule_list| {
             if (submodule_list.len > 0) {
-                generation = nextSubmoduleGeneration();
+                generation = try nextSubmoduleGeneration();
                 try ensureSubmoduleRuntime();
                 try ensureRootModulePath(module_obj);
                 try purgeSubmoduleEntries(runtime_name, submodule_list);
@@ -779,17 +813,66 @@ const RegisteredSubmodule = struct {
     generation: u64,
 };
 
-var submodule_definitions: ?*c.PyObject = null;
-var submodule_generation_counter: u64 = 0;
-var module_spec_class: ?*c.PyObject = null;
-var submodule_loader_type: ?*c.PyObject = null;
-var submodule_finder_type: ?*c.PyObject = null;
-var submodule_finder_instance: ?*c.PyObject = null;
+// Submodule runtime state is per-interpreter: definition registries, generation
+// counters, spec/loader/finder types, and the meta-path finder instance are
+// cached in the current interpreter's `PyInterpreterState_GetDict` dictionary.
+// CPython owns those references and releases them when the interpreter is torn
+// down, so no Python object is shared between interpreters. Keys are
+// namespaced with the runtime address of a non-exported function so separately
+// compiled alloconda extensions sharing an interpreter do not collide.
 
-fn nextSubmoduleGeneration() u64 {
-    submodule_generation_counter +%= 1;
-    if (submodule_generation_counter == 0) submodule_generation_counter = 1;
-    return submodule_generation_counter;
+fn submoduleStateKeyAnchor() callconv(.c) void {}
+
+fn submoduleStateKey(buf: []u8, comptime suffix: []const u8) [:0]const u8 {
+    return mem.printSentinel(
+        buf,
+        "__alloconda__.{x}.submodule.{s}",
+        .{ @intFromPtr(&submoduleStateKeyAnchor), suffix },
+        0,
+    ) catch unreachable;
+}
+
+fn submoduleInterpreterDict() ?*c.PyObject {
+    const interp = ffi.PyInterpreterState.get() orelse return null;
+    return ffi.PyInterpreterState.getDict(interp);
+}
+
+fn submoduleInterpreterDictOrRaise() PyError!*c.PyObject {
+    return submoduleInterpreterDict() orelse
+        return raise(.RuntimeError, "current interpreter does not expose a per-interpreter dictionary");
+}
+
+/// Borrowed cached object for `suffix` in the current interpreter, or null.
+fn getCachedSubmoduleObject(comptime suffix: []const u8) ?*c.PyObject {
+    const dict = submoduleInterpreterDict() orelse return null;
+    var buf: [128]u8 = undefined;
+    const key = submoduleStateKey(&buf, suffix);
+    return PyDict.getItemString(dict, key);
+}
+
+/// Store `value` in the current interpreter's dictionary under `suffix`; the
+/// interpreter dictionary takes its own reference and releases it at teardown.
+fn setCachedSubmoduleObject(comptime suffix: []const u8, value: *c.PyObject) PyError!void {
+    const dict = try submoduleInterpreterDictOrRaise();
+    var buf: [128]u8 = undefined;
+    const key = submoduleStateKey(&buf, suffix);
+    try PyDict.setItemString(dict, key, value);
+}
+
+fn nextSubmoduleGeneration() PyError!u64 {
+    const dict = try submoduleInterpreterDictOrRaise();
+    var buf: [128]u8 = undefined;
+    const key = submoduleStateKey(&buf, "generation");
+    var current: u64 = 0;
+    if (PyDict.getItemString(dict, key)) |raw| {
+        current = try PyLong.asUnsignedLongLong(raw);
+    }
+    var next = current +% 1;
+    if (next == 0) next = 1;
+    const next_obj = try PyLong.fromUnsignedLongLong(next);
+    defer PyObject.decRef(next_obj);
+    try PyDict.setItemString(dict, key, next_obj);
+    return next;
 }
 
 fn childModuleHasSubmodules(module_def: *const Module) bool {
@@ -1029,12 +1112,15 @@ fn applySubmoduleMetadata(
     try setSubmoduleHooks(module_obj, module_def.lazy);
 }
 
+/// Return a borrowed reference to `importlib.machinery.ModuleSpec` cached in
+/// the current interpreter.
 fn moduleSpecClass() PyError!*c.PyObject {
-    if (module_spec_class) |cls| return cls;
+    if (getCachedSubmoduleObject("module_spec_class")) |cls| return cls;
     const machinery = try PyImport.importModule("importlib.machinery");
     defer PyObject.decRef(machinery);
     const cls = try PyObject.getAttrString(machinery, cstr("ModuleSpec"));
-    module_spec_class = cls;
+    defer PyObject.decRef(cls);
+    try setCachedSubmoduleObject("module_spec_class", cls);
     return cls;
 }
 
@@ -1080,8 +1166,10 @@ fn registerVirtualSubclass(
     PyObject.decRef(result);
 }
 
+/// Return a borrowed reference to the current interpreter's submodule loader
+/// heap type, creating and registering it on first use.
 fn ensureSubmoduleLoaderType() PyError!*c.PyObject {
-    if (submodule_loader_type) |type_obj| return type_obj;
+    if (getCachedSubmoduleObject("loader_type")) |type_obj| return type_obj;
     var spec: c.PyType_Spec = .{
         .name = @ptrCast(cstr("alloconda._SubmoduleLoader").ptr),
         .basicsize = @intCast(@sizeOf(SubmoduleLoaderObject)),
@@ -1092,12 +1180,15 @@ fn ensureSubmoduleLoaderType() PyError!*c.PyObject {
     const type_obj = try PyType.fromSpec(&spec);
     errdefer PyObject.decRef(type_obj);
     try registerVirtualSubclass(cstr("Loader"), type_obj);
-    submodule_loader_type = type_obj;
+    try setCachedSubmoduleObject("loader_type", type_obj);
+    PyObject.decRef(type_obj);
     return type_obj;
 }
 
+/// Return a borrowed reference to the current interpreter's submodule finder
+/// heap type, creating and registering it on first use.
 fn ensureSubmoduleFinderType() PyError!*c.PyObject {
-    if (submodule_finder_type) |type_obj| return type_obj;
+    if (getCachedSubmoduleObject("finder_type")) |type_obj| return type_obj;
     var spec: c.PyType_Spec = .{
         .name = @ptrCast(cstr("alloconda._SubmoduleFinder").ptr),
         .basicsize = @intCast(@sizeOf(c.PyObject)),
@@ -1108,7 +1199,8 @@ fn ensureSubmoduleFinderType() PyError!*c.PyObject {
     const type_obj = try PyType.fromSpec(&spec);
     errdefer PyObject.decRef(type_obj);
     try registerVirtualSubclass(cstr("MetaPathFinder"), type_obj);
-    submodule_finder_type = type_obj;
+    try setCachedSubmoduleObject("finder_type", type_obj);
+    PyObject.decRef(type_obj);
     return type_obj;
 }
 
@@ -1122,8 +1214,10 @@ fn createSubmoduleLoader(module_def: *const Module, generation: u64) PyError!*c.
     return raw_obj;
 }
 
+/// Check `obj` against the current interpreter's loader type. Never compare
+/// against a type cached in another interpreter.
 fn isSubmoduleLoader(obj: *c.PyObject) bool {
-    const type_obj = submodule_loader_type orelse return false;
+    const type_obj = getCachedSubmoduleObject("loader_type") orelse return false;
     const type_ptr: *c.PyTypeObject = @ptrCast(type_obj);
     return c.PyObject_TypeCheck(obj, type_ptr) != 0;
 }
@@ -1292,16 +1386,25 @@ fn purgeSubmoduleEntries(
     }
 }
 
+/// Return the current interpreter's submodule definition registry, creating
+/// it when `create` is true. The returned dictionary is borrowed from the
+/// interpreter dictionary.
+fn submoduleDefinitions(create: bool) PyError!?*c.PyObject {
+    if (getCachedSubmoduleObject("definitions")) |dict| return dict;
+    if (!create) return null;
+    const created = try PyDict.new();
+    errdefer PyObject.decRef(created);
+    try setCachedSubmoduleObject("definitions", created);
+    PyObject.decRef(created);
+    return created;
+}
+
 fn registerSubmoduleDefinition(
     full_name: []const u8,
     module_def: *const Module,
     generation: u64,
 ) PyError!void {
-    const dict = if (submodule_definitions) |existing| existing else blk: {
-        const created = try PyDict.new();
-        submodule_definitions = created;
-        break :blk created;
-    };
+    const dict = (try submoduleDefinitions(true)).?;
     const key = try PyUnicode.fromSlice(full_name);
     defer PyObject.decRef(key);
     const capsule = c.PyCapsule_New(
@@ -1339,7 +1442,7 @@ fn registerSubmoduleDefinitions(
 }
 
 fn lookupSubmoduleDefinition(name: []const u8) PyError!?RegisteredSubmodule {
-    const dict = submodule_definitions orelse return null;
+    const dict = (try submoduleDefinitions(false)) orelse return null;
     const key = try PyUnicode.fromSlice(name);
     defer PyObject.decRef(key);
     const value = (try PyDict.getItemWithError(dict, key)) orelse return null;
@@ -1376,11 +1479,15 @@ fn installMetaPathFinder(finder: *c.PyObject) PyError!void {
     try PyList.insert(meta_path, 0, finder);
 }
 
+/// Return a borrowed reference to the current interpreter's finder instance,
+/// creating and caching it on first use.
 fn ensureSubmoduleFinderInstance() PyError!*c.PyObject {
-    if (submodule_finder_instance) |finder| return finder;
+    if (getCachedSubmoduleObject("finder_instance")) |finder| return finder;
     const type_obj = try ensureSubmoduleFinderType();
     const finder = try PyObject.callNoArgs(type_obj);
-    submodule_finder_instance = finder;
+    errdefer PyObject.decRef(finder);
+    try setCachedSubmoduleObject("finder_instance", finder);
+    PyObject.decRef(finder);
     return finder;
 }
 
@@ -1801,7 +1908,7 @@ const PyClass = struct {
     doc: ?[:0]const u8,
     is_basetype: bool = false,
     no_dict: bool = false,
-    type_ref: ?*?*c.PyTypeObject = null,
+    definition_key: u64 = 0,
     payload: ?PayloadInfo = null,
 
     fn create(self: *const PyClass) PyError!*c.PyObject {
@@ -1818,11 +1925,9 @@ const PyClass = struct {
 
     fn addToModule(self: *const PyClass, module_obj: *c.PyObject, module_name: []const u8) PyError!void {
         const type_obj = try self.create();
-        var owns_ref = true;
-        errdefer if (owns_ref) PyObject.decRef(type_obj);
+        errdefer PyObject.decRef(type_obj);
 
         try setTypeModule(type_obj, module_name);
-        if (self.type_ref) |slot| slot.* = @ptrCast(type_obj);
 
         // For Python <3.12, we need to set tp_dictoffset manually after type
         // creation for dict-enabled classes. The slot API doesn't support
@@ -1848,8 +1953,11 @@ const PyClass = struct {
                 // If creating the string fails, we silently leave __doc__ as None.
             }
         }
-        try PyModule.addObject(module_obj, self.attr_name, type_obj);
-        owns_ref = false;
+        try PyModule.addObjectRef(module_obj, self.attr_name, type_obj);
+        try py_types.registerType(self.definition_key, type_obj);
+        // The module and the per-interpreter registry each own a reference;
+        // release the temporary new reference from PyType_FromSpec.
+        PyObject.decRef(type_obj);
     }
 
     fn classFlags(self: *const PyClass) c_uint {
@@ -1892,9 +2000,10 @@ fn ClassImpl(
 ) type {
     const layout = comptime layoutFor(base);
     return struct {
-        var type_ref: ?*c.PyTypeObject = null;
+        const Self = @This();
+        const definition_key: u64 = py_types.definitionKey(Self);
 
-        pub const class: PyClass = finalizeClass(Payload, base, methods, &type_ref);
+        pub const class: PyClass = finalizeClass(Payload, base, methods, definition_key);
         /// Comptime metadata used to render this class in Python stubs.
         pub const stub_class: stubgen.Class = stubgen.buildClass(base.attr_name, base.doc, methods);
 
@@ -1936,13 +2045,14 @@ fn ClassImpl(
         /// Create a new instance of this class via PyType_GenericNew.
         /// Payload `init` hooks run for payloads that define one.
         pub fn new() PyError!OwnedObject {
-            const type_ptr = type_ref.?;
+            const type_obj = try registeredType();
+            defer PyObject.decRef(@ptrCast(@alignCast(type_obj)));
             if (comptime Payload != void and payloadHooks(Payload).init) {
-                const obj = PayloadRuntime(Payload, layout).new(type_ptr, null, null) orelse
+                const obj = PayloadRuntime(Payload, layout).new(type_obj, null, null) orelse
                     return error.PythonError;
                 return .owned(obj);
             }
-            const obj = typeNewImpl(layout, type_ptr, null, null) orelse return error.PythonError;
+            const obj = typeNewImpl(layout, type_obj, null, null) orelse return error.PythonError;
             return .owned(obj);
         }
 
@@ -1958,8 +2068,9 @@ fn ClassImpl(
         }
 
         fn rawNew() PyError!OwnedObject {
-            const type_ptr = type_ref.?;
-            const obj = typeNewImpl(layout, type_ptr, null, null) orelse return error.PythonError;
+            const type_obj = try registeredType();
+            defer PyObject.decRef(@ptrCast(@alignCast(type_obj)));
+            const obj = typeNewImpl(layout, type_obj, null, null) orelse return error.PythonError;
             return .owned(obj);
         }
 
@@ -1975,7 +2086,9 @@ fn ClassImpl(
 
         /// Return true if `obj` is an instance of this class or a subclass.
         pub fn isInstance(obj: Object) bool {
-            const type_ptr = type_ref orelse return false;
+            const type_obj = py_types.registeredType(definition_key) orelse return false;
+            defer PyObject.decRef(@ptrCast(@alignCast(type_obj)));
+            const type_ptr: *c.PyTypeObject = @ptrCast(type_obj);
             return PyType.isSubtype(obj.ptr, type_ptr);
         }
 
@@ -1997,7 +2110,9 @@ fn ClassImpl(
         }
 
         fn fromPyInner(obj: Object, comptime exact: bool) PyError!Ref {
-            const type_ptr = type_ref.?;
+            const type_obj = try registeredType();
+            defer PyObject.decRef(@ptrCast(@alignCast(type_obj)));
+            const type_ptr: *c.PyTypeObject = @ptrCast(type_obj);
             const matches = if (exact)
                 PyType.isExact(obj.ptr, type_ptr)
             else
@@ -2007,6 +2122,16 @@ fn ClassImpl(
                 .{base.attr_name[0..base.attr_name.len]},
             ));
             return .{ .obj = .borrowed(obj.ptr) };
+        }
+
+        fn registeredType() PyError!*c.PyTypeObject {
+            const raw = py_types.registeredType(definition_key) orelse
+                return errors.raiseFmt(
+                    .RuntimeError,
+                    "class {s} is not registered; add it with Module.withTypes",
+                    .{base.attr_name[0..base.attr_name.len]},
+                );
+            return @ptrCast(raw);
         }
 
         fn payloadPtr(obj: *c.PyObject) *Payload {
@@ -2475,7 +2600,7 @@ fn finalizeClass(
     comptime Payload: type,
     comptime base: PyClass,
     comptime methods: anytype,
-    ref: *?*c.PyTypeObject,
+    definition_key: u64,
 ) PyClass {
     const layout = comptime layoutFor(base);
     const hooks = comptime payloadHooks(Payload);
@@ -2504,7 +2629,7 @@ fn finalizeClass(
         break :blk next;
     };
     var result = assembled;
-    result.type_ref = ref;
+    result.definition_key = definition_key;
     return result;
 }
 
@@ -3751,6 +3876,21 @@ fn setTypeModule(type_obj: *c.PyObject, module_name: []const u8) PyError!void {
     try PyObject.setAttrString(type_obj, cstr("__module__"), mod_obj);
 }
 
+test "module slots include multiple interpreter support when headers expose it" {
+    const slots = moduleSlots();
+    if (comptime ffi.has_multiple_interpreters_slot) {
+        try std.testing.expectEqual(@as(usize, 3), slots.len);
+        try std.testing.expectEqual(@as(c_int, c.Py_mod_exec), slots[0].slot);
+        try std.testing.expectEqual(@as(c_int, c.Py_mod_multiple_interpreters), slots[1].slot);
+        try std.testing.expectEqual(multipleInterpretersSlotValue(), slots[1].value);
+        try std.testing.expectEqual(@as(c_int, 0), slots[2].slot);
+    } else {
+        try std.testing.expectEqual(@as(usize, 2), slots.len);
+        try std.testing.expectEqual(@as(c_int, c.Py_mod_exec), slots[0].slot);
+        try std.testing.expectEqual(@as(c_int, 0), slots[1].slot);
+    }
+}
+
 test "traverse hook forms validate for payloads and module state" {
     const Raw = struct {
         const Self = @This();
@@ -3815,17 +3955,17 @@ test "callTraverseHook maps bool and error results to visit status" {
     };
     const BoolFail = struct {
         const Self = @This();
-        var result: bool = false;
-        fn traverse(_: *Self, _: Visitor) bool {
-            return result;
+        result: bool = false,
+        fn traverse(self: *Self, _: Visitor) bool {
+            return self.result;
         }
         fn clear(_: *Self) void {}
     };
     const ErrorFail = struct {
         const Self = @This();
-        var should_fail: bool = false;
-        fn traverse(_: *Self, _: Visitor) py_types.VisitError!void {
-            if (should_fail) return error.VisitFailed;
+        should_fail: bool = false,
+        fn traverse(self: *Self, _: Visitor) py_types.VisitError!void {
+            if (self.should_fail) return error.VisitFailed;
         }
         fn clear(_: *Self) void {}
     };
@@ -3836,25 +3976,23 @@ test "callTraverseHook maps bool and error results to visit status" {
         callTraverseHook(RawFail, .raw, &raw_state, null, null),
     );
 
-    var bool_state: BoolFail = .{};
-    BoolFail.result = false;
+    var bool_state: BoolFail = .{ .result = false };
     try std.testing.expectEqual(
         @as(c_int, 1),
         callTraverseHook(BoolFail, .visitor_bool, &bool_state, null, null),
     );
-    BoolFail.result = true;
+    bool_state.result = true;
     try std.testing.expectEqual(
         @as(c_int, 0),
         callTraverseHook(BoolFail, .visitor_bool, &bool_state, null, null),
     );
 
-    var err_state: ErrorFail = .{};
-    ErrorFail.should_fail = false;
+    var err_state: ErrorFail = .{ .should_fail = false };
     try std.testing.expectEqual(
         @as(c_int, 0),
         callTraverseHook(ErrorFail, .visitor_error, &err_state, null, null),
     );
-    ErrorFail.should_fail = true;
+    err_state.should_fail = true;
     try std.testing.expectEqual(
         @as(c_int, 1),
         callTraverseHook(ErrorFail, .visitor_error, &err_state, null, null),

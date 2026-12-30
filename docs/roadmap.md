@@ -16,13 +16,13 @@ complete:
 - Zig 0.17 is the minimum Zig version, and the examples and test matrices cover
   Python 3.11 through 3.15 extension targets. The `alloconda` CLI and build
   backend require Python 3.14+.
-- The binding library covers modules and nested submodules, functions and
-  methods, classes and base classes, slot methods (including async protocol
-  slots and `Py_am_send`), property descriptors, inline payload storage with
-  lifecycle/GC hooks, no-dict/slots-only classes, buffer protocol slots,
-  wrappers for common Python objects (including async generator interop),
-  richer conversions, Python memory allocators, error mapping, and typed IO
-  adapters.
+- The binding library covers modules and nested submodules, subinterpreters
+  (per-interpreter class/exception/module caches), functions and methods,
+  classes and base classes, slot methods (including async protocol slots and
+  `Py_am_send`), property descriptors, inline payload storage with lifecycle/GC
+  hooks, no-dict/slots-only classes, buffer protocol slots, wrappers for common
+  Python objects (including async generator interop), richer conversions,
+  Python memory allocators, error mapping, and typed IO adapters.
 - Method call handling covers default argument values (`py.default` /
   `.defaults`) including bytes, enum, and tuple literals, positional-only (`/`)
   and keyword-only (`*`) markers, `*args`/`**kwargs` capture, struct-based
@@ -71,9 +71,10 @@ complete:
   ([#59](https://github.com/mattrobenolt/alloconda/issues/59)), async
   generators and `Py_am_send` ([#80](https://github.com/mattrobenolt/alloconda/issues/80)),
   explicit asyncio integration without a built-in runtime
-  ([#81](https://github.com/mattrobenolt/alloconda/issues/81)), and nested
-  submodules ([#27](https://github.com/mattrobenolt/alloconda/issues/27)) have
-  landed.
+  ([#81](https://github.com/mattrobenolt/alloconda/issues/81)), nested
+  submodules ([#27](https://github.com/mattrobenolt/alloconda/issues/27)),
+  and subinterpreter support
+  ([#82](https://github.com/mattrobenolt/alloconda/issues/82)) have landed.
 - The CLI covers scaffolding (`init`/`new`), builds, editable installs, single
   wheels, cross-compiled wheel matrices, source distributions (`sdist`),
   publishing (`publish`/`generate-ci`), inspection with wheel validation
@@ -174,14 +175,19 @@ dependency caching, and the post-0.1.0 additions. Async support
 landed, with alloconda staying protocol/plumbing only (no built-in event loop
 or async runtime). Lazy submodules and import specs
 ([#83](https://github.com/mattrobenolt/alloconda/issues/83)) are implemented:
-child modules now carry specs/loaders/`__path__` and opt-in `.lazy()` deferred
-population. The ABI3 limited-API reduction work tracked in
+child modules carry specs/loaders/`__path__` and opt-in `.lazy()` deferred
+population. Subinterpreter support
+([#82](https://github.com/mattrobenolt/alloconda/issues/82)) is implemented:
+class/exception type registries, cached Python modules, and submodule runtime
+state live in per-interpreter storage, and modules emit
+`Py_mod_multiple_interpreters` when headers expose the slot. The ABI3
+limited-API reduction work tracked in
 [#85](https://github.com/mattrobenolt/alloconda/issues/85) is complete, with
 the remaining caveats inherent to the limited API and documented in
-[Packaging](build-backend.md#abi3-limitations). The remaining open issues are
-subinterpreters ([#82](https://github.com/mattrobenolt/alloconda/issues/82))
-and Windows ([#84](https://github.com/mattrobenolt/alloconda/issues/84)); they
-are triageable in the issue tracker, not silently prioritized commitments.
+[Packaging](build-backend.md#abi3-limitations). Windows
+([#84](https://github.com/mattrobenolt/alloconda/issues/84)) remains the open
+issue requiring separate evaluation; it is triageable in the issue tracker,
+not a silently prioritized commitment.
 
 ## Milestone 0.1.2 (shipped 2026-12-24)
 
@@ -313,24 +319,46 @@ The `0.1.0` release met these exit criteria:
 
 ## After 0.1.2 (pre-1.0.0)
 
-Async support ([#80](https://github.com/mattrobenolt/alloconda/issues/80),
-[#81](https://github.com/mattrobenolt/alloconda/issues/81)) is no longer a gap:
-`Py_am_send`, async generator plumbing (`py.AsyncGenerator` /
-`Object.isAsyncGenerator`), and direct `PyIter_Send` helpers have landed, and
-alloconda explicitly remains protocol/plumbing only—no built-in event loop or
-async runtime—with asyncio integration documented and tested through normal
-Python calls. The remaining gaps below are tracked as open GitHub issues rather
-than silently prioritized commitments; triage and priority follow adoption,
+Post-`0.1.2` work that has landed:
+
+- Async support ([#80](https://github.com/mattrobenolt/alloconda/issues/80),
+  [#81](https://github.com/mattrobenolt/alloconda/issues/81)): `Py_am_send`,
+  async generator plumbing (`py.AsyncGenerator` /
+  `Object.isAsyncGenerator`), and direct `PyIter_Send` helpers have landed,
+  and alloconda explicitly remains protocol/plumbing only—no built-in event
+  loop or async runtime—with asyncio integration documented and tested through
+  normal Python calls.
+- Subinterpreters ([#82](https://github.com/mattrobenolt/alloconda/issues/82)):
+  class/exception type registries, cached Python modules (`py.builtins()`,
+  `py.typing()`, `py.dataclasses()`, `py.noneType()`, and
+  `types.AsyncGeneratorType`), and submodule runtime state (the definition
+  registry, generation counter, `ModuleSpec` class, loader/finder heap types,
+  and finder instance) live in per-interpreter storage via
+  `PyInterpreterState_GetDict`, so each interpreter has isolated type
+  identities, submodule specs/finder/lazy behavior, and caches that CPython
+  releases at interpreter teardown. Modules emit
+  `Py_mod_multiple_interpreters` with `Py_MOD_PER_INTERPRETER_GIL_SUPPORTED`
+  when headers expose the slot/value (native Python 3.12+ and ABI3 builds
+  with minimum 3.12+), supporting both shared-GIL and own-GIL subinterpreters
+  (the default `_interpreters`/`_xxsubinterpreters` configuration on Python
+  3.12+). Native Python 3.11 headers omit the slot (CPython 3.11 has no import
+  gate and subinterpreter imports work with per-interpreter state); ABI3
+  builds with minimum 3.11 also omit the slot and are rejected by CPython
+  3.12+'s default own-GIL subinterpreter check—use `--abi3-version 3.12` or
+  newer to enable subinterpreter imports in ABI3 builds. See
+  [Module state and cleanup](zig-api.md#module-state-and-cleanup).
+- Lazy submodules and import specs ([#83](https://github.com/mattrobenolt/alloconda/issues/83)):
+  every child module now exposes an `importlib.machinery.ModuleSpec`, custom
+  loader, `__package__`/`__path__` package metadata, `__all__`/`__dir__`,
+  finder-backed `importlib.util.find_spec` and `importlib.reload`, and opt-in
+  `.lazy()` deferred population through PEP 562 module `__getattr__` with
+  import-system-compatible access to descendants. Submodule runtime caches
+  are per-interpreter alongside [#82](https://github.com/mattrobenolt/alloconda/issues/82).
+
+The remaining gaps below are tracked as open GitHub issues rather than
+silently prioritized commitments; triage and priority follow adoption,
 feedback, and the issue tracker:
 
-- Subinterpreters: modules use PEP 489 multi-phase initialization and support
-  opt-in per-module state/cleanup, but alloconda does not emit a
-  `Py_mod_multiple_interpreters` slot because static class/exception/module
-  caches remain process-wide; CPython 3.12+ rejects subinterpreter imports.
-  Support is tracked in
-  [#82](https://github.com/mattrobenolt/alloconda/issues/82), following up on
-  the [#12](https://github.com/mattrobenolt/alloconda/issues/12)
-  module-initialization scope.
 - Windows: not supported; the toolkit targets macOS and Linux (manylinux and
   musllinux) only. Evaluating and restoring Windows support is tracked in
   [#84](https://github.com/mattrobenolt/alloconda/issues/84).
@@ -348,13 +376,6 @@ feedback, and the issue tracker:
   [Packaging](build-backend.md#abi3-limitations).
 - Adoption and feedback: adoption is early compared with PyO3 and maturin, and
   post-0.1.2 priorities follow consumer feedback and issues.
-
-Lazy submodules and import specs ([#83](https://github.com/mattrobenolt/alloconda/issues/83))
-landed as well: every child module now exposes an `importlib.machinery.ModuleSpec`,
-custom loader, `__package__`/`__path__` package metadata, `__all__`/`__dir__`,
-finder-backed `importlib.util.find_spec` and `importlib.reload`, and opt-in
-`.lazy()` deferred population through PEP 562 module `__getattr__` with
-import-system-compatible access to descendants.
 
 Operational and CLI follow-ups from the `0.1.0` new-user-experience walkthrough
 are also resolved: avoiding duplicate editable re-sync after `alloconda develop`

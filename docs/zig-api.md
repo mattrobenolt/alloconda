@@ -36,6 +36,10 @@ generated `PyInit_<name>` entry point calls `PyModuleDef_Init` to return the
 module definition object, and alloconda installs a `Py_mod_exec` slot that
 runs per-module initialization and registers attributes, exceptions, types, and
 submodules on each import. Modules without `.withState` use `m_size = 0`.
+When the target headers expose `Py_mod_multiple_interpreters` (Python 3.12+
+and ABI3 builds with minimum 3.12+), the definition also advertises
+`Py_MOD_PER_INTERPRETER_GIL_SUPPORTED`; see
+[Module state and cleanup](#module-state-and-cleanup).
 
 ## Module attributes
 
@@ -164,14 +168,45 @@ its state instead of re-running `exec`; removing the module from `sys.modules`
 and importing again creates a fresh module and state, and the old module's
 cleanup hooks run when it is collected.
 
-Alloconda does not emit a `Py_mod_multiple_interpreters` slot. On Python
-3.12+, CPython therefore refuses loading alloconda modules in subinterpreters
-(`ImportError: module ... does not support loading in subinterpreters`) rather
-than sharing unsafe process-wide caches. State hooks themselves are
-per-module, but alloconda still keeps static class/exception type references
-and cached Python modules, so subinterpreter support is not claimed
-([#82](https://github.com/mattrobenolt/alloconda/issues/82)). Python 3.11 has
-no `Py_mod_multiple_interpreters` gating slot.
+### Subinterpreter support
+
+Alloconda supports importing modules in subinterpreters
+([#82](https://github.com/mattrobenolt/alloconda/issues/82)). The runtime keeps
+no mutable process-global state: per-definition class and exception type
+registries, cached Python modules (`py.builtins()`, `py.typing()`,
+`py.dataclasses()`, `py.noneType()`, and `types.AsyncGeneratorType`), and
+submodule runtime state (the definition registry, generation counter,
+cached `importlib.machinery.ModuleSpec` class, per-interpreter custom
+loader/finder heap types, and finder instance) are stored in the current
+interpreter's dictionary obtained from `PyInterpreterState_GetDict` (a borrowed
+reference owned by the interpreter, cleared when the interpreter is torn down).
+Comptime module definitions, method tables, type slots, and metadata are
+read-only and shared, while every interpreter creates its own heap types and
+module objects, so class and exception identities, module state, submodule
+specs/loaders/finder, lazy population, and cached module references are
+isolated per interpreter. `isSubmoduleLoader` and submodule lookup paths use
+the current interpreter's cached loader type and registry, and `sys.meta_path`
+receives a finder instance owned by that interpreter.
+
+When headers expose `Py_mod_multiple_interpreters` (native Python 3.12+ and
+ABI3 builds with minimum 3.12+), alloconda emits the slot with
+`Py_MOD_PER_INTERPRETER_GIL_SUPPORTED`. This allows imports both in
+subinterpreters sharing the main GIL and in subinterpreters with their own GIL
+(the default `_interpreters`/`_xxsubinterpreters` configuration on Python
+3.12+). Extension code built on alloconda must still avoid its own mutable
+static Python state to be safe with per-interpreter GIL and interpreter
+teardown; CPython also documents the GIL-state APIs used by `py.Gil.acquire()`
+as generally not compatible with subinterpreters.
+
+Native Python 3.11 headers do not define `Py_mod_multiple_interpreters`; the
+slot is omitted. CPython 3.11 has no subinterpreter import gate, so alloconda
+modules can still be imported in Python 3.11 subinterpreters (with the same
+per-interpreter state isolation). ABI3 builds with minimum Python 3.11 also
+omit the slot because the limited API hides the 3.12 slot value declarations;
+on CPython 3.12+ the default own-GIL subinterpreter configuration rejects such a
+build (`ImportError: module ... does not support loading in subinterpreters`).
+ABI3 builds with minimum 3.12 or newer emit the slot and support
+subinterpreter imports on Python 3.12+.
 
 ## Nested modules (submodules)
 
@@ -273,17 +308,19 @@ static API of lazy children because the comptime definition is unchanged.
   exceptions work in the normal import flow. Repeated imports return the same
   module objects, and the parent attribute plus `sys.modules` entries keep
   children alive across garbage collection.
-- A process-wide `sys.meta_path` finder is installed when a module with
-  submodules is imported. It answers `importlib.util.find_spec` for registered
-  descendants, including unloaded descendants of an unpopulated lazy child,
-  and makes `importlib.reload` work for child modules. Reload preserves the
-  module identity, spec, `__package__`, `__path__`, and already-created native
-  class/exception objects instead of recreating them; it is idempotent for
-  already-populated modules. Reloading an unpopulated lazy child leaves it
-  lazy. Removing a child from `sys.modules` and importing it again creates a
-  fresh child module through the finder and rebinds the parent attribute;
-  removing the parent from `sys.modules` and importing it again purges stale
-  child entries and creates fresh children.
+- A per-interpreter `sys.meta_path` finder is installed when a module with
+  submodules is imported. Each interpreter gets its own finder instance,
+  loader/finder heap types, `ModuleSpec` class cache, and definition registry,
+  all released when the interpreter is torn down. The finder answers
+  `importlib.util.find_spec` for registered descendants, including unloaded
+  descendants of an unpopulated lazy child, and makes `importlib.reload` work
+  for child modules. Reload preserves the module identity, spec, `__package__`,
+  `__path__`, and already-created native class/exception objects instead of
+  recreating them; it is idempotent for already-populated modules. Reloading an
+  unpopulated lazy child leaves it lazy. Removing a child from `sys.modules`
+  and importing it again creates a fresh child module through the finder and
+  rebinds the parent attribute; removing the parent from `sys.modules` and
+  importing it again purges stale child entries and creates fresh children.
 
 ### Lazy submodules
 
@@ -335,7 +372,7 @@ limitations:
 - Submodules are plain `PyModule_New` module objects, not separate PEP 489
   definitions, so they do not have their own `ModuleState` storage or
   `withState` hooks. The parent module's state hooks and subinterpreter
-  limitations are described in
+  support are described in
   [Module state and cleanup](#module-state-and-cleanup).
 - Parent and child `__path__` values are synthetic empty lists. Alloconda does
   not turn the parent extension into a real filesystem package, so filesystem
@@ -347,9 +384,12 @@ limitations:
   does not re-run population to restore attributes deleted manually from a
   populated module, and reloading a lazy child before population keeps it
   lazy rather than eagerly materializing it.
-- The metadata finder, module spec class cache, and definition registry are
-  process-wide static caches, consistent with alloconda's other static caches
-  and the subinterpreter limitation noted above.
+- All submodule runtime caches (definition registry, generation counter,
+  `ModuleSpec` class, loader/finder heap types, and finder instance) live in
+  the current interpreter's `PyInterpreterState_GetDict` dictionary and are
+  released at interpreter teardown. `sys.modules` and `sys.meta_path` are
+  per-interpreter; submodule trees imported in separate interpreters remain
+  isolated.
 - A field name in `withSubmodules` cannot also be used as a method, type,
   exception, or attribute name on the same parent module; later registration
   overwrites earlier entries.

@@ -186,7 +186,7 @@ are the owning types that require `deinit()`.
 | `Object.intoObject()` (and container wrappers) | Owned `py.OwnedObject` | Consumes the wrapper: transfers an owned reference without incref, or increfs a borrowed wrapper | Source wrapper must not be used afterwards |
 | `py.OwnedBytes` / `OwnedByteArray` / `OwnedList` / `OwnedDict` / `OwnedTuple` / `OwnedSet` / `OwnedFrozenSet.toObject()` | New owned `py.OwnedObject` | Increfs without consuming the source | `deinit()` the returned object; an owned source still needs `deinit()`. `py.OwnedObject` has no `toObject()`; use `incref()` |
 | `py.none()`, `py.notImplemented()` | Borrowed singleton `py.Object` | No refcount change | None (borrowed) |
-| `py.builtins()`, `py.typing()`, `py.dataclasses()`, `py.noneType()` | Borrowed cached `py.Object` | Process-lifetime cache reference; no refcount change | None (borrowed) |
+| `py.builtins()`, `py.typing()`, `py.dataclasses()`, `py.noneType()` | Borrowed cached `py.Object` | Per-interpreter cache reference owned by the interpreter state (`PyInterpreterState_GetDict`); no refcount change | None (borrowed); valid while the current interpreter is alive |
 | `py.List.get`, `py.Tuple.get`, `py.Dict.getItem` | Borrowed `py.Object` (`?Object` for `Dict.getItem`) | No incref | None; keep the container alive |
 | `py.DictIter.next()` entries | Borrowed `Entry.key` / `Entry.value` `py.Object`s | No incref; `DictIter` itself borrows the dict pointer | None; keep the dict alive while iterating; `DictIter` has no `deinit` |
 | `py.Sequence.fast(obj, msg)` / `Object.fastSequence(msg)` | Owned `py.Sequence` | New reference from `PySequence_Fast` (exact list/tuple is incref'd) | `Sequence.deinit()` |
@@ -1103,7 +1103,7 @@ fn setCached(state: *State, value: ?py.Object) void {
   (hidden first `*State` parameter), or code with a module object can use
   `py.moduleState(State, module_obj)`. See [Module state and
   cleanup](zig-api.md#module-state-and-cleanup) for hook signatures, reload
-  behavior, and subinterpreter limitations.
+  behavior, and subinterpreter support.
 
 ## Creating containers
 
@@ -1232,7 +1232,9 @@ fn items(obj: py.Object) py.PyError!py.OwnedList {
 holding the representation string. `Object.equals(other)` calls
 `PyObject_RichCompareBool` with `Py_EQ` and returns a `bool`.
 `Object.isAsyncGenerator()` returns whether the object is a Python async
-generator (`types.AsyncGeneratorType`).
+generator (`types.AsyncGeneratorType`, resolved from the current interpreter's
+cached `types` module and type reference, which are released when the
+interpreter state is torn down).
 `py.notImplemented()` borrows Python's `NotImplemented` singleton, similar to
 `py.none()`:
 

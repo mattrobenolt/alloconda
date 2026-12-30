@@ -3189,9 +3189,10 @@ pub const ExceptionDef = struct {
     name: [:0]const u8,
     doc: [:0]const u8,
     base: errors.Exception,
-    type_ref: *?*c.PyObject,
+    definition_key: u64,
 
-    /// Create the exception type and add it to a module under `attr_name`.
+    /// Create the exception type, add it to a module under `attr_name`, and
+    /// register it in the current interpreter's type registry.
     pub fn addToModule(
         self: ExceptionDef,
         module_obj: *c.PyObject,
@@ -3209,15 +3210,18 @@ pub const ExceptionDef = struct {
         const type_ptr: *c.PyObject = @ptrCast(raw_type);
         errdefer PyObject.decRef(type_ptr);
 
-        // Keep our own reference for the definition's static lifetime so
-        // methods stay valid even if module creation fails later.
+        // The module and the per-interpreter registry each keep their own
+        // reference so methods stay valid for the interpreter's lifetime while
+        // the module object can still be collected/re-imported independently.
         try ffi.PyModule.addObjectRef(module_obj, attr_name, type_ptr);
-        self.type_ref.* = type_ptr;
+        try registerType(self.definition_key, type_ptr);
+        PyObject.decRef(type_ptr);
     }
 
     /// Create a new instance of this exception with the given args tuple.
     pub fn new(self: ExceptionDef, args: anytype) PyError!OwnedObject {
         const type_ptr = self.registeredPtr() orelse return self.raiseUnregistered();
+        defer PyObject.decRef(type_ptr);
         return Object.borrowed(type_ptr).call(args);
     }
 
@@ -3226,6 +3230,7 @@ pub const ExceptionDef = struct {
     /// Accepts any UTF-8 slice, including dynamic slices without a trailing NUL.
     pub fn raise(self: ExceptionDef, msg: []const u8) PyError {
         const type_ptr = self.registeredPtr() orelse return self.raiseUnregistered();
+        defer PyObject.decRef(type_ptr);
         errors.setErrorOnExceptionType(type_ptr, msg);
         return error.PythonError;
     }
@@ -3237,6 +3242,7 @@ pub const ExceptionDef = struct {
         args: anytype,
     ) PyError {
         const type_ptr = self.registeredPtr() orelse return self.raiseUnregistered();
+        defer PyObject.decRef(type_ptr);
         errors.setErrorFmtOnExceptionType(type_ptr, format, args);
         return error.PythonError;
     }
@@ -3244,6 +3250,7 @@ pub const ExceptionDef = struct {
     /// Raise an existing exception instance (or value) with this exception type.
     pub fn raiseObject(self: ExceptionDef, obj: anytype) PyError {
         const type_ptr = self.registeredPtr() orelse return self.raiseUnregistered();
+        defer PyObject.decRef(type_ptr);
         c.PyErr_SetObject(type_ptr, asObject(obj).ptr);
         return error.PythonError;
     }
@@ -3251,12 +3258,11 @@ pub const ExceptionDef = struct {
     /// Return an owned reference to the registered exception type object.
     pub fn typeObject(self: ExceptionDef) PyError!OwnedObject {
         const type_ptr = self.registeredPtr() orelse return self.raiseUnregistered();
-        PyObject.incRef(type_ptr);
         return .{ .ptr = type_ptr };
     }
 
     fn registeredPtr(self: ExceptionDef) ?*c.PyObject {
-        return self.type_ref.*;
+        return registeredType(self.definition_key);
     }
 
     fn raiseUnregistered(self: ExceptionDef) PyError {
@@ -3276,7 +3282,7 @@ pub const ExceptionDef = struct {
 ///
 /// The `name` may be plain (`"MyError"`) or already prefixed with the module
 /// name. Registration creates the type with the fully qualified name
-/// `<module>.<Name>` and stores its pointer in the definition's static storage.
+/// `<module>.<Name>` and records it in the current interpreter's type registry.
 pub fn exception(
     comptime name: [:0]const u8,
     comptime doc: [:0]const u8,
@@ -3286,20 +3292,40 @@ pub fn exception(
         .name = name,
         .doc = doc,
         .base = base,
-        .type_ref = &ExceptionStorage(name, doc, base).type_ref,
+        .definition_key = ExceptionStorage(name, doc, base).definition_key,
     };
 }
 
-/// Per-definition runtime storage. The comptime key gives each distinct
-/// definition its own type so separate exceptions do not share storage.
+/// Stable per-definition key derived from a comptime definition type.
+///
+/// Distinct comptime definitions get distinct Zig types, so hashing the fully
+/// qualified type name identifies each definition without storing a
+/// process-wide Python pointer. Keys are namespaced by the per-library
+/// interpreter-state prefix when stored in an interpreter dictionary.
+pub fn definitionKey(comptime T: type) u64 {
+    return std.hash.Wyhash.hash(0, @typeName(T));
+}
+
+/// Per-definition identity. The comptime parameters give each distinct
+/// exception definition its own type and key; runtime type objects live in
+/// per-interpreter storage instead of static variables.
 fn ExceptionStorage(
     comptime name: [:0]const u8,
     comptime doc: [:0]const u8,
     comptime base: errors.Exception,
 ) type {
     return struct {
-        const key = .{ name, doc, base };
-        var type_ref: ?*c.PyObject = null;
+        const Self = @This();
+        const definition_key: u64 = blk: {
+            var hash: std.hash.Wyhash = .init(0);
+            hash.update(@typeName(Self));
+            hash.update(name);
+            hash.update("\x00");
+            hash.update(doc);
+            hash.update("\x00");
+            hash.update(@tagName(base));
+            break :blk hash.final();
+        };
     };
 }
 
@@ -3378,7 +3404,7 @@ inline fn checkByteArray(obj: *c.PyObject) bool {
 /// (`types.AsyncGeneratorType`). Uses the cached Python type both for regular
 /// and ABI3 builds so the limited API does not need `PyAsyncGen_Type`.
 fn checkAsyncGenerator(obj: *c.PyObject) bool {
-    const type_obj = cached_modules.getAsyncGeneratorType() orelse return false;
+    const type_obj = asyncGeneratorType() orelse return false;
     const async_gen_type: *c.PyTypeObject = @ptrCast(@alignCast(type_obj));
     return PyType.isSubtype(obj, async_gen_type);
 }
@@ -3388,89 +3414,141 @@ pub fn importModule(name: [:0]const u8) PyError!OwnedObject {
     return .{ .ptr = try PyImport.importModule(name) };
 }
 
-/// Cached Python modules for performance.
-// TODO: Generalize CachedModules into a comptime-built caching mechanism.
-// Instead of manually adding fields for each module, provide an API like:
-//   `cachedImport("collections")` that auto-generates cache storage at comptime.
-// This would make any module import automatically cached without boilerplate.
-const CachedModules = struct {
-    builtins_mod: ?*c.PyObject = null,
-    typing_mod: ?*c.PyObject = null,
-    dataclasses_mod: ?*c.PyObject = null,
-    none_type_obj: ?*c.PyObject = null,
-    types_mod: ?*c.PyObject = null,
-    async_generator_type_obj: ?*c.PyObject = null,
+// ============================================================================
+// Per-interpreter state
+// ============================================================================
+//
+// Python object references must never live in process-wide static variables:
+// subinterpreters have independent module/class/exception objects and cached
+// modules. Alloconda stores per-interpreter type objects and cached module
+// references in the dictionary exposed by `PyInterpreterState_GetDict`.
+//
+// `PyInterpreterState_GetDict` returns a borrowed reference owned by the
+// interpreter. Values inserted with `PyDict_SetItemString` are owned by that
+// dictionary and released by CPython when the interpreter state is cleared, so
+// every interpreter gets isolated caches with automatic teardown cleanup.
+// Keys are namespaced with the runtime address of a non-exported function so
+// separately compiled alloconda extensions sharing an interpreter never
+// collide, while the same extension in different interpreters uses separate
+// dictionaries.
 
-    fn getBuiltins(self: *CachedModules) Object {
-        if (self.builtins_mod) |ptr| return .borrowed(ptr);
-        const mod = importModule("builtins") catch unreachable;
-        self.builtins_mod = mod.ptr;
-        return .borrowed(mod.ptr);
-    }
+fn interpreterStateKeyAnchor() callconv(.c) void {}
 
-    fn getTyping(self: *CachedModules) Object {
-        if (self.typing_mod) |ptr| return .borrowed(ptr);
-        const mod = importModule("typing") catch unreachable;
-        self.typing_mod = mod.ptr;
-        return .borrowed(mod.ptr);
-    }
+fn interpreterStateKey(buf: []u8, comptime suffix: []const u8) [:0]const u8 {
+    return mem.printSentinel(
+        buf,
+        "__alloconda__.{x}.{s}",
+        .{ @intFromPtr(&interpreterStateKeyAnchor), suffix },
+        0,
+    ) catch unreachable;
+}
 
-    fn getDataclasses(self: *CachedModules) Object {
-        if (self.dataclasses_mod) |ptr| return .borrowed(ptr);
-        const mod = importModule("dataclasses") catch unreachable;
-        self.dataclasses_mod = mod.ptr;
-        return .borrowed(mod.ptr);
-    }
+fn typeStateKey(buf: []u8, definition_key: u64) [:0]const u8 {
+    return mem.printSentinel(
+        buf,
+        "__alloconda__.{x}.type.{x}",
+        .{ @intFromPtr(&interpreterStateKeyAnchor), definition_key },
+        0,
+    ) catch unreachable;
+}
 
-    fn getNoneType(self: *CachedModules) Object {
-        if (self.none_type_obj) |ptr| return .borrowed(ptr);
-        const builtins_mod = self.getBuiltins();
-        const type_func = builtins_mod.getAttr("type") catch unreachable;
-        defer type_func.deinit();
-        const result = type_func.call(.{none()}) catch unreachable;
-        self.none_type_obj = result.ptr;
-        return .borrowed(result.ptr);
-    }
+fn interpreterDict() ?*c.PyObject {
+    const interp = ffi.PyInterpreterState.get() orelse return null;
+    return ffi.PyInterpreterState.getDict(interp);
+}
 
-    fn getTypes(self: *CachedModules) Object {
-        if (self.types_mod) |ptr| return .borrowed(ptr);
-        const mod = importModule("types") catch unreachable;
-        self.types_mod = mod.ptr;
-        return .borrowed(mod.ptr);
-    }
+fn interpreterDictOrPanic() *c.PyObject {
+    return interpreterDict() orelse
+        @panic("alloconda: current interpreter does not expose a per-interpreter dictionary");
+}
 
-    fn getAsyncGeneratorType(self: *CachedModules) ?*c.PyObject {
-        if (self.async_generator_type_obj) |ptr| return ptr;
-        const types_mod = self.getTypes();
-        const attr = types_mod.getAttr("AsyncGeneratorType") catch {
-            PyErr.clear();
-            return null;
-        };
-        self.async_generator_type_obj = attr.ptr;
-        return attr.ptr;
-    }
-};
+/// Look up a Python type object registered for `definition_key` in the current
+/// interpreter. Returns a new (owned) reference, or null when the definition
+/// has not been registered in this interpreter (or no dictionary is
+/// available). The caller must release the returned reference with decRef().
+pub fn registeredType(definition_key: u64) ?*c.PyObject {
+    const dict = interpreterDict() orelse return null;
+    var buf: [96]u8 = undefined;
+    const key = typeStateKey(&buf, definition_key);
+    const raw = PyDict.getItemString(dict, key) orelse return null;
+    PyObject.incRef(raw);
+    return raw;
+}
 
-var cached_modules: CachedModules = .{};
+/// Register `type_obj` for `definition_key` in the current interpreter.
+///
+/// The interpreter dictionary takes a new reference to `type_obj` and releases
+/// any previously registered type for the same definition. The caller keeps
+/// its own reference until it drops or transfers it.
+pub fn registerType(definition_key: u64, type_obj: *c.PyObject) PyError!void {
+    const dict = interpreterDict() orelse
+        return raise(.RuntimeError, "current interpreter does not expose a per-interpreter dictionary");
+    var buf: [96]u8 = undefined;
+    const key = typeStateKey(&buf, definition_key);
+    try PyDict.setItemString(dict, key, type_obj);
+}
 
-/// Get cached builtins module (borrowed reference).
+/// Return a borrowed reference to a cached Python module for the current
+/// interpreter, importing and caching it on first use.
+fn cachedImport(comptime key_suffix: []const u8, comptime module_name: [:0]const u8) Object {
+    const dict = interpreterDictOrPanic();
+    var buf: [96]u8 = undefined;
+    const key = interpreterStateKey(&buf, key_suffix);
+    if (PyDict.getItemString(dict, key)) |cached| return .borrowed(cached);
+    const mod = importModule(module_name) catch unreachable;
+    defer mod.deinit();
+    PyDict.setItemString(dict, key, mod.ptr) catch unreachable;
+    return .borrowed(mod.ptr);
+}
+
+/// Get cached builtins module for the current interpreter (borrowed reference).
 pub fn builtins() Object {
-    return cached_modules.getBuiltins();
+    return cachedImport("builtins", "builtins");
 }
 
-/// Get cached typing module (borrowed reference).
+/// Get cached typing module for the current interpreter (borrowed reference).
 pub fn typing() Object {
-    return cached_modules.getTyping();
+    return cachedImport("typing", "typing");
 }
 
-/// Get cached dataclasses module (borrowed reference).
+/// Get cached dataclasses module for the current interpreter (borrowed reference).
 pub fn dataclasses() Object {
-    return cached_modules.getDataclasses();
+    return cachedImport("dataclasses", "dataclasses");
 }
 
-/// Get cached type(None) (borrowed reference).
+/// Get cached type(None) for the current interpreter (borrowed reference).
 pub fn noneType() Object {
-    return cached_modules.getNoneType();
+    const dict = interpreterDictOrPanic();
+    var buf: [96]u8 = undefined;
+    const key = interpreterStateKey(&buf, "none_type");
+    if (PyDict.getItemString(dict, key)) |cached| return .borrowed(cached);
+    const builtins_mod = builtins();
+    const type_func = builtins_mod.getAttr("type") catch unreachable;
+    defer type_func.deinit();
+    const result = type_func.call(.{none()}) catch unreachable;
+    defer result.deinit();
+    PyDict.setItemString(dict, key, result.ptr) catch unreachable;
+    return .borrowed(result.ptr);
+}
+
+/// Get cached `types.AsyncGeneratorType` for the current interpreter as a
+/// borrowed reference, or null when the interpreter's `types` module does not
+/// expose it. Uses cached per-interpreter storage so regular and ABI3 builds
+/// avoid a dependency on `PyAsyncGen_Type`, and interpreter teardown releases
+/// both the cached module and type references.
+fn asyncGeneratorType() ?*c.PyObject {
+    const dict = interpreterDictOrPanic();
+    var buf: [96]u8 = undefined;
+    const key = interpreterStateKey(&buf, "async_generator_type");
+    if (PyDict.getItemString(dict, key)) |cached| return cached;
+    const types_mod = cachedImport("types", "types");
+    const attr = types_mod.getAttr("AsyncGeneratorType") catch {
+        PyErr.clear();
+        return null;
+    };
+    defer attr.deinit();
+    PyDict.setItemString(dict, key, attr.ptr) catch unreachable;
+    return attr.ptr;
 }
 
 /// Check if type_obj is Optional[T] and return the inner type T (owned).
@@ -4697,34 +4775,46 @@ pub fn MaybePayload(comptime T: type) type {
     return T.Payload;
 }
 
+test "definitionKey distinguishes comptime definitions" {
+    const First = struct {};
+    const Second = struct {};
+    try std.testing.expectEqual(definitionKey(First), definitionKey(First));
+    try std.testing.expect(definitionKey(First) != definitionKey(Second));
+
+    const first_error = exception("FirstError", "doc", .ValueError);
+    const second_error = exception("SecondError", "doc", .ValueError);
+    const first_error_again = exception("FirstError", "doc", .ValueError);
+    try std.testing.expect(first_error.definition_key != second_error.definition_key);
+    try std.testing.expectEqual(first_error.definition_key, first_error_again.definition_key);
+}
+
 test "visit helpers handle null callbacks and optional objects" {
     const Probe = struct {
-        var calls: usize = 0;
-        var last_arg: VisitArg = null;
+        const Self = @This();
+        calls: usize = 0,
+        last_arg: VisitArg = null,
 
         fn callback(_: [*c]c.PyObject, arg: VisitArg) callconv(.c) c_int {
-            calls += 1;
-            last_arg = arg;
+            const self: *Self = @ptrCast(@alignCast(arg.?));
+            self.calls += 1;
+            self.last_arg = arg;
             return 1;
         }
     };
 
-    Probe.calls = 0;
-    Probe.last_arg = null;
-
     const dummy: *c.PyObject = @ptrFromInt(@alignOf(c.PyObject));
     const obj: Object = .borrowed(dummy);
-    var marker: u8 = 0;
-    const arg: VisitArg = @ptrCast(&marker);
+    var probe_state: Probe = .{};
+    const arg: VisitArg = @ptrCast(&probe_state);
 
     try std.testing.expectEqual(@as(c_int, 0), visit(obj, null, arg));
     try std.testing.expectEqual(@as(c_int, 0), visitOptional(null, Probe.callback, arg));
     try std.testing.expectEqual(@as(c_int, 0), visitOptional(null, null, arg));
     try std.testing.expectEqual(@as(c_int, 1), visit(obj, Probe.callback, arg));
-    try std.testing.expectEqual(@as(usize, 1), Probe.calls);
-    try std.testing.expect(Probe.last_arg == arg);
+    try std.testing.expectEqual(@as(usize, 1), probe_state.calls);
+    try std.testing.expect(probe_state.last_arg == arg);
     try std.testing.expectEqual(@as(c_int, 1), visitOptional(obj, Probe.callback, arg));
-    try std.testing.expectEqual(@as(usize, 2), Probe.calls);
+    try std.testing.expectEqual(@as(usize, 2), probe_state.calls);
 
     const visitor: Visitor = .init(Probe.callback, arg);
     try std.testing.expect(!visitor.visit(obj));
@@ -4733,7 +4823,7 @@ test "visit helpers handle null callbacks and optional objects" {
     try std.testing.expectError(error.VisitFailed, visitor.visitOrError(obj));
     try std.testing.expectError(error.VisitFailed, visitor.visitOptionalOrError(obj));
     try visitor.visitOptionalOrError(null);
-    try std.testing.expectEqual(@as(usize, 6), Probe.calls);
+    try std.testing.expectEqual(@as(usize, 6), probe_state.calls);
 
     const OkProbe = struct {
         fn callback(_: [*c]c.PyObject, _: VisitArg) callconv(.c) c_int {
@@ -4796,16 +4886,21 @@ test "InternedName resolves method-name pointers and owning metadata" {
     try std.testing.expectEqual(dummy, attributeNamePtr(dummy));
 
     const Probe = struct {
-        var last: ?*c.PyObject = null;
+        const Self = @This();
+        last: ?*c.PyObject = null,
 
-        fn callback(obj: [*c]c.PyObject, _: VisitArg) callconv(.c) c_int {
-            last = @ptrCast(obj);
+        fn callback(obj: [*c]c.PyObject, arg: VisitArg) callconv(.c) c_int {
+            const self: *Self = @ptrCast(@alignCast(arg.?));
+            self.last = @ptrCast(obj);
             return 1;
         }
     };
-    Probe.last = null;
-    try std.testing.expectEqual(@as(c_int, 1), visit(interned, Probe.callback, null));
-    try std.testing.expect(Probe.last == dummy);
+    var probe_state: Probe = .{};
+    try std.testing.expectEqual(
+        @as(c_int, 1),
+        visit(interned, Probe.callback, @ptrCast(&probe_state)),
+    );
+    try std.testing.expect(probe_state.last == dummy);
 }
 
 test "deinitConverted releases owned wrappers and no-ops borrowed wrappers" {
