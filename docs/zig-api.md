@@ -212,48 +212,144 @@ The `Submodule` builder mirrors the flat `Module` helpers: `.with(methods)`,
 created with `py.submodule`; any other value is a compile error. Builder calls
 can be chained in any order.
 
-Child modules are created eagerly while the parent module is created:
+Child modules are created eagerly while the parent module is created. Call
+`.lazy()` on a `Submodule` builder (anywhere in the chain) to opt that child
+into deferred population:
+
+```zig
+pub const MODULE = py.module("Example module", .{})
+    .withSubmodules(.{
+        .heavy = py.submodule("Lazily initialized child module.", .{
+            .compute = py.function(compute, .{}),
+        })
+            .withSubmodules(.{
+                .detail = py.submodule("Lazily imported descendant.", .{
+                    .value = py.function(value, .{}),
+                }),
+            })
+            .lazy(),
+    });
+```
+
+Eager population remains the default for compatibility with existing modules;
+`.lazy()` is opt-in because it changes when child definitions are materialized
+(not the exported API or stubs). Stub generation always includes the complete
+static API of lazy children because the comptime definition is unchanged.
+
+### Child module metadata and import behavior
 
 - The child's `__name__` is `<parent runtime name>.<field>` (for example
   `mypkg._example.sub` when the extension is imported as `mypkg._example`).
 - The child's `__package__` is the parent's runtime name, matching normal
-  non-package submodule metadata. `__doc__` is the string passed to
-  `py.submodule`.
+  non-package submodule metadata, and `__doc__` is the string passed to
+  `py.submodule`. `__package__` keeps the parent name even when a child has
+  descendants and acts as a package.
 - Methods, attributes, classes, and exceptions work in child modules exactly
   as they do in a flat module. Class `__module__` metadata uses the child's
   full runtime name, and exceptions declared with an unqualified name are
   registered as `<child runtime name>.<ExceptionName>`.
 - Nested `withSubmodules` calls recursively create and name grandchildren.
+- Every child has an `importlib.machinery.ModuleSpec`-compatible `__spec__`
+  with its full `name`, a custom `__loader__` implementing
+  `create_module(spec)` and `exec_module(module)`, an `origin` equal to the
+  parent module's runtime name (synthetic children have no filesystem
+  location), and `submodule_search_locations = []` when the child has
+  descendants (otherwise `None`). `__loader__` is the same object as
+  `spec.loader`.
+- A child with descendants gets `__path__` set to the empty list (the same
+  list object as `spec.submodule_search_locations`) so it acts as a package.
+  The root extension module also gets an empty `__path__` when it has
+  submodules unless it already has one. Leaf children do not define
+  `__path__`.
+- Each child exposes a sorted runtime `__all__` containing its exported
+  attributes, functions/methods, classes, exceptions, and child module names
+  (mirroring the generated stub's exported members), plus a module `__dir__`
+  that includes all exported names and omits internal population state.
 - Each child is attached to its parent as an attribute and registered in
   `sys.modules` under its full runtime name. This makes `parent.child`,
   `import parent.child`, `import parent.child as alias`,
-  `from parent import child`, `from parent.child import name`, and
-  `importlib.import_module("parent.child")` work in the normal import flow.
-  Repeated imports return the same module objects, and the parent attribute
-  plus `sys.modules` entries keep children alive across garbage collection.
+  `from parent import child`, `from parent.child import name`,
+  `importlib.import_module("parent.child")`, and pickle of child classes and
+  exceptions work in the normal import flow. Repeated imports return the same
+  module objects, and the parent attribute plus `sys.modules` entries keep
+  children alive across garbage collection.
+- A process-wide `sys.meta_path` finder is installed when a module with
+  submodules is imported. It answers `importlib.util.find_spec` for registered
+  descendants, including unloaded descendants of an unpopulated lazy child,
+  and makes `importlib.reload` work for child modules. Reload preserves the
+  module identity, spec, `__package__`, `__path__`, and already-created native
+  class/exception objects instead of recreating them; it is idempotent for
+  already-populated modules. Reloading an unpopulated lazy child leaves it
+  lazy. Removing a child from `sys.modules` and importing it again creates a
+  fresh child module through the finder and rebinds the parent attribute;
+  removing the parent from `sys.modules` and importing it again purges stale
+  child entries and creates fresh children.
+
+### Lazy submodules
+
+`.lazy()` still creates the child module object, its metadata, spec, loader,
+`__path__`, `__all__`, and `__dir__` eagerly during the parent's multi-phase
+`Py_mod_exec` slot, and still registers it in `sys.modules` and on its parent.
+Population of the child's methods, attributes, classes, exceptions, and
+descendant modules is deferred until the first access to an exported member
+through missing-attribute lookup (or equivalent import-attribute access such
+as `from parent.child import name`). Lazy modules use PEP 562 module
+`__getattr__` for this; eagerly populated modules do not install
+`__getattr__`, and unknown attribute names raise `AttributeError` without
+forcing population.
+
+- `import parent.child`, `importlib.import_module("parent.child")`, and
+  `from parent import child` return the existing lazy module without forcing
+  population. Accessing a missing exported attribute triggers population
+  once; later accesses find the materialized attributes normally. Population
+  is idempotent and guarded against reentrancy under the GIL, so repeated
+  accesses do not recreate native classes or overwrite the child's module
+  dictionary.
+- `dir(child)` and `child.__all__` report the full static exported API before
+  population without populating the module; `from parent.child import *`
+  uses `__all__` and therefore triggers population for the requested names.
+- Importing or looking up a descendant of an unpopulated lazy child works
+  through the registry/finder: `import parent.child.deep`,
+  `importlib.import_module("parent.child.deep")`,
+  `from parent.child.deep import value`, and
+  `importlib.util.find_spec("parent.child.deep")` discover and load the
+  descendant without populating the ancestor's other members. When the
+  ancestor later populates, it reuses the existing descendant module object
+  from `sys.modules` instead of replacing it.
+- Descendants carry their own `.lazy()` flag: a lazy child may contain eager
+  children (created and populated when the lazy child first populates) and
+  lazy children (created metadata-only until accessed).
+- Per-module population state is stored in an internal
+  `__alloconda_submodule_state__` capsule attribute (omitted from `dir`). The
+  loader is stateless with respect to population, so `create_module(spec)`
+  creates a fresh metadata-only module and `exec_module(module)` populates it
+  independently of any other module created from the same spec (and leaves
+  lazy definitions lazy).
 
 ### Submodule limitations
 
-Lazy loading and import-spec support are tracked in
-[#83](https://github.com/mattrobenolt/alloconda/issues/83).
+Import specs, loaders, `__path__`, reload, and opt-in lazy loading address
+[#83](https://github.com/mattrobenolt/alloconda/issues/83). Remaining
+limitations:
 
-- Submodules are plain Python module objects created eagerly during the
-  parent's multi-phase `Py_mod_exec` slot. There is no lazy loading, custom
-  finder, or separate `withState` storage for children; every child is created
-  when the parent exec slot runs.
-- The parent module is not turned into a real filesystem package: alloconda
-  does not set `__path__` on the parent or children. Import forms work because
-  the children are pre-populated in `sys.modules`. If an entry is removed from
-  `sys.modules`, `import parent.child` fails with `ModuleNotFoundError` (the
-  parent is not a package); `from parent import child` still resolves through
-  the parent attribute while the parent object is alive. Re-importing the
-  parent while it is still cached does not recreate the removed entry;
-  removing the parent from `sys.modules` and importing it again runs its exec
-  slot and creates fresh child modules.
-- Child modules have no import spec or loader (`__spec__` is `None`), so
-  `importlib.util.find_spec`, `importlib.reload`, and spec-based tooling do not
-  discover or reload them. Attribute access, normal imports, and
-  `importlib.import_module` for already-registered names are supported.
+- Submodules are plain `PyModule_New` module objects, not separate PEP 489
+  definitions, so they do not have their own `ModuleState` storage or
+  `withState` hooks. The parent module's state hooks and subinterpreter
+  limitations are described in
+  [Module state and cleanup](#module-state-and-cleanup).
+- Parent and child `__path__` values are synthetic empty lists. Alloconda does
+  not turn the parent extension into a real filesystem package, so filesystem
+  modules under the parent's directory are not discovered through these
+  specs; synthetic children are found through the registered finder instead.
+  Removing a child entry from `sys.modules` and importing it again recreates
+  the synthetic child, but does not discover arbitrary files on disk.
+- `importlib.reload` preserves existing module contents and native types; it
+  does not re-run population to restore attributes deleted manually from a
+  populated module, and reloading a lazy child before population keeps it
+  lazy rather than eagerly materializing it.
+- The metadata finder, module spec class cache, and definition registry are
+  process-wide static caches, consistent with alloconda's other static caches
+  and the subinterpreter limitation noted above.
 - A field name in `withSubmodules` cannot also be used as a method, type,
   exception, or attribute name on the same parent module; later registration
   overwrites earlier entries.
@@ -262,10 +358,9 @@ Lazy loading and import-spec support are tracked in
   unqualified exception names so registration prefixes the child's runtime
   name automatically. Class names follow the flat-module rule: use a short
   name so `withSubmodules` can qualify it with the parent's compile-time path.
-- Submodules are plain `PyModule_New` module objects, not separate PEP 489
-  definitions, so they do not have their own `ModuleState` hooks. The parent
-  module's state hooks and subinterpreter limitations are described in
-  [Module state and cleanup](#module-state-and-cleanup).
+- Lazy children expose the full static API through `dir()`/`__all__` and store
+  their internal population state in
+  `__alloconda_submodule_state__`; treat that attribute as private.
 
 ## Type stubs (`.pyi`)
 

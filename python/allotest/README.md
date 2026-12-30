@@ -76,8 +76,10 @@ across Python versions and platforms.
 - Custom exception definitions with `py.exception`, `Module.withExceptions`,
   `raise`, `new`, `raiseObject`, `typeObject`, and qualified exception names
 - Nested modules with `py.submodule`, `Module.withSubmodules`, nested children,
-  child methods/attrs/types/exceptions, `__name__`/`__package__`, and import
-  forms (`import parent.child`, `from parent import child`)
+  child methods/attrs/types/exceptions, `__name__`/`__package__`, import specs/
+  loaders/`__path__`/`__all__`, `find_spec`/`reload`, opt-in `.lazy()` deferred
+  population, and import forms (`import parent.child`, `from parent import
+  child`, lazy nested imports)
 
 ### GIL and Signals
 - `Gil.release()` guard with safe `restore()` / `deinit()`

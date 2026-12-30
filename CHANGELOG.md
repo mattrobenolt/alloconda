@@ -40,6 +40,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   handlers (`get_running_loop`, `create_task`, `call_soon`, `call_later`,
   `Future`/`Task`, `add_reader`/`add_writer`, cancellation and exception
   propagation, and using `asyncio.run` only when no loop is running).
+- Import-system-compatible nested submodules and opt-in lazy loading
+  ([#83](https://github.com/mattrobenolt/alloconda/issues/83)). Every child
+  module now has an `importlib.machinery.ModuleSpec` `__spec__`, a custom
+  `__loader__` implementing `create_module`/`exec_module`, parent `__package__`
+  metadata, a sorted runtime `__all__`, and a module `__dir__`; the root
+  extension and children with descendants get an empty `__path__` (matching
+  `spec.submodule_search_locations`) so they act as packages. A process-wide
+  `sys.meta_path` finder makes `importlib.util.find_spec` and
+  `importlib.reload` work for child modules, including unloaded descendants of
+  lazy children; reload preserves module identity, metadata, and existing
+  native types, and re-importing after removing `sys.modules` entries recreates
+  fresh children. Existing import forms, `sys.modules` registration/repeated
+  import identity, `__name__`/`__doc__`/`__package__`, and pickling of child
+  classes and exceptions are preserved.
+- Opt-in lazy submodules via the `Submodule.lazy()` builder. Lazy children still
+  create their module object, metadata, spec/loader, `__path__`, `__all__`, and
+  `sys.modules` registration eagerly, but defer populating methods, attributes,
+  classes, exceptions, and descendants until first attribute access or
+  import-attribute access (`from parent.child import name`) using PEP 562
+  module `__getattr__`. `dir()` and `__all__` expose the full static API without
+  populating, population is idempotent and GIL-safe, nested imports such as
+  `import parent.child.deep` work before the parent child is populated, and
+  later parent population reuses the imported descendant module. Eager
+  population remains the default for compatibility.
 
 ### Changed
 
@@ -59,6 +83,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   payload checks, and custom `__getstate__`/`__setstate__` for pickling inline
   payload classes in both ABI3 and non-ABI3 builds
   ([#85](https://github.com/mattrobenolt/alloconda/issues/85)).
+- Nested submodule metadata now includes import specs/loaders and package
+  `__path__` semantics, and submodule modules expose `__all__`/`__dir__`
+  generated from the same comptime metadata as type stubs. Reloading a child
+  module is idempotent and preserves native class/exception identities;
+  reloading an unpopulated lazy child leaves it lazy.
 
 ### Fixed
 

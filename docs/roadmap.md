@@ -172,15 +172,16 @@ dependency caching, and the post-0.1.0 additions. Async support
 [#81](https://github.com/mattrobenolt/alloconda/issues/81)) is resolved:
 `Py_am_send`, async generator wrappers, and explicit asyncio integration have
 landed, with alloconda staying protocol/plumbing only (no built-in event loop
-or async runtime). The ABI3 limited-API reduction work tracked in
+or async runtime). Lazy submodules and import specs
+([#83](https://github.com/mattrobenolt/alloconda/issues/83)) are implemented:
+child modules now carry specs/loaders/`__path__` and opt-in `.lazy()` deferred
+population. The ABI3 limited-API reduction work tracked in
 [#85](https://github.com/mattrobenolt/alloconda/issues/85) is complete, with
 the remaining caveats inherent to the limited API and documented in
 [Packaging](build-backend.md#abi3-limitations). The remaining open issues are
-subinterpreters ([#82](https://github.com/mattrobenolt/alloconda/issues/82)),
-lazy submodules and import specs
-([#83](https://github.com/mattrobenolt/alloconda/issues/83)), and Windows
-([#84](https://github.com/mattrobenolt/alloconda/issues/84)); they are
-triageable in the issue tracker, not silently prioritized commitments.
+subinterpreters ([#82](https://github.com/mattrobenolt/alloconda/issues/82))
+and Windows ([#84](https://github.com/mattrobenolt/alloconda/issues/84)); they
+are triageable in the issue tracker, not silently prioritized commitments.
 
 ## Milestone 0.1.2 (shipped 2026-12-24)
 
@@ -330,12 +331,6 @@ feedback, and the issue tracker:
   [#82](https://github.com/mattrobenolt/alloconda/issues/82), following up on
   the [#12](https://github.com/mattrobenolt/alloconda/issues/12)
   module-initialization scope.
-- Lazy submodules and import specs: nested submodules created with
-  `py.submodule` / `.withSubmodules` are eager plain module objects with no
-  `__path__`, import specs, or lazy loading. Support is tracked in
-  [#83](https://github.com/mattrobenolt/alloconda/issues/83), following up on
-  the [#12](https://github.com/mattrobenolt/alloconda/issues/12)
-  module-initialization scope.
 - Windows: not supported; the toolkit targets macOS and Linux (manylinux and
   musllinux) only. Evaluating and restoring Windows support is tracked in
   [#84](https://github.com/mattrobenolt/alloconda/issues/84).
@@ -353,6 +348,13 @@ feedback, and the issue tracker:
   [Packaging](build-backend.md#abi3-limitations).
 - Adoption and feedback: adoption is early compared with PyO3 and maturin, and
   post-0.1.2 priorities follow consumer feedback and issues.
+
+Lazy submodules and import specs ([#83](https://github.com/mattrobenolt/alloconda/issues/83))
+landed as well: every child module now exposes an `importlib.machinery.ModuleSpec`,
+custom loader, `__package__`/`__path__` package metadata, `__all__`/`__dir__`,
+finder-backed `importlib.util.find_spec` and `importlib.reload`, and opt-in
+`.lazy()` deferred population through PEP 562 module `__getattr__` with
+import-system-compatible access to descendants.
 
 Operational and CLI follow-ups from the `0.1.0` new-user-experience walkthrough
 are also resolved: avoiding duplicate editable re-sync after `alloconda develop`

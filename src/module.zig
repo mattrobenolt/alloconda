@@ -13,13 +13,17 @@ const cstr = ffi.cstr;
 const default_dict_offset: c.Py_ssize_t = ffi.default_dict_offset;
 const limited_api = ffi.limited_api;
 const managedDictGcEnabled = ffi.managedDictGcEnabled;
+const PyBool = ffi.PyBool;
 const PyDict = ffi.PyDict;
 const PyErr = ffi.PyErr;
 const PyGc = ffi.PyGc;
 const PyImport = ffi.PyImport;
+const PyList = ffi.PyList;
+const PyLong = ffi.PyLong;
 const PyManagedDict = ffi.PyManagedDict;
 const PyModule = ffi.PyModule;
 const PyObject = ffi.PyObject;
+const PyTuple = ffi.PyTuple;
 const PyType = ffi.PyType;
 const PyUnicode = ffi.PyUnicode;
 const VisitArg = ffi.VisitArg;
@@ -226,6 +230,7 @@ pub const Module = struct {
     attrs: ?[]const Attribute = null,
     exceptions: ?[]const PyException = null,
     submodules: ?[]const NestedModule = null,
+    lazy: bool = false,
     state_init: ?*const fn (*c.PyObject) PyError!void = null,
     // Comptime metadata used to render Python type stubs via `stub`.
     stub_methods: []const stubgen.Method = &.{},
@@ -386,14 +391,24 @@ pub const Module = struct {
     fn exec(self: *const Module, module_obj: *c.PyObject) PyError!void {
         if (self.state_init) |state_init| try state_init(module_obj);
         const runtime_name = moduleRuntimeName(module_obj, self.name);
-        try self.populateModule(module_obj, runtime_name);
-        try self.registerSubmodules(module_obj, runtime_name);
+        var generation: u64 = 0;
+        if (self.submodules) |submodule_list| {
+            if (submodule_list.len > 0) {
+                generation = nextSubmoduleGeneration();
+                try ensureSubmoduleRuntime();
+                try ensureRootModulePath(module_obj);
+                try purgeSubmoduleEntries(runtime_name, submodule_list);
+                try registerSubmoduleDefinitions(runtime_name, submodule_list, generation);
+            }
+        }
+        try self.populateModule(module_obj, runtime_name, generation);
     }
 
     fn populateModule(
         self: *const Module,
         module_obj: *c.PyObject,
         runtime_name: []const u8,
+        generation: u64,
     ) PyError!void {
         if (self.attrs) |attr_list| {
             for (attr_list) |attr| {
@@ -417,25 +432,8 @@ pub const Module = struct {
 
         if (self.submodules) |submodule_list| {
             for (submodule_list) |*nested| {
-                try createSubmodule(module_obj, runtime_name, nested);
+                try createSubmodule(module_obj, runtime_name, nested, generation);
             }
-        }
-    }
-
-    fn registerSubmodules(
-        self: *const Module,
-        module_obj: *c.PyObject,
-        runtime_name: []const u8,
-    ) PyError!void {
-        const submodule_list = self.submodules orelse return;
-        const modules = try PyImport.getModuleDict();
-        for (submodule_list) |*nested| {
-            const child_name = try submoduleRuntimeName(runtime_name, nested.attr_name);
-            defer ffi.allocator.free(child_name);
-            const child_obj = try PyObject.getAttrString(module_obj, nested.attr_name);
-            defer PyObject.decRef(child_obj);
-            try PyDict.setItemString(modules, child_name, child_obj);
-            try nested.module.registerSubmodules(child_obj, child_name);
         }
     }
 };
@@ -448,6 +446,7 @@ pub const Submodule = struct {
     attrs: ?[]const Attribute = null,
     exceptions: ?[]const PyException = null,
     submodules: ?[]const RawSubmodule = null,
+    is_lazy: bool = false,
     // Comptime stub metadata mirroring the runtime definitions above.
     stub_methods: []const stubgen.Method = &.{},
     stub_attrs: []const stubgen.Attribute = &.{},
@@ -511,6 +510,17 @@ pub const Submodule = struct {
         const defs = comptime buildRawSubmoduleDefs(submodules);
         var next = self;
         next.submodules = &defs;
+        return next;
+    }
+
+    /// Defer populating this child module until first attribute access or import.
+    ///
+    /// The module object, metadata, import spec, and loader are still created
+    /// eagerly. Methods, attributes, classes, exceptions, and descendant
+    /// submodules are populated on demand through PEP 562 module `__getattr__`.
+    pub fn lazy(self: Submodule) Submodule {
+        var next = self;
+        next.is_lazy = true;
         return next;
     }
 };
@@ -732,38 +742,923 @@ fn submoduleRuntimeName(
     );
 }
 
+const submodule_capsule_name = cstr("alloconda.submodule_definition");
+const submodule_state_capsule_name = cstr("alloconda.submodule_state");
+const submodule_state_attr_name = "__alloconda_submodule_state__";
+
+const PopulationState = struct {
+    const unpopulated: u8 = 0;
+    const populating: u8 = 1;
+    const populated: u8 = 2;
+};
+
+const SubmoduleRuntimeState = extern struct {
+    state: u8,
+    generation: u64,
+};
+
+const SubmoduleLoaderObject = extern struct {
+    head: c.PyObject,
+    module_def: *const Module,
+    generation: u64,
+};
+
+const SubmoduleCreated = struct {
+    module: *c.PyObject,
+    loader: *c.PyObject,
+};
+
+const ExistingSubmodule = struct {
+    module: *c.PyObject,
+    loader: *SubmoduleLoaderObject,
+    generation: u64,
+};
+
+const RegisteredSubmodule = struct {
+    module_def: *const Module,
+    generation: u64,
+};
+
+var submodule_definitions: ?*c.PyObject = null;
+var submodule_generation_counter: u64 = 0;
+var module_spec_class: ?*c.PyObject = null;
+var submodule_loader_type: ?*c.PyObject = null;
+var submodule_finder_type: ?*c.PyObject = null;
+var submodule_finder_instance: ?*c.PyObject = null;
+
+fn nextSubmoduleGeneration() u64 {
+    submodule_generation_counter +%= 1;
+    if (submodule_generation_counter == 0) submodule_generation_counter = 1;
+    return submodule_generation_counter;
+}
+
+fn childModuleHasSubmodules(module_def: *const Module) bool {
+    const submodules = module_def.submodules orelse return false;
+    return submodules.len > 0;
+}
+
+fn parentNameFromChildName(name: []const u8) []const u8 {
+    if (mem.findScalarLast(u8, name, '.')) |idx| return name[0..idx];
+    return "";
+}
+
+fn nameSentinel(name: []const u8) PyError![:0]u8 {
+    return ffi.allocator.printSentinel("{s}", .{name}, 0) catch return error.OutOfMemory;
+}
+
+fn memberNameSlice(name: []const u8) []const u8 {
+    if (name.len > 0 and name[name.len - 1] == 0) return name[0 .. name.len - 1];
+    return name;
+}
+
+fn getAttrOptional(obj: *c.PyObject, name: [:0]const u8) PyError!?*c.PyObject {
+    return PyObject.getAttrString(obj, name) catch |err| {
+        if (err == error.PythonError and PyErr.exceptionMatches(.AttributeError)) {
+            PyErr.clear();
+            return null;
+        }
+        return err;
+    };
+}
+
+fn sortAndDedupe(names: [][]const u8) usize {
+    if (names.len == 0) return 0;
+    var i: usize = 1;
+    while (i < names.len) : (i += 1) {
+        const key = names[i];
+        var j = i;
+        while (j > 0 and mem.lessThan(u8, key, names[j - 1])) : (j -= 1) {
+            names[j] = names[j - 1];
+        }
+        names[j] = key;
+    }
+    var write: usize = 0;
+    for (names) |name| {
+        if (write == 0 or !mem.eql(u8, names[write - 1], name)) {
+            names[write] = name;
+            write += 1;
+        }
+    }
+    return write;
+}
+
+fn collectModuleMemberNames(
+    allocator: mem.Allocator,
+    module_def: *const Module,
+    out: *std.ArrayList([]const u8),
+) PyError!void {
+    if (module_def.attrs) |attrs| {
+        for (attrs) |attr| {
+            out.append(allocator, memberNameSlice(attr.name)) catch return error.OutOfMemory;
+        }
+    }
+    if (module_def.exceptions) |exceptions| {
+        for (exceptions) |exception| {
+            out.append(allocator, memberNameSlice(exception.attr_name)) catch return error.OutOfMemory;
+        }
+    }
+    if (module_def.types) |types| {
+        for (types) |typ| {
+            out.append(allocator, memberNameSlice(typ.attr_name)) catch return error.OutOfMemory;
+        }
+    }
+    const methods_ptr = module_def.inner.m_methods;
+    if (methods_ptr != null) {
+        var i: usize = 0;
+        while (methods_ptr[i].ml_name != null) : (i += 1) {
+            const raw_name = methods_ptr[i].ml_name;
+            if (raw_name == null) break;
+            out.append(allocator, mem.span(raw_name)) catch return error.OutOfMemory;
+        }
+    }
+    if (module_def.submodules) |submodules| {
+        for (submodules) |nested| {
+            out.append(allocator, memberNameSlice(nested.attr_name)) catch return error.OutOfMemory;
+        }
+    }
+}
+
+fn moduleDefHasMember(module_def: *const Module, name: []const u8) bool {
+    if (module_def.attrs) |attrs| {
+        for (attrs) |attr| {
+            if (mem.eql(u8, memberNameSlice(attr.name), name)) return true;
+        }
+    }
+    if (module_def.exceptions) |exceptions| {
+        for (exceptions) |exception| {
+            if (mem.eql(u8, memberNameSlice(exception.attr_name), name)) return true;
+        }
+    }
+    if (module_def.types) |types| {
+        for (types) |typ| {
+            if (mem.eql(u8, memberNameSlice(typ.attr_name), name)) return true;
+        }
+    }
+    const methods_ptr = module_def.inner.m_methods;
+    if (methods_ptr != null) {
+        var i: usize = 0;
+        while (methods_ptr[i].ml_name != null) : (i += 1) {
+            const raw_name = methods_ptr[i].ml_name;
+            if (raw_name == null) break;
+            if (mem.eql(u8, mem.span(raw_name), name)) return true;
+        }
+    }
+    if (module_def.submodules) |submodules| {
+        for (submodules) |nested| {
+            if (mem.eql(u8, memberNameSlice(nested.attr_name), name)) return true;
+        }
+    }
+    return false;
+}
+
+fn buildNameList(names: [][]const u8, count: usize) PyError!*c.PyObject {
+    const list = try PyList.new(count);
+    errdefer PyObject.decRef(list);
+    for (names[0..count], 0..) |name, index| {
+        const item = try PyUnicode.fromSlice(name);
+        try PyList.setItem(list, index, item);
+    }
+    return list;
+}
+
+fn setSubmoduleAll(module_obj: *c.PyObject, module_def: *const Module) PyError!void {
+    var names: std.ArrayList([]const u8) = .empty;
+    defer names.deinit(ffi.allocator);
+    try collectModuleMemberNames(ffi.allocator, module_def, &names);
+    const count = sortAndDedupe(names.items);
+    const list = try buildNameList(names.items, count);
+    defer PyObject.decRef(list);
+    try PyObject.setAttrString(module_obj, cstr("__all__"), list);
+}
+
+fn setSubmodulePath(
+    module_obj: *c.PyObject,
+    spec_obj: *c.PyObject,
+) PyError!void {
+    const locations = try getAttrOptional(spec_obj, cstr("submodule_search_locations"));
+    if (locations) |locs| {
+        defer PyObject.decRef(locs);
+        if (locs != ffi.pyNone()) {
+            try PyObject.setAttrString(module_obj, cstr("__path__"), locs);
+            return;
+        }
+    }
+    const path_list = try PyList.new(0);
+    defer PyObject.decRef(path_list);
+    try PyObject.setAttrString(spec_obj, cstr("submodule_search_locations"), path_list);
+    try PyObject.setAttrString(module_obj, cstr("__path__"), path_list);
+}
+
+fn setSubmoduleHooks(module_obj: *c.PyObject, lazy: bool) PyError!void {
+    try PyModule.addFunctions(module_obj, @ptrCast(&submodule_dir_methods));
+    if (lazy) {
+        try PyModule.addFunctions(module_obj, @ptrCast(&lazy_submodule_getattr_methods));
+    }
+}
+
+fn destroySubmoduleRuntimeState(capsule: [*c]c.PyObject) callconv(.c) void {
+    if (capsule == null) return;
+    const raw = c.PyCapsule_GetPointer(capsule, @ptrCast(submodule_state_capsule_name.ptr)) orelse {
+        if (errors.errorOccurred()) PyErr.clear();
+        return;
+    };
+    const state: *SubmoduleRuntimeState = @ptrCast(@alignCast(raw));
+    ffi.allocator.destroy(state);
+}
+
+fn getModuleRuntimeState(module_obj: *c.PyObject) PyError!?*SubmoduleRuntimeState {
+    const dict = try PyModule.getDict(module_obj);
+    const key = try PyUnicode.fromSlice(submodule_state_attr_name);
+    defer PyObject.decRef(key);
+    const capsule = (try PyDict.getItemWithError(dict, key)) orelse return null;
+    if (c.PyCapsule_IsValid(capsule, @ptrCast(submodule_state_capsule_name.ptr)) == 0) {
+        if (errors.errorOccurred()) PyErr.clear();
+        return null;
+    }
+    const raw = c.PyCapsule_GetPointer(capsule, @ptrCast(submodule_state_capsule_name.ptr)) orelse {
+        if (errors.errorOccurred()) PyErr.clear();
+        return null;
+    };
+    return @ptrCast(@alignCast(raw));
+}
+
+fn ensureModuleRuntimeState(module_obj: *c.PyObject) PyError!*SubmoduleRuntimeState {
+    if (try getModuleRuntimeState(module_obj)) |state| return state;
+    const state = ffi.allocator.create(SubmoduleRuntimeState) catch return error.OutOfMemory;
+    errdefer ffi.allocator.destroy(state);
+    state.* = .{ .state = PopulationState.unpopulated, .generation = 0 };
+    const capsule = c.PyCapsule_New(
+        @ptrCast(state),
+        @ptrCast(submodule_state_capsule_name.ptr),
+        &destroySubmoduleRuntimeState,
+    );
+    if (capsule == null) return error.PythonError;
+    const capsule_obj: *c.PyObject = @ptrCast(capsule);
+    defer PyObject.decRef(capsule_obj);
+    try PyObject.setAttrString(module_obj, cstr(submodule_state_attr_name), capsule_obj);
+    return state;
+}
+
+fn setModuleGeneration(module_obj: *c.PyObject, generation: u64) PyError!void {
+    const state = try ensureModuleRuntimeState(module_obj);
+    state.generation = generation;
+}
+
+fn applySubmoduleMetadata(
+    module_obj: *c.PyObject,
+    parent_name: []const u8,
+    module_def: *const Module,
+    spec_obj: *c.PyObject,
+    loader_obj: *c.PyObject,
+) PyError!void {
+    const doc_obj = try PyUnicode.fromSlice(module_def.doc);
+    defer PyObject.decRef(doc_obj);
+    try PyObject.setAttrString(module_obj, cstr("__doc__"), doc_obj);
+
+    const package_obj = try PyUnicode.fromSlice(parent_name);
+    defer PyObject.decRef(package_obj);
+    try PyObject.setAttrString(module_obj, cstr("__package__"), package_obj);
+
+    try PyObject.setAttrString(module_obj, cstr("__spec__"), spec_obj);
+    try PyObject.setAttrString(module_obj, cstr("__loader__"), loader_obj);
+    if (childModuleHasSubmodules(module_def)) {
+        try setSubmodulePath(module_obj, spec_obj);
+    }
+    try setSubmoduleAll(module_obj, module_def);
+    _ = try ensureModuleRuntimeState(module_obj);
+    try setSubmoduleHooks(module_obj, module_def.lazy);
+}
+
+fn moduleSpecClass() PyError!*c.PyObject {
+    if (module_spec_class) |cls| return cls;
+    const machinery = try PyImport.importModule("importlib.machinery");
+    defer PyObject.decRef(machinery);
+    const cls = try PyObject.getAttrString(machinery, cstr("ModuleSpec"));
+    module_spec_class = cls;
+    return cls;
+}
+
+fn createSubmoduleSpec(
+    name: []const u8,
+    parent_name: []const u8,
+    loader_obj: *c.PyObject,
+    is_package: bool,
+) PyError!*c.PyObject {
+    const spec_cls = try moduleSpecClass();
+    const args = try PyTuple.new(2);
+    defer PyObject.decRef(args);
+    const name_obj = try PyUnicode.fromSlice(name);
+    try PyTuple.setItem(args, 0, name_obj);
+    PyObject.incRef(loader_obj);
+    try PyTuple.setItem(args, 1, loader_obj);
+
+    const kwargs = try PyDict.new();
+    defer PyObject.decRef(kwargs);
+    const origin_name = cstr("origin");
+    const origin_obj = try PyUnicode.fromSlice(parent_name);
+    defer PyObject.decRef(origin_obj);
+    try PyDict.setItemString(kwargs, origin_name, origin_obj);
+    if (is_package) {
+        const is_package_obj = try PyBool.fromBool(true);
+        defer PyObject.decRef(is_package_obj);
+        try PyDict.setItemString(kwargs, cstr("is_package"), is_package_obj);
+    }
+    return PyObject.call(spec_cls, args, kwargs);
+}
+
+fn registerVirtualSubclass(
+    abc_attr: [:0]const u8,
+    subclass: *c.PyObject,
+) PyError!void {
+    const abc = try PyImport.importModule(cstr("importlib.abc"));
+    defer PyObject.decRef(abc);
+    const base_cls = try PyObject.getAttrString(abc, abc_attr);
+    defer PyObject.decRef(base_cls);
+    const register_name = try PyUnicode.fromSlice("register");
+    defer PyObject.decRef(register_name);
+    const result = try PyObject.callMethodOneArg(base_cls, register_name, subclass);
+    PyObject.decRef(result);
+}
+
+fn ensureSubmoduleLoaderType() PyError!*c.PyObject {
+    if (submodule_loader_type) |type_obj| return type_obj;
+    var spec: c.PyType_Spec = .{
+        .name = @ptrCast(cstr("alloconda._SubmoduleLoader").ptr),
+        .basicsize = @intCast(@sizeOf(SubmoduleLoaderObject)),
+        .itemsize = 0,
+        .flags = @intCast(c.Py_TPFLAGS_DEFAULT),
+        .slots = @ptrCast(@constCast(&submodule_loader_type_slots)),
+    };
+    const type_obj = try PyType.fromSpec(&spec);
+    errdefer PyObject.decRef(type_obj);
+    try registerVirtualSubclass(cstr("Loader"), type_obj);
+    submodule_loader_type = type_obj;
+    return type_obj;
+}
+
+fn ensureSubmoduleFinderType() PyError!*c.PyObject {
+    if (submodule_finder_type) |type_obj| return type_obj;
+    var spec: c.PyType_Spec = .{
+        .name = @ptrCast(cstr("alloconda._SubmoduleFinder").ptr),
+        .basicsize = @intCast(@sizeOf(c.PyObject)),
+        .itemsize = 0,
+        .flags = @intCast(c.Py_TPFLAGS_DEFAULT),
+        .slots = @ptrCast(@constCast(&submodule_finder_type_slots)),
+    };
+    const type_obj = try PyType.fromSpec(&spec);
+    errdefer PyObject.decRef(type_obj);
+    try registerVirtualSubclass(cstr("MetaPathFinder"), type_obj);
+    submodule_finder_type = type_obj;
+    return type_obj;
+}
+
+fn createSubmoduleLoader(module_def: *const Module, generation: u64) PyError!*c.PyObject {
+    const type_obj = try ensureSubmoduleLoaderType();
+    const raw_obj = try PyObject.callNoArgs(type_obj);
+    errdefer PyObject.decRef(raw_obj);
+    const loader: *SubmoduleLoaderObject = @ptrCast(@alignCast(raw_obj));
+    loader.module_def = module_def;
+    loader.generation = generation;
+    return raw_obj;
+}
+
+fn isSubmoduleLoader(obj: *c.PyObject) bool {
+    const type_obj = submodule_loader_type orelse return false;
+    const type_ptr: *c.PyTypeObject = @ptrCast(type_obj);
+    return c.PyObject_TypeCheck(obj, type_ptr) != 0;
+}
+
+fn createSubmoduleModuleWithSpec(
+    name: []const u8,
+    parent_name: []const u8,
+    module_def: *const Module,
+    loader_obj: *c.PyObject,
+    spec_obj: *c.PyObject,
+    generation: u64,
+) PyError!*c.PyObject {
+    const name_z = try nameSentinel(name);
+    defer ffi.allocator.free(name_z);
+    const module_obj = try PyModule.new(name_z);
+    errdefer PyObject.decRef(module_obj);
+    try applySubmoduleMetadata(module_obj, parent_name, module_def, spec_obj, loader_obj);
+    try setModuleGeneration(module_obj, generation);
+    return module_obj;
+}
+
+fn createSubmoduleObject(
+    child_name: [:0]const u8,
+    parent_name: []const u8,
+    module_def: *const Module,
+    generation: u64,
+) PyError!SubmoduleCreated {
+    const loader_obj = try createSubmoduleLoader(module_def, generation);
+    errdefer PyObject.decRef(loader_obj);
+    const spec_obj = try createSubmoduleSpec(
+        child_name,
+        parent_name,
+        loader_obj,
+        childModuleHasSubmodules(module_def),
+    );
+    defer PyObject.decRef(spec_obj);
+    const module_obj = try PyModule.new(child_name);
+    errdefer PyObject.decRef(module_obj);
+    try applySubmoduleMetadata(module_obj, parent_name, module_def, spec_obj, loader_obj);
+    try setModuleGeneration(module_obj, generation);
+    return .{ .module = module_obj, .loader = loader_obj };
+}
+
+fn populateSubmoduleModule(
+    module_obj: *c.PyObject,
+    loader: *SubmoduleLoaderObject,
+) PyError!void {
+    const state = try ensureModuleRuntimeState(module_obj);
+    if (state.state == PopulationState.populated or state.state == PopulationState.populating) return;
+    state.state = PopulationState.populating;
+    errdefer state.state = PopulationState.unpopulated;
+    const runtime_name = try PyModule.getName(module_obj);
+    if (loader.module_def.inner.m_methods != null) {
+        try PyModule.addFunctions(module_obj, loader.module_def.inner.m_methods);
+    }
+    try loader.module_def.populateModule(module_obj, runtime_name, state.generation);
+    state.state = PopulationState.populated;
+}
+
+fn loaderFromModule(module_obj: *c.PyObject) PyError!?*SubmoduleLoaderObject {
+    const loader_obj = (try getAttrOptional(module_obj, cstr("__loader__"))) orelse return null;
+    defer PyObject.decRef(loader_obj);
+    if (!isSubmoduleLoader(loader_obj)) return null;
+    return @ptrCast(@alignCast(loader_obj));
+}
+
+fn existingSubmoduleModule(
+    child_name: [:0]const u8,
+    module_def: *const Module,
+) PyError!?ExistingSubmodule {
+    const modules = try PyImport.getModuleDict();
+    const key = try PyUnicode.fromSlice(child_name);
+    defer PyObject.decRef(key);
+    const item = (try PyDict.getItemWithError(modules, key)) orelse return null;
+    const loader = (try loaderFromModule(item)) orelse return null;
+    if (loader.module_def != module_def) return null;
+    const state = (try getModuleRuntimeState(item)) orelse return null;
+    PyObject.incRef(item);
+    return .{ .module = item, .loader = loader, .generation = state.generation };
+}
+
 fn createSubmodule(
     parent_obj: *c.PyObject,
     parent_runtime_name: []const u8,
     nested: *const NestedModule,
+    generation: u64,
 ) PyError!void {
     const child_name = try submoduleRuntimeName(parent_runtime_name, nested.attr_name);
     defer ffi.allocator.free(child_name);
+    const modules = try PyImport.getModuleDict();
 
-    const child_obj = try PyModule.new(child_name);
+    var child_obj: *c.PyObject = undefined;
+    var child_loader: *SubmoduleLoaderObject = undefined;
+    var owned_loader_obj: ?*c.PyObject = null;
+    var register_in_sys_modules = true;
+
+    if (try existingSubmoduleModule(child_name, &nested.module)) |existing| {
+        var keep_existing = false;
+        defer if (!keep_existing) PyObject.decRef(existing.module);
+        if (existing.generation == generation) {
+            child_obj = existing.module;
+            child_loader = existing.loader;
+            keep_existing = true;
+        } else {
+            const created = try createSubmoduleObject(
+                child_name,
+                parent_runtime_name,
+                &nested.module,
+                generation,
+            );
+            child_obj = created.module;
+            owned_loader_obj = created.loader;
+            child_loader = @ptrCast(@alignCast(created.loader));
+            // A newer root import already owns this sys.modules name; keep
+            // the older generation's child private to its parent instead of
+            // clobbering the newer module.
+            if (existing.generation > generation) register_in_sys_modules = false;
+        }
+    } else {
+        const created = try createSubmoduleObject(
+            child_name,
+            parent_runtime_name,
+            &nested.module,
+            generation,
+        );
+        child_obj = created.module;
+        owned_loader_obj = created.loader;
+        child_loader = @ptrCast(@alignCast(created.loader));
+    }
     defer PyObject.decRef(child_obj);
-    try setSubmoduleMetadata(child_obj, parent_runtime_name, &nested.module);
-    try nested.module.populateModule(child_obj, child_name);
+    defer if (owned_loader_obj) |obj| PyObject.decRef(obj);
+
     try PyModule.addObjectRef(parent_obj, nested.attr_name, child_obj);
-}
-
-fn setSubmoduleMetadata(
-    child_obj: *c.PyObject,
-    parent_runtime_name: []const u8,
-    module_def: *const Module,
-) PyError!void {
-    const doc_obj = try PyUnicode.fromSlice(module_def.doc);
-    defer PyObject.decRef(doc_obj);
-    try PyObject.setAttrString(child_obj, cstr("__doc__"), doc_obj);
-
-    const pkg_obj = try PyUnicode.fromSlice(parent_runtime_name);
-    defer PyObject.decRef(pkg_obj);
-    try PyObject.setAttrString(child_obj, cstr("__package__"), pkg_obj);
-
-    if (module_def.inner.m_methods != null) {
-        try PyModule.addFunctions(child_obj, module_def.inner.m_methods);
+    if (register_in_sys_modules) {
+        try PyDict.setItemString(modules, child_name, child_obj);
+    }
+    if (!nested.module.lazy) {
+        try populateSubmoduleModule(child_obj, child_loader);
     }
 }
+
+fn ensureRootModulePath(module_obj: *c.PyObject) PyError!void {
+    if (try getAttrOptional(module_obj, cstr("__path__"))) |existing| {
+        PyObject.decRef(existing);
+        return;
+    }
+    const path_list = try PyList.new(0);
+    defer PyObject.decRef(path_list);
+    try PyObject.setAttrString(module_obj, cstr("__path__"), path_list);
+}
+
+fn purgeSubmoduleEntries(
+    parent_runtime_name: []const u8,
+    submodules: []const NestedModule,
+) PyError!void {
+    const modules = try PyImport.getModuleDict();
+    for (submodules) |*nested| {
+        const child_name = try submoduleRuntimeName(parent_runtime_name, nested.attr_name);
+        defer ffi.allocator.free(child_name);
+        if (nested.module.submodules) |children| {
+            try purgeSubmoduleEntries(child_name, children);
+        }
+        if (c.PyDict_DelItemString(modules, @ptrCast(child_name.ptr)) != 0) {
+            if (errors.errorOccurred()) PyErr.clear();
+        }
+    }
+}
+
+fn registerSubmoduleDefinition(
+    full_name: []const u8,
+    module_def: *const Module,
+    generation: u64,
+) PyError!void {
+    const dict = if (submodule_definitions) |existing| existing else blk: {
+        const created = try PyDict.new();
+        submodule_definitions = created;
+        break :blk created;
+    };
+    const key = try PyUnicode.fromSlice(full_name);
+    defer PyObject.decRef(key);
+    const capsule = c.PyCapsule_New(
+        @ptrCast(@constCast(module_def)),
+        @ptrCast(submodule_capsule_name.ptr),
+        null,
+    );
+    if (capsule == null) return error.PythonError;
+    const capsule_obj: *c.PyObject = @ptrCast(capsule);
+    defer PyObject.decRef(capsule_obj);
+    const generation_obj = try PyLong.fromUnsignedLongLong(generation);
+    defer PyObject.decRef(generation_obj);
+    const value = try PyTuple.new(2);
+    defer PyObject.decRef(value);
+    PyObject.incRef(capsule_obj);
+    try PyTuple.setItem(value, 0, capsule_obj);
+    PyObject.incRef(generation_obj);
+    try PyTuple.setItem(value, 1, generation_obj);
+    try PyDict.setItem(dict, key, value);
+}
+
+fn registerSubmoduleDefinitions(
+    parent_runtime_name: []const u8,
+    submodules: []const NestedModule,
+    generation: u64,
+) PyError!void {
+    for (submodules) |*nested| {
+        const child_name = try submoduleRuntimeName(parent_runtime_name, nested.attr_name);
+        defer ffi.allocator.free(child_name);
+        try registerSubmoduleDefinition(child_name, &nested.module, generation);
+        if (nested.module.submodules) |children| {
+            try registerSubmoduleDefinitions(child_name, children, generation);
+        }
+    }
+}
+
+fn lookupSubmoduleDefinition(name: []const u8) PyError!?RegisteredSubmodule {
+    const dict = submodule_definitions orelse return null;
+    const key = try PyUnicode.fromSlice(name);
+    defer PyObject.decRef(key);
+    const value = (try PyDict.getItemWithError(dict, key)) orelse return null;
+    const count = try PyTuple.size(value);
+    if (count < 2) return null;
+    const capsule = try PyTuple.getItem(value, 0);
+    if (c.PyCapsule_IsValid(capsule, @ptrCast(submodule_capsule_name.ptr)) == 0) {
+        if (errors.errorOccurred()) PyErr.clear();
+        return null;
+    }
+    const raw = c.PyCapsule_GetPointer(capsule, @ptrCast(submodule_capsule_name.ptr)) orelse {
+        if (errors.errorOccurred()) PyErr.clear();
+        return null;
+    };
+    const generation_obj = try PyTuple.getItem(value, 1);
+    const generation = try PyLong.asUnsignedLongLong(generation_obj);
+    return .{
+        .module_def = @ptrCast(@alignCast(raw)),
+        .generation = generation,
+    };
+}
+
+fn installMetaPathFinder(finder: *c.PyObject) PyError!void {
+    const sys_mod = try PyImport.importModule("sys");
+    defer PyObject.decRef(sys_mod);
+    const meta_path = try PyObject.getAttrString(sys_mod, cstr("meta_path"));
+    defer PyObject.decRef(meta_path);
+    const count = try PyList.size(meta_path);
+    var i: usize = 0;
+    while (i < count) : (i += 1) {
+        const item = try PyList.getItem(meta_path, i);
+        if (item == finder) return;
+    }
+    try PyList.insert(meta_path, 0, finder);
+}
+
+fn ensureSubmoduleFinderInstance() PyError!*c.PyObject {
+    if (submodule_finder_instance) |finder| return finder;
+    const type_obj = try ensureSubmoduleFinderType();
+    const finder = try PyObject.callNoArgs(type_obj);
+    submodule_finder_instance = finder;
+    return finder;
+}
+
+fn ensureSubmoduleRuntime() PyError!void {
+    _ = try ensureSubmoduleLoaderType();
+    const finder = try ensureSubmoduleFinderInstance();
+    try installMetaPathFinder(finder);
+}
+
+fn allocondaModuleSpec(module_obj: *c.PyObject) PyError!?*c.PyObject {
+    const spec_obj = (try getAttrOptional(module_obj, cstr("__spec__"))) orelse return null;
+    var keep = false;
+    defer if (!keep) PyObject.decRef(spec_obj);
+    if (spec_obj == ffi.pyNone()) return null;
+    const loader_obj = (try getAttrOptional(module_obj, cstr("__loader__"))) orelse return null;
+    defer PyObject.decRef(loader_obj);
+    if (!isSubmoduleLoader(loader_obj)) return null;
+    keep = true;
+    return spec_obj;
+}
+
+fn raiseMissingAttribute(module_obj: *c.PyObject, name: []const u8) PyError {
+    const module_name = PyModule.getName(module_obj) catch blk: {
+        if (errors.errorOccurred()) PyErr.clear();
+        break :blk "module";
+    };
+    return errors.raiseFmt(.AttributeError, "module '{s}' has no attribute '{s}'", .{ module_name, name });
+}
+
+fn submoduleGetattrImpl(
+    self_c: [*c]c.PyObject,
+    name_c: [*c]c.PyObject,
+) PyError!*c.PyObject {
+    if (self_c == null or name_c == null) {
+        return raise(.TypeError, "module __getattr__ requires an attribute name");
+    }
+    const module_obj: *c.PyObject = @ptrCast(self_c);
+    const name_obj: *c.PyObject = @ptrCast(name_c);
+    const name = try PyUnicode.slice(name_obj);
+    const loader_obj = (try getAttrOptional(module_obj, cstr("__loader__"))) orelse
+        return raiseMissingAttribute(module_obj, name);
+    defer PyObject.decRef(loader_obj);
+    if (!isSubmoduleLoader(loader_obj)) return raiseMissingAttribute(module_obj, name);
+    const loader: *SubmoduleLoaderObject = @ptrCast(@alignCast(loader_obj));
+    if (try getModuleRuntimeState(module_obj)) |state| {
+        if (state.state == PopulationState.unpopulated) {
+            if (!moduleDefHasMember(loader.module_def, name)) {
+                return raiseMissingAttribute(module_obj, name);
+            }
+            try populateSubmoduleModule(module_obj, loader);
+        } else if (state.state == PopulationState.populating) {
+            return raiseMissingAttribute(module_obj, name);
+        }
+    } else {
+        try populateSubmoduleModule(module_obj, loader);
+    }
+    const dict = try PyModule.getDict(module_obj);
+    if (try PyDict.getItemWithError(dict, name_obj)) |item| {
+        PyObject.incRef(item);
+        return @ptrCast(item);
+    }
+    return raiseMissingAttribute(module_obj, name);
+}
+
+fn submoduleGetattrCallback(
+    self_c: [*c]c.PyObject,
+    name_c: [*c]c.PyObject,
+) callconv(.c) [*c]c.PyObject {
+    return submoduleGetattrImpl(self_c, name_c) catch |err| {
+        if (!errors.errorOccurred()) errors.setPythonError(err);
+        return null;
+    };
+}
+
+fn submoduleDirImpl(self_c: [*c]c.PyObject) PyError!*c.PyObject {
+    if (self_c == null) return raise(.TypeError, "module __dir__ requires a module");
+    const module_obj: *c.PyObject = @ptrCast(self_c);
+    var names: std.ArrayList([]const u8) = .empty;
+    defer names.deinit(ffi.allocator);
+
+    const dict = try PyModule.getDict(module_obj);
+    var pos: c.Py_ssize_t = 0;
+    while (PyDict.next(dict, &pos)) |entry| {
+        if (PyUnicode.slice(entry.key)) |key| {
+            if (mem.eql(u8, key, submodule_state_attr_name)) continue;
+            names.append(ffi.allocator, key) catch return error.OutOfMemory;
+        } else |_| {
+            if (errors.errorOccurred()) PyErr.clear();
+        }
+    }
+
+    if (try loaderFromModule(module_obj)) |loader| {
+        try collectModuleMemberNames(ffi.allocator, loader.module_def, &names);
+    }
+    const count = sortAndDedupe(names.items);
+    return buildNameList(names.items, count);
+}
+
+fn submoduleDirCallback(
+    self_c: [*c]c.PyObject,
+    _: [*c]c.PyObject,
+) callconv(.c) [*c]c.PyObject {
+    return submoduleDirImpl(self_c) catch |err| {
+        if (!errors.errorOccurred()) errors.setPythonError(err);
+        return null;
+    };
+}
+
+fn submoduleLoaderCreateModule(
+    self_c: [*c]c.PyObject,
+    spec_c: [*c]c.PyObject,
+) callconv(.c) [*c]c.PyObject {
+    return submoduleLoaderCreateModuleImpl(self_c, spec_c) catch |err| {
+        if (!errors.errorOccurred()) errors.setPythonError(err);
+        return null;
+    };
+}
+
+fn submoduleLoaderCreateModuleImpl(
+    self_c: [*c]c.PyObject,
+    spec_c: [*c]c.PyObject,
+) PyError!*c.PyObject {
+    if (self_c == null or spec_c == null) {
+        return raise(.TypeError, "create_module requires a module spec");
+    }
+    const loader_obj: *c.PyObject = @ptrCast(self_c);
+    if (!isSubmoduleLoader(loader_obj)) {
+        return raise(.TypeError, "invalid alloconda submodule loader");
+    }
+    const loader: *SubmoduleLoaderObject = @ptrCast(@alignCast(loader_obj));
+    const spec_obj: *c.PyObject = @ptrCast(spec_c);
+    const name_obj = (try getAttrOptional(spec_obj, cstr("name"))) orelse
+        return raise(.TypeError, "module spec has no name");
+    defer PyObject.decRef(name_obj);
+    const name = try PyUnicode.slice(name_obj);
+    const parent_name = parentNameFromChildName(name);
+    return createSubmoduleModuleWithSpec(
+        name,
+        parent_name,
+        loader.module_def,
+        loader_obj,
+        spec_obj,
+        loader.generation,
+    );
+}
+
+fn submoduleLoaderExecModule(
+    self_c: [*c]c.PyObject,
+    module_c: [*c]c.PyObject,
+) callconv(.c) [*c]c.PyObject {
+    return submoduleLoaderExecModuleImpl(self_c, module_c) catch |err| {
+        if (!errors.errorOccurred()) errors.setPythonError(err);
+        return null;
+    };
+}
+
+fn submoduleLoaderExecModuleImpl(
+    self_c: [*c]c.PyObject,
+    module_c: [*c]c.PyObject,
+) PyError!*c.PyObject {
+    if (self_c == null or module_c == null) {
+        return raise(.TypeError, "exec_module requires a module");
+    }
+    const loader_obj: *c.PyObject = @ptrCast(self_c);
+    if (!isSubmoduleLoader(loader_obj)) {
+        return raise(.TypeError, "invalid alloconda submodule loader");
+    }
+    const loader: *SubmoduleLoaderObject = @ptrCast(@alignCast(loader_obj));
+    const module_obj: *c.PyObject = @ptrCast(module_c);
+    const name = try PyModule.getName(module_obj);
+    const parent_name = parentNameFromChildName(name);
+    const spec_obj = (try getAttrOptional(module_obj, cstr("__spec__"))) orelse
+        try createSubmoduleSpec(name, parent_name, loader_obj, childModuleHasSubmodules(loader.module_def));
+    defer PyObject.decRef(spec_obj);
+    try applySubmoduleMetadata(module_obj, parent_name, loader.module_def, spec_obj, loader_obj);
+    const state = try ensureModuleRuntimeState(module_obj);
+    if (state.generation == 0) state.generation = loader.generation;
+    if (!loader.module_def.lazy) {
+        try populateSubmoduleModule(module_obj, loader);
+    }
+    return ffi.pyNoneOwned();
+}
+
+fn submoduleFinderFindSpec(
+    self_c: [*c]c.PyObject,
+    args_c: [*c]c.PyObject,
+) callconv(.c) [*c]c.PyObject {
+    return submoduleFinderFindSpecImpl(self_c, args_c) catch |err| {
+        if (!errors.errorOccurred()) errors.setPythonError(err);
+        return null;
+    };
+}
+
+fn submoduleFinderFindSpecImpl(
+    self_c: [*c]c.PyObject,
+    args_c: [*c]c.PyObject,
+) PyError!*c.PyObject {
+    _ = self_c;
+    if (args_c == null) return raise(.TypeError, "find_spec() requires a module name");
+    const args: *c.PyObject = @ptrCast(args_c);
+    const arg_count = try PyTuple.size(args);
+    if (arg_count < 1) return raise(.TypeError, "find_spec() requires a module name");
+    const name_obj = try PyTuple.getItem(args, 0);
+    const name = try PyUnicode.slice(name_obj);
+
+    const modules = try PyImport.getModuleDict();
+    if (try PyDict.getItemWithError(modules, name_obj)) |module_obj| {
+        if (try allocondaModuleSpec(module_obj)) |spec_obj| return spec_obj;
+        return ffi.pyNoneOwned();
+    }
+
+    const registered = (try lookupSubmoduleDefinition(name)) orelse return ffi.pyNoneOwned();
+    const loader_obj = try createSubmoduleLoader(registered.module_def, registered.generation);
+    defer PyObject.decRef(loader_obj);
+    const parent_name = parentNameFromChildName(name);
+    return createSubmoduleSpec(
+        name,
+        parent_name,
+        loader_obj,
+        childModuleHasSubmodules(registered.module_def),
+    );
+}
+
+const lazy_submodule_getattr_methods = [_]c.PyMethodDef{
+    .{
+        .ml_name = "__getattr__",
+        .ml_meth = @ptrCast(&submoduleGetattrCallback),
+        .ml_flags = c.METH_O,
+        .ml_doc = "Populate and return a lazily defined submodule attribute.",
+    },
+    .{ .ml_name = null, .ml_meth = null, .ml_flags = 0, .ml_doc = null },
+};
+
+const submodule_dir_methods = [_]c.PyMethodDef{
+    .{
+        .ml_name = "__dir__",
+        .ml_meth = @ptrCast(&submoduleDirCallback),
+        .ml_flags = c.METH_NOARGS,
+        .ml_doc = "List module attributes, including lazily defined names.",
+    },
+    .{ .ml_name = null, .ml_meth = null, .ml_flags = 0, .ml_doc = null },
+};
+
+const submodule_loader_methods = [_]c.PyMethodDef{
+    .{
+        .ml_name = "create_module",
+        .ml_meth = @ptrCast(&submoduleLoaderCreateModule),
+        .ml_flags = c.METH_O,
+        .ml_doc = "Create a synthetic alloconda child module for a module spec.",
+    },
+    .{
+        .ml_name = "exec_module",
+        .ml_meth = @ptrCast(&submoduleLoaderExecModule),
+        .ml_flags = c.METH_O,
+        .ml_doc = "Populate a synthetic alloconda child module if needed.",
+    },
+    .{ .ml_name = null, .ml_meth = null, .ml_flags = 0, .ml_doc = null },
+};
+
+const submodule_loader_type_slots = [_]c.PyType_Slot{
+    .{ .slot = c.Py_tp_methods, .pfunc = @ptrCast(@constCast(&submodule_loader_methods)) },
+    .{ .slot = 0, .pfunc = null },
+};
+
+const submodule_finder_methods = [_]c.PyMethodDef{
+    .{
+        .ml_name = "find_spec",
+        .ml_meth = @ptrCast(&submoduleFinderFindSpec),
+        .ml_flags = c.METH_VARARGS,
+        .ml_doc = "Return import specs for registered alloconda submodules.",
+    },
+    .{ .ml_name = null, .ml_meth = null, .ml_flags = 0, .ml_doc = null },
+};
+
+const submodule_finder_type_slots = [_]c.PyType_Slot{
+    .{ .slot = c.Py_tp_methods, .pfunc = @ptrCast(@constCast(&submodule_finder_methods)) },
+    .{ .slot = 0, .pfunc = null },
+};
 
 /// Convenience module builder.
 pub fn module(
@@ -2688,6 +3583,7 @@ fn submoduleCount(comptime submodules: anytype) usize {
 
 fn finalizeSubmodule(comptime full_name: []const u8, comptime sub: Submodule) Module {
     var result: Module = .init(full_name, sub.doc);
+    result.lazy = sub.is_lazy;
     if (sub.methods != null) result.inner.m_methods = @constCast(sub.methods);
     if (sub.types) |types| result.types = qualifyClassDefs(full_name, types);
     result.attrs = sub.attrs;

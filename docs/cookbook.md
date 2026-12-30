@@ -40,10 +40,29 @@ pub const MODULE = py.module("Example package module", .{
 
 Python can then use `example.math.add(1, 2)` and
 `from example.math import add` without any extra packaging setup. Children are
-created eagerly during module initialization and registered in `sys.modules`;
-see [Writing modules](zig-api.md#nested-modules-submodules) for metadata and
-limitations (there is no lazy loading or import spec for child modules,
-tracked in [#83](https://github.com/mattrobenolt/alloconda/issues/83)).
+created eagerly during module initialization, registered in `sys.modules`, and
+expose import specs, loaders, package metadata (`__path__` when they have
+descendants), `__all__`, and working `importlib.util.find_spec` /
+`importlib.reload`; see
+[Writing modules](zig-api.md#nested-modules-submodules) for metadata and
+limitations.
+
+Add `.lazy()` to a child definition when a large child module (including
+classes, exceptions, and nested descendants) should only be populated on first
+attribute access or import-attribute load:
+
+```zig
+pub const MODULE = py.module("Example package module", .{})
+    .withSubmodules(.{
+        .math = py.submodule("Math helpers.", .{
+            .add = py.function(add, .{}),
+        }).lazy(),
+    });
+```
+
+Lazy children still expose metadata, specs, `dir()`, and `__all__` eagerly;
+`from example.math import add`, `import example.math`, and
+`importlib.import_module("example.math")` work as usual.
 
 ## Property descriptors
 

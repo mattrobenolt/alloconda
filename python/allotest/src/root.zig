@@ -1348,6 +1348,55 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     }).withAttrs(.{
         .EXTRA_TAG = extra_tag,
     }),
+    .lazy_sub = py.submodule("Lazy child module.", .{
+        .lazy_add = py.function(lazyAdd, .{
+            .doc = "Add two integers in a lazy child module",
+            .args = &.{ "a", "b" },
+        }),
+        .lazy_raise_error = py.function(lazyRaiseError, .{
+            .doc = "Raise the lazy child module's custom exception",
+            .args = &.{"message"},
+        }),
+        .lazy_error_type = py.function(lazyErrorType, .{ .doc = "Return the lazy child exception type" }),
+    }).withAttrs(.{
+        .LAZY_VERSION = lazy_module_version,
+        .LAZY_COUNT = lazy_module_count,
+    }).withTypes(.{
+        .LazyAdder = LazyAdder,
+        .LazyBox = LazyBox,
+    }).withExceptions(.{
+        .LazyError = lazy_error,
+    }).withSubmodules(.{
+        .deep = py.submodule("Lazy deep child module.", .{
+            .lazy_deep_ping = py.function(lazyDeepPing, .{ .doc = "Return a ping from the lazy deep module" }),
+        }).withAttrs(.{
+            .LAZY_DEEP_TAG = lazy_deep_tag,
+        }),
+        .nested_lazy = py.submodule("Nested lazy child module.", .{
+            .nested_lazy_value = py.function(nestedLazyValue, .{ .doc = "Return the nested lazy module value" }),
+        }).withAttrs(.{
+            .NESTED_LAZY_TAG = nested_lazy_tag,
+        }).lazy(),
+    }).lazy(),
+    .lazy_dotted = py.submodule("Lazy dotted child module.", .{
+        .lazy_dotted_add = py.function(lazyDottedAdd, .{
+            .doc = "Add two integers in the lazy dotted child module",
+            .args = &.{ "a", "b" },
+        }),
+    }).withSubmodules(.{
+        .deep = py.submodule("Lazy dotted deep child module.", .{
+            .deep_value = py.function(lazyDottedDeepValue, .{
+                .doc = "Return a value from the lazy dotted deep module",
+            }),
+        }).withAttrs(.{
+            .DEEP_TAG = lazy_dotted_deep_tag,
+        }),
+    }).lazy(),
+    .lazy_leaf = py.submodule("Lazy leaf child module.", .{
+        .lazy_leaf_value = py.function(lazyLeafValue, .{ .doc = "Return a value from the lazy leaf module" }),
+    }).withAttrs(.{
+        .LAZY_LEAF_TAG = lazy_leaf_tag,
+    }).lazy(),
 }).withState(ModuleState);
 
 const module_version: []const u8 = "0.1.0";
@@ -6297,9 +6346,16 @@ const sub_module_count: i64 = 7;
 const deep_module_version: []const u8 = "2.5.0";
 const leaf_tag: i64 = 99;
 const extra_tag: []const u8 = "extra";
+const lazy_module_version: []const u8 = "3.1.4";
+const lazy_module_count: i64 = 11;
+const lazy_deep_tag: i64 = 77;
+const nested_lazy_tag: i64 = 88;
+const lazy_dotted_deep_tag: i64 = 55;
+const lazy_leaf_tag: i64 = 66;
 
 const sub_error = py.exception("SubError", "Exception defined in a child module.", .ValueError);
 const deep_error = py.exception("DeepError", "Exception defined in a nested child module.", .RuntimeError);
+const lazy_error = py.exception("LazyError", "Exception defined in a lazy child module.", .ValueError);
 
 const SubBoxState = struct {
     value: i64 = 0,
@@ -6315,6 +6371,21 @@ const SubBox: type = py.Class("SubBox", "Class defined in a child module.", .{
 const SubAdder = py.Class("SubAdder", "Simple class defined in a child module.", .{
     .add = py.method(subAdderAdd, .{ .doc = "Add two integers", .args = &.{ "a", "b" } }),
 });
+
+const LazyAdder = py.Class("LazyAdder", "Simple class defined in a lazy child module.", .{
+    .add = py.method(lazyAdderAdd, .{ .doc = "Add two integers", .args = &.{ "a", "b" } }),
+});
+
+const LazyBoxState = struct {
+    value: i64 = 0,
+};
+
+// py.Class returns a type; ziglint cannot see through the .withPayload call.
+// ziglint-ignore: Z006
+const LazyBox: type = py.Class("LazyBox", "Class defined in a lazy child module.", .{
+    .__init__ = py.method(lazyBoxInit, .{ .doc = "Initialize the lazy class", .args = &.{"value"} }),
+    .get = py.method(lazyBoxGet, .{ .doc = "Return the stored value" }),
+}).withPayload(LazyBoxState);
 
 const DeepBoxState = struct {
     value: i64 = 0,
@@ -6369,4 +6440,48 @@ fn leafValue() i64 {
 
 fn extraId() i64 {
     return 1234;
+}
+
+fn lazyAdd(a: i64, b: i64) i64 {
+    return a + b;
+}
+
+fn lazyRaiseError(message: [:0]const u8) py.PyError {
+    return lazy_error.raise(message);
+}
+
+fn lazyErrorType() !py.OwnedObject {
+    return lazy_error.typeObject();
+}
+
+fn lazyDeepPing() []const u8 {
+    return "lazy-deep-pong";
+}
+
+fn nestedLazyValue() i64 {
+    return nested_lazy_tag;
+}
+
+fn lazyDottedAdd(a: i64, b: i64) i64 {
+    return a + b;
+}
+
+fn lazyDottedDeepValue() i64 {
+    return lazy_dotted_deep_tag;
+}
+
+fn lazyLeafValue() i64 {
+    return lazy_leaf_tag;
+}
+
+fn lazyAdderAdd(_: py.Object, a: i64, b: i64) i64 {
+    return a + b;
+}
+
+fn lazyBoxInit(state: *LazyBoxState, value: i64) void {
+    state.value = value;
+}
+
+fn lazyBoxGet(state: *LazyBoxState) i64 {
+    return state.value;
 }

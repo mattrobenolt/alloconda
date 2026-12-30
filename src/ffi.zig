@@ -586,6 +586,13 @@ pub const PyModule = struct {
         return mem.span(name);
     }
 
+    /// Borrowed module dictionary (`PyModule_GetDict`).
+    pub inline fn getDict(obj: *c.PyObject) !*c.PyObject {
+        const dict = c.PyModule_GetDict(obj);
+        if (dict == null) return error.PythonError;
+        return @ptrCast(dict);
+    }
+
     /// Steals a reference to `value` on success.
     pub inline fn addObject(obj: *c.PyObject, name: [:0]const u8, value: *c.PyObject) !void {
         return voidOrError(c.PyModule_AddObject(obj, @ptrCast(name.ptr), value));
@@ -868,6 +875,11 @@ pub const PyList = struct {
     /// Adds a new reference to `item` (does not steal).
     pub inline fn append(obj: *c.PyObject, item: *c.PyObject) !void {
         return voidOrError(c.PyList_Append(obj, item));
+    }
+
+    /// Inserts a new reference to `item` (does not steal).
+    pub inline fn insert(obj: *c.PyObject, index: usize, item: *c.PyObject) !void {
+        return voidOrError(c.PyList_Insert(obj, @intCast(index), item));
     }
 };
 

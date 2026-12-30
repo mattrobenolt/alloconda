@@ -121,7 +121,10 @@ The binding library covers the common shape of a CPython extension:
 
 - Modules with functions, instance methods, class methods, static methods,
   docstrings, named arguments, module attributes (`withAttrs`), and nested
-  submodules (`py.submodule` / `.withSubmodules`, including grandchildren).
+  submodules (`py.submodule` / `.withSubmodules`, including grandchildren)
+  with `importlib.machinery.ModuleSpec` metadata, custom loaders, `__path__`,
+  `__all__`/`__dir__`, finder-backed `find_spec`/`reload`, and opt-in `.lazy()`
+  deferred population.
 - PEP 489 multi-phase module initialization with opt-in per-module state and
   lifecycle/GC cleanup hooks (`Module.withState`, `.module_state`,
   `py.moduleState`).
@@ -264,15 +267,16 @@ is stable under the [API stability policy](stability.md): there are no breaking
 changes in `0.1.x`, and breaking changes before `1.0.0` require a minor release
 (`0.2.0`, `0.3.0`, ...). Reaching `1.0.0` is the longer-term stability goal. The
 remaining post-0.1.2 gaps are tracked as open GitHub issues—subinterpreters
-([#82](https://github.com/mattrobenolt/alloconda/issues/82)), lazy submodules
-and import specs ([#83](https://github.com/mattrobenolt/alloconda/issues/83)),
-and Windows ([#84](https://github.com/mattrobenolt/alloconda/issues/84)),
-rather than existing only as prose. Async support
+([#82](https://github.com/mattrobenolt/alloconda/issues/82)) and Windows
+([#84](https://github.com/mattrobenolt/alloconda/issues/84)), rather than
+existing only as prose. Async support
 ([#80](https://github.com/mattrobenolt/alloconda/issues/80),
 [#81](https://github.com/mattrobenolt/alloconda/issues/81)) is resolved:
 `Py_am_send`, async generators, and explicit asyncio integration are
-implemented and tested, and alloconda remains protocol/plumbing only. The ABI3
-limited-API reduction work tracked in
+implemented and tested, and alloconda remains protocol/plumbing only. Lazy
+submodules and import specs ([#83](https://github.com/mattrobenolt/alloconda/issues/83))
+are implemented: child modules now carry specs/loaders/`__path__` and opt-in
+`.lazy()` deferred population. The ABI3 limited-API reduction work tracked in
 [#85](https://github.com/mattrobenolt/alloconda/issues/85) is complete, with
 remaining caveats inherent to the limited API and documented in
 [Packaging](build-backend.md#abi3-limitations).
@@ -354,13 +358,6 @@ by adoption and feedback rather than silently assumed commitments:
   alloconda modules in subinterpreters. This follows up on the
   [#12](https://github.com/mattrobenolt/alloconda/issues/12)
   module-initialization scope.
-- Lazy submodules and import specs
-  ([#83](https://github.com/mattrobenolt/alloconda/issues/83)): nested
-  submodules created with `py.submodule` / `.withSubmodules` remain plain
-  module objects created eagerly during the parent's exec slot, with no
-  `__path__`, import specs, or lazy loading. This follows up on the
-  [#12](https://github.com/mattrobenolt/alloconda/issues/12)
-  module-initialization scope.
 - Windows ([#84](https://github.com/mattrobenolt/alloconda/issues/84)): not
   supported; the CLI and wheel targets cover macOS and Linux (manylinux and
   musllinux) only.
@@ -409,7 +406,7 @@ the latest PyO3 or maturin releases.
 | Classes and memory | `#[pyclass]` types with Python GC integration | `py.Class`/`py.BaseClass`, inline payloads, no-dict/slots layouts (`.withNoDict()`/`.withSlots()`), lifecycle/GC hooks, buffer slots, Python memory-domain allocators, traverse-hook aliases (`py.VisitProc`/`py.VisitArg`, [#67](https://github.com/mattrobenolt/alloconda/issues/67)), `py.Visitor` bool/error hooks ([#71](https://github.com/mattrobenolt/alloconda/issues/71)), and consuming `setOwned` setters ([#69](https://github.com/mattrobenolt/alloconda/issues/69)) |
 | Automatic type conversions | Broad built-in conversions plus ecosystem crates | Primitives, strings, optionals, tuples, fixed arrays, returned slices, struct↔dict, `py.fromPyAlloc` with recursive nested-slice allocation and `py.freePyAlloc`, opt-in `[]u8`/`[]const u8` ↔ `bytes` mappings, and explicit wrappers for common Python objects |
 | Buffer and IO interop | Buffer inputs via `PyBuffer` and stream handling through Python APIs | `py.Buffer`/`py.BytesView`/`py.StrOrBytes` inputs, `py.buffer` export slots, manual `py.IoReader`/`py.IoWriter`, and typed call-boundary IO adapters |
-| Submodules | Supported through PyO3 module APIs | PEP 489 multi-phase modules (`PyModuleDef_Init` + `Py_mod_exec`), opt-in module state/cleanup (`.withState`), and `py.submodule`/`.withSubmodules` eagerly creating plain module objects during exec; subinterpreter support is not claimed (CPython 3.12+ rejects imports; [#82](https://github.com/mattrobenolt/alloconda/issues/82)), and lazy loading/`__path__` remain post-0.1.2 gaps ([#83](https://github.com/mattrobenolt/alloconda/issues/83)) |
+| Submodules | Supported through PyO3 module APIs | PEP 489 multi-phase modules (`PyModuleDef_Init` + `Py_mod_exec`), opt-in module state/cleanup (`.withState`), and `py.submodule`/`.withSubmodules` with `ModuleSpec`/loader metadata, `__path__` package semantics, `__all__`/`__dir__`, finder-backed `find_spec`/`reload`, and opt-in `.lazy()` deferred population ([#83](https://github.com/mattrobenolt/alloconda/issues/83)); subinterpreter support is not claimed (CPython 3.12+ rejects imports; [#82](https://github.com/mattrobenolt/alloconda/issues/82)) |
 | Async/await | Available through PyO3 async integrations | Protocol slots (`__await__`, `__aiter__`, `__anext__`), `Py_am_send`/`Object.send()`, async generator wrappers, and explicit asyncio integration; no built-in event loop or async runtime ([#80](https://github.com/mattrobenolt/alloconda/issues/80), [#81](https://github.com/mattrobenolt/alloconda/issues/81)) |
 | Stable ABI (`abi3`) | Supported via PyO3's `abi3` feature | Opt-in ABI3 wheels (`--abi3`/`abi3 = true`) with a Python 3.11 minimum, the stable finalizer path on Python 3.15+, and documented inherent limited-API caveats ([#85](https://github.com/mattrobenolt/alloconda/issues/85)) |
 | Stub generation | Available through ecosystem tooling | Generated `.pyi` from module/class metadata, including nested submodules, installed with `py.typed`; hand-written stubs preserved; `MethodOptions.returns` and built-in dunder annotations cover `py.Object` returns and properties, and hand-authored aliases/generics/union coexistence docs in [#70](https://github.com/mattrobenolt/alloconda/issues/70) |
@@ -431,10 +428,8 @@ async runtime/event loop (alloconda supports `Py_am_send`, async generators,
 and explicit asyncio integration but deliberately ships no runtime;
 [#80](https://github.com/mattrobenolt/alloconda/issues/80),
 [#81](https://github.com/mattrobenolt/alloconda/issues/81)), subinterpreter
-support ([#82](https://github.com/mattrobenolt/alloconda/issues/82)),
-lazy/`__path__` submodules
-([#83](https://github.com/mattrobenolt/alloconda/issues/83)), or a broad library
-of automatic conversions. `0.1.2` shipped on 2026-12-24 with operational and
+support ([#82](https://github.com/mattrobenolt/alloconda/issues/82)), or a broad
+library of automatic conversions. `0.1.2` shipped on 2026-12-24 with operational and
 CLI follow-ups for `alloconda develop`, local scaffold fingerprints, and
 release-compatible Zig dependency pinning
 ([#76](https://github.com/mattrobenolt/alloconda/issues/76),

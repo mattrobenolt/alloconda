@@ -1031,6 +1031,53 @@ class _ExtraModule(types.ModuleType):
 sub: _SubModule
 extra: _ExtraModule
 
+# Lazy submodules
+class LazyAdder:
+    def __init__(self) -> None: ...
+    def add(self, a: int, b: int) -> int: ...
+
+class LazyBox:
+    def __init__(self, value: int) -> None: ...
+    def get(self) -> int: ...
+
+class LazyError(ValueError): ...
+
+class _LazySubDeepModule(types.ModuleType):
+    LAZY_DEEP_TAG: int
+    def lazy_deep_ping(self) -> str: ...
+
+class _LazySubNestedLazyModule(types.ModuleType):
+    NESTED_LAZY_TAG: int
+    def nested_lazy_value(self) -> int: ...
+
+class _LazySubModule(types.ModuleType):
+    LAZY_VERSION: str
+    LAZY_COUNT: int
+    deep: _LazySubDeepModule
+    nested_lazy: _LazySubNestedLazyModule
+    LazyAdder: type[LazyAdder]
+    LazyBox: type[LazyBox]
+    LazyError: type[LazyError]
+    def lazy_add(self, a: int, b: int) -> int: ...
+    def lazy_raise_error(self, message: str) -> None: ...
+    def lazy_error_type(self) -> type[LazyError]: ...
+
+class _LazyDottedDeepModule(types.ModuleType):
+    DEEP_TAG: int
+    def deep_value(self) -> int: ...
+
+class _LazyDottedModule(types.ModuleType):
+    deep: _LazyDottedDeepModule
+    def lazy_dotted_add(self, a: int, b: int) -> int: ...
+
+class _LazyLeafModule(types.ModuleType):
+    LAZY_LEAF_TAG: int
+    def lazy_leaf_value(self) -> int: ...
+
+lazy_sub: _LazySubModule
+lazy_dotted: _LazyDottedModule
+lazy_leaf: _LazyLeafModule
+
 __all__ = [
     "DEFAULT_SIZE",
     "ENABLED",
@@ -1271,6 +1318,9 @@ __all__ = [
     "iterator_collect",
     "kwargs_collect",
     "kwargs_optional",
+    "lazy_dotted",
+    "lazy_leaf",
+    "lazy_sub",
     "list_append",
     "list_create",
     "list_get",
