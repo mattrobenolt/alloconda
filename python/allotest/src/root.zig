@@ -589,6 +589,62 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
         mappingItems,
         .{ .doc = "Return PyMapping_Items as a list", .args = &.{"obj"} },
     ),
+    .object_send = py.function(
+        objectSend,
+        .{ .doc = "Step an iterator with Object.send/PyIter_Send", .args = &.{ "obj", "value" } },
+    ),
+    .async_generator_check = py.function(
+        asyncGeneratorCheck,
+        .{ .doc = "Return whether an object is an async generator", .args = &.{"obj"} },
+    ),
+    .async_generator_asend = py.function(
+        asyncGeneratorAsend,
+        .{ .doc = "Call asend on an async generator and return the awaitable", .args = &.{ "agen", "value" } },
+    ),
+    .async_generator_athrow = py.function(
+        asyncGeneratorAthrow,
+        .{ .doc = "Call athrow on an async generator and return the awaitable", .args = &.{ "agen", "exc" } },
+    ),
+    .async_generator_aclose = py.function(
+        asyncGeneratorAclose,
+        .{ .doc = "Call aclose on an async generator and return the awaitable", .args = &.{"agen"} },
+    ),
+    .async_generator_anext = py.function(
+        asyncGeneratorAnext,
+        .{ .doc = "Call __anext__ on an async generator and return the awaitable", .args = &.{"agen"} },
+    ),
+    .async_generator_aiter = py.function(
+        asyncGeneratorAiter,
+        .{ .doc = "Call __aiter__ on an async generator", .args = &.{"agen"} },
+    ),
+    .async_generator_roundtrip = py.function(
+        asyncGeneratorRoundtrip,
+        .{ .doc = "Accept and return an async generator", .args = &.{"agen"} },
+    ),
+    .schedule_soon = py.function(
+        scheduleSoon,
+        .{ .doc = "Schedule a callback on the running asyncio loop", .args = &.{"callback"} },
+    ),
+    .schedule_later = py.function(
+        scheduleLater,
+        .{
+            .doc = "Schedule a delayed callback on the running asyncio loop",
+            .args = &.{ "delay", "callback" },
+        },
+    ),
+    .create_task = py.function(
+        createTask,
+        .{ .doc = "Create an asyncio Task on the running loop", .args = &.{"coro"} },
+    ),
+    .resolved_future = py.function(
+        resolvedFuture,
+        .{ .doc = "Create a resolved Future on the running loop", .args = &.{"value"} },
+    ),
+    .pending_future = py.function(pendingFuture, .{ .doc = "Create a pending Future on the running loop" }),
+    .failed_future = py.function(
+        failedFuture,
+        .{ .doc = "Create a Future failed with ValueError on the running loop", .args = &.{"message"} },
+    ),
     .obj_callmethod0 = py.function(objCallmethod0, .{ .doc = "Call method with no args" }),
     .obj_callmethod1 = py.function(objCallmethod1, .{ .doc = "Call method with one arg" }),
     .obj_callmethodkw0 = py.function(
@@ -1209,6 +1265,9 @@ pub const MODULE = py.module("Alloconda test suite module.", .{
     .IterCounter = IterCounter,
     .AwaitableValue = AwaitableValue,
     .AsyncCounter = AsyncCounter,
+    .SendAwaitable = SendAwaitable,
+    .SendEcho = SendEcho,
+    .SendOptionalEcho = SendOptionalEcho,
     .ContainsBox = ContainsBox,
     .InitBox = InitBox,
     .AttrAccessBox = AttrAccessBox,
@@ -2338,6 +2397,101 @@ fn objectIterCollect(obj: py.Object) !py.OwnedList {
 
 fn mappingItems(obj: py.Object) !py.OwnedList {
     return obj.mappingItems();
+}
+
+fn sendOutcomeTuple(outcome: py.SendOutcome) !py.OwnedTuple {
+    switch (outcome) {
+        .yielded => |value| {
+            defer value.deinit();
+            return py.Tuple.from(.{ "yielded", value });
+        },
+        .returned => |value| {
+            defer value.deinit();
+            return py.Tuple.from(.{ "returned", value });
+        },
+    }
+}
+
+fn objectSend(obj: py.Object, value: py.Object) !py.OwnedTuple {
+    return sendOutcomeTuple(try obj.send(value));
+}
+
+fn asyncGeneratorCheck(obj: py.Object) bool {
+    return obj.isAsyncGenerator();
+}
+
+fn asyncGeneratorAsend(agen: py.AsyncGenerator, value: py.Object) !py.OwnedObject {
+    return agen.asend(value);
+}
+
+fn asyncGeneratorAthrow(agen: py.AsyncGenerator, exc: py.Object) !py.OwnedObject {
+    return agen.athrow(exc);
+}
+
+fn asyncGeneratorAclose(agen: py.AsyncGenerator) !py.OwnedObject {
+    return agen.aclose();
+}
+
+fn asyncGeneratorAnext(agen: py.AsyncGenerator) !py.OwnedObject {
+    return agen.anext();
+}
+
+fn asyncGeneratorAiter(agen: py.AsyncGenerator) !py.OwnedObject {
+    return agen.aiter();
+}
+
+fn asyncGeneratorRoundtrip(agen: py.AsyncGenerator) py.AsyncGenerator {
+    return agen;
+}
+
+fn getRunningLoop() !py.OwnedObject {
+    const asyncio = try py.importModule("asyncio");
+    defer asyncio.deinit();
+    return asyncio.callMethod("get_running_loop", .{});
+}
+
+fn scheduleSoon(callback: py.Object) !py.OwnedObject {
+    const loop = try getRunningLoop();
+    defer loop.deinit();
+    return loop.callMethod("call_soon", .{callback});
+}
+
+fn scheduleLater(delay: f64, callback: py.Object) !py.OwnedObject {
+    const loop = try getRunningLoop();
+    defer loop.deinit();
+    return loop.callMethod("call_later", .{ delay, callback });
+}
+
+fn createTask(coro: py.Object) !py.OwnedObject {
+    const loop = try getRunningLoop();
+    defer loop.deinit();
+    return loop.callMethod("create_task", .{coro});
+}
+
+fn resolvedFuture(value: py.Object) !py.OwnedObject {
+    const loop = try getRunningLoop();
+    defer loop.deinit();
+    const future = try loop.callMethod("create_future", .{});
+    errdefer future.deinit();
+    _ = try future.callMethod("set_result", .{value});
+    return future;
+}
+
+fn pendingFuture() !py.OwnedObject {
+    const loop = try getRunningLoop();
+    defer loop.deinit();
+    return loop.callMethod("create_future", .{});
+}
+
+fn failedFuture(message: []const u8) !py.OwnedObject {
+    const loop = try getRunningLoop();
+    defer loop.deinit();
+    const future = try loop.callMethod("create_future", .{});
+    errdefer future.deinit();
+    const exc = try py.newException(.ValueError, .{message});
+    defer exc.deinit();
+    _ = try future.callMethod("set_exception", .{exc});
+    return future;
 }
 
 fn objCallmethod0(obj: py.Object, name: [:0]const u8) !py.OwnedObject {
@@ -4878,6 +5032,115 @@ fn asyncCounterAnext(self: py.Object) !py.OwnedObject {
     const value = state.current;
     state.current += 1;
     return AwaitableValue.newWithPayload(.{ .value = value });
+}
+
+const SendAwaitableState = struct {
+    value: i64 = 0,
+    yields_left: i64 = 0,
+    yielded_value: ?i64 = null,
+    fail: bool = false,
+    send_calls: i64 = 0,
+    next_calls: i64 = 0,
+};
+
+// py.Class returns a type; ziglint cannot see through the .withPayload call.
+// ziglint-ignore: Z006
+const SendAwaitable: type = py.Class(
+    "SendAwaitable",
+    "Awaitable iterator driven by the Py_am_send slot.",
+    .{
+        .__init__ = py.method(sendAwaitableInit, .{
+            .doc = "Initialize value, yields, error flag, and yielded payload",
+            .args = &.{ "value", "yields", "fail", "yielded" },
+        }),
+        .__await__ = py.method(sendAwaitableAwait, .{ .doc = "Return the await iterator" }),
+        .__iter__ = py.method(sendAwaitableIter, .{ .doc = "Return the await iterator" }),
+        .__next__ = py.method(sendAwaitableNext, .{ .doc = "Fallback stepping via __next__" }),
+        .__send__ = py.method(sendAwaitableSend, .{ .doc = "Advance the awaitable with Py_am_send" }),
+        .send_calls = py.method(sendAwaitableSendCalls, .{ .doc = "Return the number of am_send calls" }),
+        .next_calls = py.method(sendAwaitableNextCalls, .{ .doc = "Return the number of __next__ calls" }),
+    },
+).withPayload(SendAwaitableState);
+
+fn sendAwaitableInit(self: py.Object, value: i64, yields: i64, fail: bool, yielded: ?i64) !void {
+    const state = try SendAwaitable.payloadFrom(self);
+    state.* = .{
+        .value = value,
+        .yields_left = yields,
+        .yielded_value = yielded,
+        .fail = fail,
+    };
+}
+
+fn sendAwaitableAwait(self: py.Object) !py.OwnedObject {
+    return self.incref();
+}
+
+fn sendAwaitableIter(self: py.Object) !py.OwnedObject {
+    return self.incref();
+}
+
+fn sendFallbackNext(_: py.Object) !i64 {
+    return py.raise(.RuntimeError, "__send__ slot was not used");
+}
+
+fn sendAwaitableSend(self: *SendAwaitableState, _: py.Object) py.PyError!py.SendResult(?i64) {
+    self.send_calls += 1;
+    if (self.fail) return py.raise(.ValueError, "send failed");
+    if (self.yields_left > 0) {
+        self.yields_left -= 1;
+        return .{ .yielded = self.yielded_value };
+    }
+    return .{ .returned = self.value };
+}
+
+fn sendAwaitableNext(self: py.Object) py.PyError!?i64 {
+    const state = try SendAwaitable.payloadFrom(self);
+    state.next_calls += 1;
+    if (state.fail) return py.raise(.ValueError, "send failed");
+    if (state.yields_left > 0) {
+        state.yields_left -= 1;
+        return state.yielded_value;
+    }
+    const value_obj: py.OwnedObject = try .from(state.value);
+    defer value_obj.deinit();
+    return py.raiseObject(.StopIteration, value_obj.ptr);
+}
+
+fn sendAwaitableSendCalls(self: py.Object) !i64 {
+    const state = try SendAwaitable.payloadFrom(self);
+    return state.send_calls;
+}
+
+fn sendAwaitableNextCalls(self: py.Object) !i64 {
+    const state = try SendAwaitable.payloadFrom(self);
+    return state.next_calls;
+}
+
+const SendEcho = py.Class("SendEcho", "Class for py.Object receiver am_send testing.", .{
+    .__send__ = py.method(sendEchoSend, .{ .doc = "Echo the sent value through am_send" }),
+    .__iter__ = py.method(sendEchoIter, .{ .doc = "Return the iterator" }),
+    .__next__ = py.method(sendFallbackNext, .{ .doc = "Fail if the send slot is bypassed" }),
+});
+
+fn sendEchoSend(self: py.Object, value: py.Object) py.SendResult(py.Object) {
+    _ = self;
+    return .{ .returned = value };
+}
+
+fn sendEchoIter(self: py.Object) !py.OwnedObject {
+    return self.incref();
+}
+
+const SendOptionalEcho = py.Class("SendOptionalEcho", "Class for ?py.Object receiver am_send testing.", .{
+    .__send__ = py.method(sendOptionalEchoSend, .{ .doc = "Echo the sent value through am_send" }),
+    .__iter__ = py.method(sendEchoIter, .{ .doc = "Return the iterator" }),
+    .__next__ = py.method(sendFallbackNext, .{ .doc = "Fail if the send slot is bypassed" }),
+});
+
+fn sendOptionalEchoSend(self: ?py.Object, value: py.Object) py.PyError!py.SendResult(py.Object) {
+    _ = self;
+    return .{ .returned = value };
 }
 
 // Contains methods

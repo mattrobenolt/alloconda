@@ -119,6 +119,7 @@ fn buildMethodArray(comptime methods: anytype, comptime count: usize) [count]Met
     inline for (info.@"struct".field_names) |field_name| {
         const spec = @field(methods, field_name);
         if (comptime method_mod.isPropertySpec(spec) or method_mod.isBufferSpec(spec)) continue;
+        if (comptime method_mod.isSlotOnlyField(field_name)) continue;
         out[index] = methodMeta(field_name, spec);
         index += 1;
     }
@@ -222,6 +223,7 @@ fn buildMemberArray(
         if (comptime method_mod.isPropertySpec(spec)) {
             out[index] = .{ .property = propertyMeta(field_name, spec) };
         } else {
+            if (comptime method_mod.isSlotOnlyField(field_name)) continue;
             out[index] = .{ .method = methodMeta(field_name, spec) };
         }
         index += 1;

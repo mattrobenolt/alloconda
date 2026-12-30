@@ -788,7 +788,7 @@ pub fn buildMethodDefs(
 
     inline for (field_names) |field_name| {
         const spec = @field(methods, field_name);
-        if (comptime isPropertySpec(spec) or isBufferSpec(spec)) continue;
+        if (comptime isPropertySpec(spec) or isBufferSpec(spec) or isSlotOnlyField(field_name)) continue;
         const Func = @TypeOf(spec.func);
         const kind = @TypeOf(spec).kind;
         defs[index] = buildMethodDef(Func, field_name, kind, spec, layout);
@@ -803,6 +803,15 @@ pub fn buildMethodDefs(
 pub fn isPropertySpec(comptime value: anytype) bool {
     const info = @typeInfo(@TypeOf(value));
     return info == .@"struct" and @hasDecl(@TypeOf(value), "is_property_spec");
+}
+
+/// Return true for slot-only class methods-struct fields that are wired as
+/// CPython slots but not emitted as Python methods (currently `__send__` for
+/// `Py_am_send`).
+///
+/// These fields are only valid in `py.Class` / `py.BaseClass` methods structs.
+pub fn isSlotOnlyField(comptime field_name: []const u8) bool {
+    return mem.eql(u8, field_name, "__send__");
 }
 
 /// Return the number of property specs in a methods struct.
@@ -973,6 +982,27 @@ pub fn unarySlotFromSpec(
 ) ?*anyopaque {
     validateUnarySpec(Func, kind, spec, name);
     const Wrapper = UnaryWrapperType(spec.func, layout, spec.options.bytes);
+    return @ptrCast(@constCast(&Wrapper.call));
+}
+
+/// Build a `Py_am_send` slot from a slot-only `.__send__` method spec.
+///
+/// The handler must be an instance `py.method` with a `py.Object`,
+/// `?py.Object`, or `*Payload` receiver plus one sent-value parameter, and must
+/// return `py.SendResult(T)` or `py.PyError!py.SendResult(T)`.
+pub fn sendSlotFromSpec(
+    comptime Func: type,
+    comptime kind: MethodKind,
+    comptime spec: MethodSpec(Func, kind),
+    comptime name: []const u8,
+    comptime layout: ClassLayout,
+) ?*anyopaque {
+    validateSendSpec(Func, kind, spec, name);
+    const Wrapper = SendWrapperType(spec.func, layout, spec.options.bytes);
+    comptime {
+        const typed: ffi.SendFunc = &Wrapper.call;
+        _ = typed;
+    }
     return @ptrCast(@constCast(&Wrapper.call));
 }
 
@@ -1707,6 +1737,80 @@ fn callSlotUnary(
     return callImpl(func, self_obj, null, true, false, false, null, .python, layout, bytes);
 }
 
+const SendSlotStep = struct {
+    kind: enum { yielded, returned },
+    /// New reference owned by the caller.
+    value: *c.PyObject,
+};
+
+fn sendPayloadToPy(comptime T: type, value: T, comptime bytes: bool) PyError!*c.PyObject {
+    if (comptime T == void) return pyNoneOwned();
+    return types.toPyMode(T, value, types.conversionMode(bytes));
+}
+
+/// Call a send slot (self, value) and convert `SendResult(T)` to a raw
+/// `PYGEN_NEXT`/`PYGEN_RETURN` step plus a new-reference value.
+fn callSlotSend(
+    comptime func: anytype,
+    self_obj: ?*c.PyObject,
+    value_obj: ?*c.PyObject,
+    comptime layout: ClassLayout,
+    comptime bytes: bool,
+) PyError!SendSlotStep {
+    const byte_mode = comptime types.conversionMode(bytes);
+    const fn_info = @typeInfo(@TypeOf(func)).@"fn";
+    const params = comptime paramTypes(fn_info.param_types);
+    const info = comptime receiverInfo(func, .instance, false, false);
+    const value_type = params[info.hidden];
+    const ret_type = fn_info.return_type orelse
+        @compileError("__send__ handler must return py.SendResult(T) or py.PyError!py.SendResult(T)");
+    const ret_is_error_union = @typeInfo(ret_type) == .error_union;
+    const ret_payload = switch (@typeInfo(ret_type)) {
+        .error_union => |eu| eu.payload,
+        else => ret_type,
+    };
+    const send_payload = comptime types.sendResultPayload(ret_payload) orelse
+        @compileError("__send__ handler must return py.SendResult(T) or py.PyError!py.SendResult(T)");
+
+    var tuple: meta.ArgsTuple(@TypeOf(func)) = undefined;
+    var auto_done: [params.len]bool = @splat(false);
+    defer cleanupAutoAdapters(func, &tuple, auto_done[0..]);
+    try assignReceiver(func, true, false, false, self_obj, &tuple, layout);
+    tuple[info.hidden] = try types.fromPyMode(value_type, value_obj, byte_mode);
+    if (markAutoAdapter(value_type, &tuple[info.hidden])) auto_done[info.hidden] = true;
+
+    const handler_result = if (comptime ret_is_error_union) blk: {
+        const value = @call(.auto, func, tuple) catch |err| {
+            errors.setPythonError(err);
+            return error.PythonError;
+        };
+        break :blk value;
+    } else @call(.auto, func, tuple);
+
+    const converted = switch (handler_result) {
+        .yielded => |payload| blk: {
+            const py_value = sendPayloadToPy(send_payload, payload, bytes) catch |err| {
+                errors.setPythonError(err);
+                return error.PythonError;
+            };
+            break :blk SendSlotStep{ .kind = .yielded, .value = py_value };
+        },
+        .returned => |payload| blk: {
+            const py_value = sendPayloadToPy(send_payload, payload, bytes) catch |err| {
+                errors.setPythonError(err);
+                return error.PythonError;
+            };
+            break :blk SendSlotStep{ .kind = .returned, .value = py_value };
+        },
+    };
+    finishAutoAdapters(func, &tuple, auto_done[0..]) catch |err| {
+        PyObject.decRef(converted.value);
+        errors.setPythonError(err);
+        return error.PythonError;
+    };
+    return converted;
+}
+
 /// Call a binary slot (self, arg) by packing args into a tuple and dispatching.
 /// This matches slots like __add__, __getattr__, __contains__, etc.
 fn callSlotBinary(
@@ -1777,6 +1881,31 @@ fn tupleFromIndexValue(
     }
 
     return tuple;
+}
+
+fn SendWrapperType(comptime func: anytype, comptime layout: ClassLayout, comptime bytes: bool) type {
+    return struct {
+        fn call(
+            self: [*c]c.PyObject,
+            value: [*c]c.PyObject,
+            result: [*c][*c]c.PyObject,
+        ) callconv(.c) c.PySendResult {
+            if (result != null) result[0] = null;
+            const self_obj: ?*c.PyObject = if (self == null) null else @as(*c.PyObject, @ptrCast(self));
+            const value_obj: ?*c.PyObject = if (value == null) null else @as(*c.PyObject, @ptrCast(value));
+            const step = callSlotSend(func, self_obj, value_obj, layout, bytes) catch |err| {
+                errors.setPythonError(err);
+                return c.PYGEN_ERROR;
+            };
+            if (result == null) {
+                PyObject.decRef(step.value);
+                errors.setError(.RuntimeError, "Py_am_send called with a null result pointer");
+                return c.PYGEN_ERROR;
+            }
+            result[0] = step.value;
+            return if (step.kind == .yielded) c.PYGEN_NEXT else c.PYGEN_RETURN;
+        }
+    };
 }
 
 fn UnaryWrapperType(comptime func: anytype, comptime layout: ClassLayout, comptime bytes: bool) type {
@@ -3837,6 +3966,30 @@ fn validateBinarySpec(
     rejectDefaults(spec.options.defaults, name);
 }
 
+fn validateSendSpec(
+    comptime Func: type,
+    comptime kind: MethodKind,
+    comptime spec: MethodSpec(Func, kind),
+    comptime name: []const u8,
+) void {
+    validateBinarySpec(Func, kind, spec, name);
+    const ret_type = @typeInfo(Func).@"fn".return_type orelse
+        @compileError(fmt.comptimePrint(
+            "{s} must return py.SendResult(T) or py.PyError!py.SendResult(T)",
+            .{name},
+        ));
+    const payload = switch (@typeInfo(ret_type)) {
+        .error_union => |eu| eu.payload,
+        else => ret_type,
+    };
+    if (comptime types.sendResultPayload(payload) == null) {
+        @compileError(fmt.comptimePrint(
+            "{s} must return py.SendResult(T) or py.PyError!py.SendResult(T), got {s}",
+            .{ name, @typeName(ret_type) },
+        ));
+    }
+}
+
 fn validateTernarySpec(
     comptime Func: type,
     comptime kind: MethodKind,
@@ -4526,6 +4679,8 @@ fn isPythonKeyword(comptime name: []const u8) bool {
 fn isSupportedFromPyWrapper(comptime T: type) bool {
     return T == Object or
         T == types.OwnedObject or
+        T == types.AsyncGenerator or
+        T == types.OwnedAsyncGenerator or
         T == types.Bytes or
         T == types.OwnedBytes or
         T == types.BytesView or
@@ -4947,7 +5102,7 @@ pub fn methodCount(comptime methods: anytype) usize {
     var count: usize = 0;
     inline for (info.@"struct".field_names) |field_name| {
         const spec = @field(methods, field_name);
-        if (comptime isPropertySpec(spec) or isBufferSpec(spec)) continue;
+        if (comptime isPropertySpec(spec) or isBufferSpec(spec) or isSlotOnlyField(field_name)) continue;
         count += 1;
     }
     return count;

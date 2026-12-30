@@ -89,13 +89,14 @@ Zig has no runtime or garbage collector. Alloconda follows that model:
   `List.setOwned`/`Tuple.setOwned` setters
   ([#69](https://github.com/mattrobenolt/alloconda/issues/69)) transfer
   wrapper ownership explicitly while `set` remains non-consuming.
-- Extensions link against the Python C API directly; there is no async runtime
-  or background thread pool built in. Async protocol slots expose the CPython
-  `__await__`/`__aiter__`/`__anext__` surface without hiding an event loop;
-  asyncio integration stays explicit through normal Python calls. `am_send` /
-  async generators are not implemented
-  ([#80](https://github.com/mattrobenolt/alloconda/issues/80)), and optional
-  event-loop/runtime integration is tracked in
+- Extensions link against the Python C API directly; there is no async runtime,
+  event loop, or background thread pool built in. Async protocol slots expose
+  the CPython `__await__`/`__aiter__`/`__anext__`/`Py_am_send` surface, and
+  `py.AsyncGenerator` / `Object.send()` wrap async generators and
+  `PyIter_Send` without hiding an event loop. Asyncio integration stays
+  explicit through normal Python calls (`get_running_loop`, `create_task`,
+  `call_soon`, `call_later`, `add_reader`/`add_writer`, `Future`/`Task`); the
+  decision is documented in
   [#81](https://github.com/mattrobenolt/alloconda/issues/81).
 
 The library stays small enough to read. When the wrappers do not cover a C API
@@ -144,7 +145,9 @@ The binding library covers the common shape of a CPython extension:
   comparisons (`__eq__` through `__ge__`, with `?bool` for `NotImplemented`),
   attribute access hooks, descriptors, numeric and in-place operators, container
   protocol slots, iteration, async protocol slots (`__await__`, `__aiter__`,
-  `__anext__`), buffer protocol slots (`py.buffer`), context managers,
+  `__anext__`, slot-only `__send__`/`Py_am_send`), `Object.send()`/
+  `PyIter_Send`, async generator wrappers (`py.AsyncGenerator`), buffer
+  protocol slots (`py.buffer`), context managers,
   `__call__`, `py.property` getset descriptors, and no-dict/slots-only layouts
   (`.withNoDict()` / `.withSlots()`).
 - Inline payload storage for per-instance Zig state, with typed `payloadFrom`
@@ -159,7 +162,8 @@ The binding library covers the common shape of a CPython extension:
   structs with `py.freePyAlloc` for matching cleanup. Wrapper types cover
   `py.Object`, `py.Bytes`, `py.ByteArray`, `py.BytesView`, `py.StrOrBytes`,
   `py.List`, `py.Dict`, `py.Tuple`, `py.Set`, `py.FrozenSet`, `py.Sequence`,
-  `py.Iterator`, `py.Buffer`, and the typed IO adapters. `[]u8`/`[]const u8`
+  `py.Iterator`, `py.AsyncGenerator`, `py.Buffer`, and the typed IO adapters.
+  `[]u8`/`[]const u8`
   keep their existing `str` mapping by default; `MethodOptions.bytes = true`
   (or `py.fromPyBytes`/`py.fromPyAllocBytes`/`py.toPyBytes`) opts into Python
   `bytes` mappings for byte slices and nested fields.
@@ -258,14 +262,16 @@ and the exit criteria met. `0.1.2` is the current release and shipped on
 is stable under the [API stability policy](stability.md): there are no breaking
 changes in `0.1.x`, and breaking changes before `1.0.0` require a minor release
 (`0.2.0`, `0.3.0`, ...). Reaching `1.0.0` is the longer-term stability goal. The
-remaining post-0.1.2 gaps are tracked as open GitHub issues—async support
-([#80](https://github.com/mattrobenolt/alloconda/issues/80),
-[#81](https://github.com/mattrobenolt/alloconda/issues/81)), subinterpreters
+remaining post-0.1.2 gaps are tracked as open GitHub issues—subinterpreters
 ([#82](https://github.com/mattrobenolt/alloconda/issues/82)), lazy submodules
 and import specs ([#83](https://github.com/mattrobenolt/alloconda/issues/83)),
 Windows ([#84](https://github.com/mattrobenolt/alloconda/issues/84)), and ABI3
 limitations ([#85](https://github.com/mattrobenolt/alloconda/issues/85)),
-rather than existing only as prose.
+rather than existing only as prose. Async support
+([#80](https://github.com/mattrobenolt/alloconda/issues/80),
+[#81](https://github.com/mattrobenolt/alloconda/issues/81)) is resolved:
+`Py_am_send`, async generators, and explicit asyncio integration are
+implemented and tested, and alloconda remains protocol/plumbing only.
 
 ### 0.1.2 release status
 
@@ -335,12 +341,6 @@ were validated for the release. See [Roadmap](roadmap.md#exit-criteria).
 These remaining post-0.1.2 gaps are tracked as open GitHub issues, prioritized
 by adoption and feedback rather than silently assumed commitments:
 
-- Async support: protocol slots (`__await__`, `__aiter__`, `__anext__`)
-  are implemented and asyncio integration works through normal Python calls, but
-  there is no async runtime or event-loop integration
-  ([#81](https://github.com/mattrobenolt/alloconda/issues/81)), and `am_send` /
-  async generators are not implemented
-  ([#80](https://github.com/mattrobenolt/alloconda/issues/80)).
 - Subinterpreters
   ([#82](https://github.com/mattrobenolt/alloconda/issues/82)): modules use
   PEP 489 multi-phase initialization and support opt-in per-module
@@ -400,7 +400,7 @@ the latest PyO3 or maturin releases.
 | Automatic type conversions | Broad built-in conversions plus ecosystem crates | Primitives, strings, optionals, tuples, fixed arrays, returned slices, struct↔dict, `py.fromPyAlloc` with recursive nested-slice allocation and `py.freePyAlloc`, opt-in `[]u8`/`[]const u8` ↔ `bytes` mappings, and explicit wrappers for common Python objects |
 | Buffer and IO interop | Buffer inputs via `PyBuffer` and stream handling through Python APIs | `py.Buffer`/`py.BytesView`/`py.StrOrBytes` inputs, `py.buffer` export slots, manual `py.IoReader`/`py.IoWriter`, and typed call-boundary IO adapters |
 | Submodules | Supported through PyO3 module APIs | PEP 489 multi-phase modules (`PyModuleDef_Init` + `Py_mod_exec`), opt-in module state/cleanup (`.withState`), and `py.submodule`/`.withSubmodules` eagerly creating plain module objects during exec; subinterpreter support is not claimed (CPython 3.12+ rejects imports; [#82](https://github.com/mattrobenolt/alloconda/issues/82)), and lazy loading/`__path__` remain post-0.1.2 gaps ([#83](https://github.com/mattrobenolt/alloconda/issues/83)) |
-| Async/await | Available through PyO3 async integrations | Protocol slots only; no async runtime, `am_send`, or async generators, tracked in [#80](https://github.com/mattrobenolt/alloconda/issues/80) and [#81](https://github.com/mattrobenolt/alloconda/issues/81) |
+| Async/await | Available through PyO3 async integrations | Protocol slots (`__await__`, `__aiter__`, `__anext__`), `Py_am_send`/`Object.send()`, async generator wrappers, and explicit asyncio integration; no built-in event loop or async runtime ([#80](https://github.com/mattrobenolt/alloconda/issues/80), [#81](https://github.com/mattrobenolt/alloconda/issues/81)) |
 | Stable ABI (`abi3`) | Supported via PyO3's `abi3` feature | Opt-in ABI3 wheels (`--abi3`/`abi3 = true`) with a Python 3.11 minimum and documented limited-API caveats ([#85](https://github.com/mattrobenolt/alloconda/issues/85)) |
 | Stub generation | Available through ecosystem tooling | Generated `.pyi` from module/class metadata, including nested submodules, installed with `py.typed`; hand-written stubs preserved; `MethodOptions.returns` and built-in dunder annotations cover `py.Object` returns and properties, and hand-authored aliases/generics/union coexistence docs in [#70](https://github.com/mattrobenolt/alloconda/issues/70) |
 | Windows | Supported | Not supported ([#84](https://github.com/mattrobenolt/alloconda/issues/84)) |
@@ -416,8 +416,9 @@ and Linux.
 
 It is not yet a drop-in replacement for a mature PyO3/maturin project that
 needs Windows wheels
-([#84](https://github.com/mattrobenolt/alloconda/issues/84)), an async runtime
-integration (`am_send`, async generators;
+([#84](https://github.com/mattrobenolt/alloconda/issues/84)), an alloconda-owned
+async runtime/event loop (alloconda supports `Py_am_send`, async generators,
+and explicit asyncio integration but deliberately ships no runtime;
 [#80](https://github.com/mattrobenolt/alloconda/issues/80),
 [#81](https://github.com/mattrobenolt/alloconda/issues/81)), subinterpreter
 support ([#82](https://github.com/mattrobenolt/alloconda/issues/82)),

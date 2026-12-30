@@ -131,6 +131,38 @@ pub fn ObjectBase(comptime owns: bool) type {
             return Iterator.fromObject(self.borrow());
         }
 
+        /// Step this generator, coroutine, async generator, or iterator with
+        /// `PyIter_Send`, sending `value`.
+        ///
+        /// Returns a `SendOutcome`: `.yielded` for `PYGEN_NEXT` values and
+        /// `.returned` for `PYGEN_RETURN` values, both owning new references.
+        /// `value` is borrowed when it is a wrapper or raw pointer and is
+        /// converted with a temporary reference otherwise; it is never
+        /// consumed. Python exceptions propagate as `error.PythonError`.
+        pub fn send(self: Self, value: anytype) PyError!SendOutcome {
+            const T = @TypeOf(value);
+            var converted: ?*c.PyObject = null;
+            defer if (converted) |obj| PyObject.decRef(obj);
+            const value_ptr: *c.PyObject = if (comptime isWrapperType(T) or T == *c.PyObject) blk: {
+                if (comptime T == *c.PyObject) break :blk value;
+                break :blk wrapperPtr(value);
+            } else blk: {
+                converted = try toPyNewRef(T, value);
+                break :blk converted.?;
+            };
+            const result = try PyIter.send(self.ptr, value_ptr);
+            return switch (result.kind) {
+                .yielded => .{ .yielded = .{ .ptr = result.value } },
+                .returned => .{ .returned = .{ .ptr = result.value } },
+            };
+        }
+
+        /// Return true if this object is a Python async generator object
+        /// (`isinstance(obj, types.AsyncGeneratorType)`).
+        pub fn isAsyncGenerator(self: Self) bool {
+            return checkAsyncGenerator(self.ptr);
+        }
+
         /// Materialize this object as a sequence (`PySequence_Fast`).
         ///
         /// The returned `Sequence` owns the list or tuple reference.
@@ -444,6 +476,43 @@ pub const BorrowedObject = ObjectBase(false);
 
 /// Borrowed object wrapper used for Python parameters and borrowed views.
 pub const Object = BorrowedObject;
+
+/// Zig-friendly result type for a `Py_am_send` slot handler.
+///
+/// `.yielded` maps to `PYGEN_NEXT`; `.returned` maps to `PYGEN_RETURN`.
+/// Return `py.PyError!SendResult(T)` to report Python exceptions
+/// (`PYGEN_ERROR`). Both payload types convert to Python with the usual
+/// `toPy` rules, which create a new reference for the slot's result
+/// out-parameter.
+///
+/// Bind the handler with the slot-only `.__send__` field in a class methods
+/// struct (see `py.Class`); it is not emitted as a Python method.
+pub fn SendResult(comptime T: type) type {
+    return union(enum) {
+        /// `PYGEN_NEXT`: the iterator yielded a value.
+        yielded: T,
+        /// `PYGEN_RETURN`: the iterator returned a value.
+        returned: T,
+
+        /// Compile-time marker used by the slot validation helper.
+        pub const is_send_result = true;
+        /// Payload type of both union variants.
+        pub const Payload = T;
+    };
+}
+
+/// Result of `Object.send` / `PyIter_Send`.
+///
+/// Both variants own a new reference to the yielded (`PYGEN_NEXT`) or
+/// returned (`PYGEN_RETURN`) value. Release the payload with `deinit()`.
+pub const SendOutcome = SendResult(OwnedObject);
+
+/// Return the payload type when `T` is `SendResult(P)`, or null otherwise.
+pub fn sendResultPayload(comptime T: type) ?type {
+    if (@typeInfo(T) != .@"union") return null;
+    if (!@hasDecl(T, "is_send_result") or !T.is_send_result) return null;
+    return T.Payload;
+}
 
 /// Sentinel type for the "not supplied" state of `Maybe(T)`.
 ///
@@ -2927,6 +2996,137 @@ pub const Iterator = struct {
         return .{ .ptr = item.? };
     }
 };
+
+/// Wrapper for a Python async generator object (`types.AsyncGeneratorType`),
+/// parameterized on compile-time ownership.
+///
+/// The wrapper is interop/plumbing only: `asend`, `athrow`, `aclose`, `aiter`,
+/// and `anext` call the async generator's Python methods and return the
+/// resulting awaitable (a new owned reference). Alloconda does not run an
+/// event loop or drive awaitables; schedule and await the returned object with
+/// Python `asyncio` (or another Python event loop) from the caller.
+pub fn AsyncGeneratorBase(comptime owns: bool) type {
+    return struct {
+        obj: ObjectBase(owns),
+
+        const Self = @This();
+
+        /// Compile-time ownership flag: true for owned wrappers.
+        pub const is_owned = owns;
+
+        /// Borrow an async generator without changing refcount.
+        pub fn borrowed(ptr: *c.PyObject) AsyncGeneratorBase(false) {
+            if (comptime owns) @compileError("borrowed() is only available on borrowed wrappers");
+            return .{ .obj = .{ .ptr = ptr } };
+        }
+
+        /// Take ownership of an async generator reference (no incref).
+        pub fn owned(ptr: *c.PyObject) AsyncGeneratorBase(true) {
+            if (comptime !owns) @compileError("owned() is only available on owned wrappers");
+            return .{ .obj = .{ .ptr = ptr } };
+        }
+
+        /// Borrow an async generator without changing refcount.
+        pub fn fromObject(obj: anytype) PyError!AsyncGeneratorBase(false) {
+            if (comptime owns) @compileError("fromObject returns a borrowed wrapper; use fromObjectOwned");
+            const view = asObject(obj);
+            if (!view.isAsyncGenerator()) return raise(.TypeError, "expected async generator");
+            return .{ .obj = .{ .ptr = view.ptr } };
+        }
+
+        /// Ensure an owned async generator wrapper, incref'ing an existing
+        /// async generator.
+        pub fn fromObjectOwned(obj: anytype) PyError!AsyncGeneratorBase(true) {
+            const view = asObject(obj);
+            if (!view.isAsyncGenerator()) return raise(.TypeError, "expected async generator");
+            return .{ .obj = view.incref() };
+        }
+
+        /// Return a raw pointer for returning this wrapper to Python.
+        pub fn toPyObject(self: Self) PyError!*c.PyObject {
+            return self.obj.toPyObject();
+        }
+
+        /// Return a new owned Object referencing the same async generator.
+        pub fn toObject(self: Self) PyError!OwnedObject {
+            return self.obj.incref();
+        }
+
+        /// Increment the refcount and return an owned Object.
+        pub fn incref(self: Self) OwnedObject {
+            return self.obj.incref();
+        }
+
+        /// Consume this wrapper and return an owned Object.
+        pub fn intoObject(self: Self) OwnedObject {
+            return self.obj.intoObject();
+        }
+
+        /// Return a borrowed view of the same wrapper without changing refcounts.
+        pub fn borrow(self: Self) AsyncGeneratorBase(false) {
+            return .{ .obj = self.obj.borrow() };
+        }
+
+        /// Release the owned reference. Calling this on a borrowed wrapper is
+        /// a compile error.
+        pub fn deinit(self: Self) void {
+            if (comptime !owns) @compileError("cannot deinit a borrowed async generator wrapper");
+            self.obj.deinit();
+        }
+
+        /// Call `asend(value)` and return the owned awaitable.
+        ///
+        /// `value` is not consumed and converts like a normal method argument.
+        /// The caller must arrange for the returned awaitable to be awaited by
+        /// a Python event loop.
+        pub fn asend(self: Self, value: anytype) PyError!OwnedObject {
+            return self.obj.callMethod("asend", .{value});
+        }
+
+        /// Call `athrow(exception)` and return the owned awaitable.
+        ///
+        /// `exception` is an exception instance or type and is not consumed.
+        /// Modern single-argument `athrow` works on Python 3.11–3.15; use
+        /// `athrowWithTraceback` for the legacy three-argument form when
+        /// needed.
+        pub fn athrow(self: Self, exc: anytype) PyError!OwnedObject {
+            return self.obj.callMethod("athrow", .{exc});
+        }
+
+        /// Call the legacy three-argument `athrow(typ, value, traceback)` form
+        /// and return the owned awaitable.
+        pub fn athrowWithTraceback(
+            self: Self,
+            exception_type: anytype,
+            value: anytype,
+            traceback: anytype,
+        ) PyError!OwnedObject {
+            return self.obj.callMethod("athrow", .{ exception_type, value, traceback });
+        }
+
+        /// Call `aclose()` and return the owned awaitable that closes the async
+        /// generator when awaited.
+        pub fn aclose(self: Self) PyError!OwnedObject {
+            return self.obj.callMethod("aclose", .{});
+        }
+
+        /// Call `__aiter__()` and return the owned async iterator.
+        pub fn aiter(self: Self) PyError!OwnedObject {
+            return self.obj.callMethod("__aiter__", .{});
+        }
+
+        /// Call `__anext__()` and return the owned awaitable for the next
+        /// yielded value.
+        pub fn anext(self: Self) PyError!OwnedObject {
+            return self.obj.callMethod("__anext__", .{});
+        }
+    };
+}
+
+/// Borrowed async generator wrapper (`fromPy` parameter type).
+pub const AsyncGenerator = AsyncGeneratorBase(false);
+/// Owned async generator wrapper.
+pub const OwnedAsyncGenerator = AsyncGeneratorBase(true);
 /// RAII guard for the Python GIL.
 pub const Gil = struct {
     state: c.PyGILState_STATE,
@@ -3174,6 +3374,15 @@ inline fn checkByteArray(obj: *c.PyObject) bool {
     return obj_type == &c.PyByteArray_Type or c.PyType_IsSubtype(obj_type, &c.PyByteArray_Type) != 0;
 }
 
+/// Return true if the object is a Python async generator
+/// (`types.AsyncGeneratorType`). Uses the cached Python type both for regular
+/// and ABI3 builds so the limited API does not need `PyAsyncGen_Type`.
+fn checkAsyncGenerator(obj: *c.PyObject) bool {
+    const type_obj = cached_modules.getAsyncGeneratorType() orelse return false;
+    const async_gen_type: *c.PyTypeObject = @ptrCast(@alignCast(type_obj));
+    return PyType.isSubtype(obj, async_gen_type);
+}
+
 /// Import a module by name (new reference, returned as an owned wrapper).
 pub fn importModule(name: [:0]const u8) PyError!OwnedObject {
     return .{ .ptr = try PyImport.importModule(name) };
@@ -3189,6 +3398,8 @@ const CachedModules = struct {
     typing_mod: ?*c.PyObject = null,
     dataclasses_mod: ?*c.PyObject = null,
     none_type_obj: ?*c.PyObject = null,
+    types_mod: ?*c.PyObject = null,
+    async_generator_type_obj: ?*c.PyObject = null,
 
     fn getBuiltins(self: *CachedModules) Object {
         if (self.builtins_mod) |ptr| return .borrowed(ptr);
@@ -3219,6 +3430,24 @@ const CachedModules = struct {
         const result = type_func.call(.{none()}) catch unreachable;
         self.none_type_obj = result.ptr;
         return .borrowed(result.ptr);
+    }
+
+    fn getTypes(self: *CachedModules) Object {
+        if (self.types_mod) |ptr| return .borrowed(ptr);
+        const mod = importModule("types") catch unreachable;
+        self.types_mod = mod.ptr;
+        return .borrowed(mod.ptr);
+    }
+
+    fn getAsyncGeneratorType(self: *CachedModules) ?*c.PyObject {
+        if (self.async_generator_type_obj) |ptr| return ptr;
+        const types_mod = self.getTypes();
+        const attr = types_mod.getAttr("AsyncGeneratorType") catch {
+            PyErr.clear();
+            return null;
+        };
+        self.async_generator_type_obj = attr.ptr;
+        return attr.ptr;
     }
 };
 
@@ -3341,6 +3570,8 @@ pub fn fromPyMode(comptime T: type, obj: ?*c.PyObject, comptime mode: ByteMode) 
         // take a new reference that the receiver must release.
         OwnedObject => Object.borrowed(ptr).incref(),
         Object => Object.borrowed(ptr),
+        OwnedAsyncGenerator => try AsyncGenerator.fromObjectOwned(ptr),
+        AsyncGenerator => try AsyncGenerator.fromObject(ptr),
         OwnedBytes => try Bytes.fromObjectOwned(ptr),
         Bytes => try Bytes.fromObject(ptr),
         OwnedByteArray => try ByteArray.fromObjectOwned(ptr),
@@ -3617,6 +3848,8 @@ pub fn toPyMode(comptime T: type, value: T, comptime mode: ByteMode) PyError!*c.
         // wrappers are incref'd.
         OwnedObject,
         BorrowedObject,
+        OwnedAsyncGenerator,
+        AsyncGenerator,
         OwnedBytes,
         Bytes,
         OwnedByteArray,
@@ -3710,6 +3943,7 @@ pub fn isObjectBaseType(comptime T: type) bool {
 pub fn isContainerWrapperType(comptime T: type) bool {
     return T == Bytes or T == OwnedBytes or
         T == ByteArray or T == OwnedByteArray or
+        T == AsyncGenerator or T == OwnedAsyncGenerator or
         T == List or T == OwnedList or
         T == Dict or T == OwnedDict or
         T == Tuple or T == OwnedTuple or
@@ -3793,6 +4027,8 @@ fn toPyNewRefMode(comptime T: type, value: T, comptime mode: ByteMode) PyError!*
         },
         OwnedObject,
         BorrowedObject,
+        OwnedAsyncGenerator,
+        AsyncGenerator,
         OwnedBytes,
         Bytes,
         OwnedByteArray,
@@ -4510,6 +4746,17 @@ test "visit helpers handle null callbacks and optional objects" {
     try std.testing.expect(ok_visitor.visitOptional(null));
     try ok_visitor.visitOrError(obj);
     try ok_visitor.visitOptionalOrError(obj);
+}
+
+test "SendResult and AsyncGenerator wrapper metadata" {
+    const Step = SendResult(?i64);
+    try std.testing.expectEqual(@as(?type, ?i64), sendResultPayload(Step));
+    try std.testing.expect(sendResultPayload(OwnedObject) == null);
+    try std.testing.expect(SendOutcome == SendResult(OwnedObject));
+    try std.testing.expect(OwnedAsyncGenerator.is_owned);
+    try std.testing.expect(!AsyncGenerator.is_owned);
+    try std.testing.expect(isWrapperType(AsyncGenerator));
+    try std.testing.expect(isWrapperType(OwnedAsyncGenerator));
 }
 
 test "ownership markers distinguish owned and borrowed wrappers" {

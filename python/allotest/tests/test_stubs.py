@@ -78,6 +78,9 @@ def test_generated_stub_return_annotations_and_overrides() -> None:
     )
     assert _method_returns(_method_defs(classes["NewBox"], "__new__")[0]) == "Self"
     assert _method_returns(_method_defs(classes["DelBox"], "__del__")[0]) == "None"
+    send_awaitable = classes["SendAwaitable"]
+    assert _method_defs(send_awaitable, "__send__") == []
+    assert _method_returns(_method_defs(send_awaitable, "send_calls")[0]) == "int"
 
     # Explicit .returns annotations are emitted verbatim and take precedence
     # over derived types and built-in dunder special cases.

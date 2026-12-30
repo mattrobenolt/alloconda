@@ -99,8 +99,28 @@ one without a deleter, or reading a delete-only property raises
 
 `py.Class` and `py.BaseClass` support `__await__`, `__aiter__`, and `__anext__`
 methods, wired to CPython's `Py_am_await`, `Py_am_aiter`, and `Py_am_anext`
-slots. These are the protocol slots only: any event-loop integration stays
-explicit through normal Python calls.
+slots, plus a slot-only `.__send__` field wired to `Py_am_send` (the
+`sendfunc` slot used by `PyIter_Send` and asyncio). These are protocol/plumbing
+only: any event-loop integration stays explicit through normal Python calls.
+Use the `.__send__` field with a handler returning `py.SendResult(T)`
+(`.yielded` -> `PYGEN_NEXT`, `.returned` -> `PYGEN_RETURN`, errors ->
+`PYGEN_ERROR`):
+
+```zig
+fn sendStep(state: *State, _: py.Object) py.PyError!py.SendResult(?i64) {
+    if (state.done) return .{ .returned = state.value };
+    state.done = true;
+    return .{ .yielded = null };
+}
+```
+
+`.__send__` is slot-only and is not added to the Python method table or stubs.
+For direct stepping, `Object.send(value)` / `py.ffi.PyIter.send` return
+`py.SendOutcome` (`.yielded` or `.returned`, both owning new references).
+`py.AsyncGenerator` / `py.OwnedAsyncGenerator` wrap Python async generators with
+`asend`/`athrow`/`aclose`/`aiter`/`anext` helpers, and
+`Object.isAsyncGenerator()` performs the type check; the returned awaitables
+are still driven by Python asyncio.
 
 ```zig
 const AwaitableState = struct {
@@ -162,11 +182,12 @@ fn counterAnext(self: py.Object) !py.OwnedObject {
 
 `__aiter__` and `__anext__` work with `aiter()`, `anext()`, and `async for`.
 `__await__`, `__aiter__`, and `__anext__` must be instance `py.method` specs;
-invalid kinds or signatures fail at comptime. Alloconda does not ship an async
-runtime or event loop
-([#81](https://github.com/mattrobenolt/alloconda/issues/81)), and `am_send` /
-async generators are not implemented
-([#80](https://github.com/mattrobenolt/alloconda/issues/80)).
+invalid kinds or signatures fail at comptime. `.__send__` is also an instance
+`py.method` spec but is slot-only and skipped in generated stubs.
+
+Alloconda implements the protocol slots and plumbing (including `Py_am_send`
+and `py.AsyncGenerator`) but deliberately does not ship an async runtime or
+event loop: asyncio integration stays explicit through normal Python calls.
 For an event-loop recipe using asyncio's `add_reader`/`add_writer`,
 `call_later`, and `Future.set_exception`, see
 [Asyncio I/O integration](#asyncio-io-integration).
@@ -182,10 +203,18 @@ unions, and async types](zig-api.md#custom-aliases-generics-unions-and-async-typ
 
 ## Asyncio I/O integration
 
-Alloconda provides protocol slots (`__await__`, `__aiter__`, `__anext__`) but no
-event loop. Asyncio integration is ordinary Python calls on the running loop:
+Alloconda provides async protocol slots (`__await__`, `__aiter__`, `__anext__`,
+`Py_am_send`) and async generator plumbing but no event loop or async runtime.
+Asyncio integration is ordinary Python calls on the running loop:
 
-- `asyncio.get_running_loop()` returns the loop for the current thread.
+- `asyncio.get_running_loop()` returns the loop for the current thread (and
+  raises `RuntimeError` when no loop is running; only use `asyncio.run()` from
+  entry points that know no loop is active).
+- `loop.create_task(coro)` / `asyncio.create_task(coro)` schedules a coroutine
+  and returns a cancellable `Task`; awaiting a cancelled task raises
+  `asyncio.CancelledError`.
+- `loop.call_soon(callback)` schedules a callback on the next loop turn;
+  `loop.call_later(delay, callback)` returns a cancellable `TimerHandle`.
 - `loop.create_future()` creates the Future returned to the awaiting coroutine.
 - `loop.add_reader(fd, callback)` / `loop.add_writer(fd, callback)` register
   readiness callbacks; remove them with `remove_reader(fd)` /
@@ -195,6 +224,9 @@ event loop. Asyncio integration is ordinary Python calls on the running loop:
 - `future.set_result(value)` resolves the Future; `future.set_exception(exc)`
   fails it with an exception instance. Check `future.done()` / `cancelled()`
   before resolving, or swallow `InvalidStateError` if the awaiter cancelled.
+  Cancelling a Task that is awaiting a Future also cancels that Future; plan
+  payload teardown so pending futures, timers, and readers/writers are cleaned
+  up when cancellation wins.
 
 A class can store the loop, pending Future, timer handle, and owned socket in
 its inline payload, start the registration in a synchronous method that returns

@@ -11,8 +11,11 @@ Available wrappers include:
 - `py.List` / `py.OwnedList`, `py.Dict` / `py.OwnedDict`, `py.Tuple` /
   `py.OwnedTuple`, `py.Set` / `py.OwnedSet`, and `py.FrozenSet` /
   `py.OwnedFrozenSet` for containers.
-- `py.Sequence` for `PySequence_Fast` materialization and `py.Iterator` for
-  Python iteration.
+- `py.Sequence` for `PySequence_Fast` materialization, `py.Iterator` for
+  Python iteration, and `py.AsyncGenerator` / `py.OwnedAsyncGenerator` for
+  Python async generator objects.
+- `py.SendResult(T)` for `Py_am_send` slot handlers and `py.SendOutcome` for
+  `Object.send()` / `PyIter_Send` results (`.yielded` vs `.returned`).
 - `py.DictIter` for iterating dictionaries (yields `py.DictIter.Entry` key/value pairs).
 - `py.Maybe(T)` (three-state `.unset` / `.none` / `.value`) and `py.Unset` /
   `py.unset` for omitted-vs-explicit-`None` handling; see
@@ -41,7 +44,8 @@ pub const Object = BorrowedObject;  // borrowed view / parameter type
 ```
 
 **Borrowed wrappers** (`py.Object`, `py.Bytes`, `py.List`, `py.Dict`,
-`py.Tuple`, `py.Set`, `py.FrozenSet`, `py.ByteArray`) point to objects owned by
+`py.Tuple`, `py.Set`, `py.FrozenSet`, `py.ByteArray`, `py.AsyncGenerator`)
+point to objects owned by
 someone else (Python, a container, or another wrapper). They are zero-cost
 views: `fromPy` produces borrowed wrappers for Python arguments, and
 `list.get()`, `tuple.get()`, `dict.getItem()`, and `DictIter` entries return
@@ -50,7 +54,8 @@ borrowed wrappers. Borrowed wrappers have no callable `deinit()`; calling
 
 **Owned wrappers** (`py.OwnedObject`, `py.OwnedBytes`, `py.OwnedList`,
 `py.OwnedDict`, `py.OwnedTuple`, `py.OwnedSet`, `py.OwnedFrozenSet`,
-`py.OwnedByteArray`) own a reference. You must call `deinit()` when done, or
+`py.OwnedByteArray`, `py.OwnedAsyncGenerator`) own a reference. You must call
+`deinit()` when done, or
 transfer ownership by returning the wrapper from a Python-bound function or
 calling `toPyObject()` / `intoObject()`. `py.InternedName` is a separate owning
 handle for interned method names; see [Interned method names and fast
@@ -188,6 +193,9 @@ are the owning types that require `deinit()`.
 | `Sequence.get(index)` | Owned `py.OwnedObject` | New reference (`PySequence_GetItem`) | `deinit()` each item |
 | `py.Iterator.fromObject(obj)` / `Object.iter()` | Owned `py.Iterator` | New reference (`PyObject_GetIter`) | `Iterator.deinit()` |
 | `Iterator.next()` | Owned `?py.OwnedObject` | New reference per item (`PyIter_Next`); null at exhaustion | `deinit()` each non-null item |
+| `Object.send(value)` / `py.ffi.PyIter.send(iter, value)` | `py.PyError!py.SendOutcome` (`.yielded` / `.returned`, each owning `py.OwnedObject`) | New reference in the result out-parameter (`PYGEN_NEXT` / `PYGEN_RETURN`); `value` is borrowed or converted with a temporary reference, never consumed; errors propagate as `error.PythonError` | `deinit()` the owned payload in either variant |
+| `py.AsyncGenerator.fromObject(obj)` / `fromObjectOwned(obj)` | Borrowed `py.AsyncGenerator` / owned `py.OwnedAsyncGenerator` | Validates `types.AsyncGeneratorType`; `fromObject` does not incref, `fromObjectOwned` increfs | `deinit()` owned wrappers; keep source alive for borrowed wrappers |
+| `AsyncGenerator.asend(value)`, `athrow(exc)`, `athrowWithTraceback(typ, value, tb)`, `aclose()`, `aiter()`, `anext()` | Owned `py.OwnedObject` awaitable/iterator | Calls the async generator's Python method; returns the resulting awaitable/iterator as a new reference; arguments are not consumed | `deinit()`; await/schedule the result with Python `asyncio` (alloconda does not run a loop) |
 | `py.Bytes.fromObject`, `List.fromObject`, `Tuple.fromObject`, `Dict.fromObject`, `Set.fromObject`, `FrozenSet.fromObject`, `ByteArray.fromObject` | Borrowed wrapper | No refcount change | None; keep the source alive. `fromObjectOwned` (on Bytes/ByteArray and the owned aliases) returns an owned wrapper and must be `deinit`'ed |
 | `py.List.fromSlice`/`List.from`, `Tuple.fromSlice`/`Tuple.from`, `Dict.init`/`fromEntries`, `Set.init`/`fromSlice`/`from`, `FrozenSet.init`/`fromSlice`/`from`, `Bytes.fromSlice`, `ByteArray.fromSlice` | Owned wrapper (`py.Owned*`) | Non-consuming for element wrappers; creates its own references | `deinit()` the returned wrapper; caller wrappers stay valid |
 | `Set.contains`/`add`/`discard`/`clear`, `FrozenSet.contains`, `ByteArray.resize`/`appendSlice`/`clear` | Mutates or inspects container; keys/bytes are not consumed | Helper takes its own reference(s) | Caller still owns any wrapper arguments; keys are converted via `toPyNewRef` |
@@ -228,6 +236,7 @@ arguments and return values.
 | `py.Tuple` / `py.OwnedTuple` | `tuple` | both | Borrowed / owned wrapper |
 | `py.Set` / `py.OwnedSet` | `set` | both | Borrowed / owned wrapper |
 | `py.FrozenSet` / `py.OwnedFrozenSet` | `frozenset` | both | Borrowed / owned wrapper |
+| `py.AsyncGenerator` / `py.OwnedAsyncGenerator` | `types.AsyncGeneratorType` | both | Borrowed / owned async generator wrapper |
 | `py.Buffer` | buffer protocol | from Python | Must call `release()` |
 | `py.IoBufferedReader`, `py.IoUnbufferedReader` | binary reader (`readinto`) | from Python | Owning, call-scoped adapter; buffered version has an internal buffer, unbuffered forwards directly; auto-cleaned binding parameter |
 | `py.IoBufferedWriter`, `py.IoUnbufferedWriter` | binary writer (`write`) | from Python | Owning, call-scoped adapter; buffered version buffers and auto-flushes on successful return; auto-cleaned binding parameter |
@@ -1169,6 +1178,29 @@ fn collect(obj: py.Object) py.PyError!py.OwnedList {
 exhausted. A Python exception raised by `__next__` (including from a generator)
 propagates as `error.PythonError` with the exception set.
 
+`Object.send(value)` steps a generator, coroutine, async generator, or iterator
+with `PyIter_Send`. It returns `py.SendOutcome` (`py.SendResult(py.OwnedObject)`):
+`.yielded` for `PYGEN_NEXT` and `.returned` for `PYGEN_RETURN`, both owning new
+references. `value` is borrowed when it is a wrapper or raw pointer and is
+converted with a temporary reference otherwise; it is never consumed. Python
+exceptions propagate as `error.PythonError`. The low-level
+`py.ffi.PyIter.send(iter, value)` returns `py.PyError!PyIter.SendResult` with
+`.kind` (`.yielded`/`.returned`) and a new-reference `.value` pointer.
+
+`py.AsyncGenerator` (borrowed) and `py.OwnedAsyncGenerator` (owned) wrap Python
+async generator objects. `Object.isAsyncGenerator()` checks
+`types.AsyncGeneratorType`, and `asend(value)`, `athrow(exc)`,
+`athrowWithTraceback(typ, value, tb)`, `aclose()`, `aiter()`, and `anext()` call
+the Python methods and return the awaitable/iterator as an owned
+`py.OwnedObject`. Alloconda does not drive the awaitable or run an event loop;
+await or schedule it with Python `asyncio` from the caller.
+
+```zig
+fn nextValue(agen: py.AsyncGenerator) py.PyError!py.OwnedObject {
+    return agen.asend(py.none()); // returns an awaitable; await it in Python
+}
+```
+
 `Object.mappingItems()` wraps `PyMapping_Items` and returns an owned
 `py.OwnedList` of `(key, value)` tuples:
 
@@ -1183,6 +1215,8 @@ fn items(obj: py.Object) py.PyError!py.OwnedList {
 `Object.repr()` calls `PyObject_Repr` and returns an owned `py.OwnedObject`
 holding the representation string. `Object.equals(other)` calls
 `PyObject_RichCompareBool` with `Py_EQ` and returns a `bool`.
+`Object.isAsyncGenerator()` returns whether the object is a Python async
+generator (`types.AsyncGeneratorType`).
 `py.notImplemented()` borrows Python's `NotImplemented` singleton, similar to
 `py.none()`:
 

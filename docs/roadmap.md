@@ -18,10 +18,11 @@ complete:
   backend require Python 3.14+.
 - The binding library covers modules and nested submodules, functions and
   methods, classes and base classes, slot methods (including async protocol
-  slots), property descriptors, inline payload storage with lifecycle/GC hooks,
-  no-dict/slots-only classes, buffer protocol slots, wrappers for common Python
-  objects, richer conversions, Python memory allocators, error mapping, and
-  typed IO adapters.
+  slots and `Py_am_send`), property descriptors, inline payload storage with
+  lifecycle/GC hooks, no-dict/slots-only classes, buffer protocol slots,
+  wrappers for common Python objects (including async generator interop),
+  richer conversions, Python memory allocators, error mapping, and typed IO
+  adapters.
 - Method call handling covers default argument values (`py.default` /
   `.defaults`) including bytes, enum, and tuple literals, positional-only (`/`)
   and keyword-only (`*`) markers, `*args`/`**kwargs` capture, struct-based
@@ -67,7 +68,10 @@ complete:
   container setters ([#69](https://github.com/mattrobenolt/alloconda/issues/69)),
   typed IO adapters ([#47](https://github.com/mattrobenolt/alloconda/issues/47)),
   generated stub precision
-  ([#59](https://github.com/mattrobenolt/alloconda/issues/59)), and nested
+  ([#59](https://github.com/mattrobenolt/alloconda/issues/59)), async
+  generators and `Py_am_send` ([#80](https://github.com/mattrobenolt/alloconda/issues/80)),
+  explicit asyncio integration without a built-in runtime
+  ([#81](https://github.com/mattrobenolt/alloconda/issues/81)), and nested
   submodules ([#27](https://github.com/mattrobenolt/alloconda/issues/27)) have
   landed.
 - The CLI covers scaffolding (`init`/`new`), builds, editable installs, single
@@ -156,14 +160,17 @@ release-compatible ref
 [Milestone 0.1.1](#milestone-011-shipped-2026-12-24)). It includes the wheel
 RECORD self-entry fix and `inspect` validation, the macOS Python 3.13+ header
 translation fix, the Zig API reference mdBook integration, GitHub Actions
-dependency caching, and the post-0.1.0 additions. The remaining post-0.1.2
-gaps are tracked as open issues in the
-[issue tracker](https://github.com/mattrobenolt/alloconda/issues)—async
-support ([#80](https://github.com/mattrobenolt/alloconda/issues/80),
-[#81](https://github.com/mattrobenolt/alloconda/issues/81)), subinterpreters
-([#82](https://github.com/mattrobenolt/alloconda/issues/82)), lazy submodules
-and import specs ([#83](https://github.com/mattrobenolt/alloconda/issues/83)),
-Windows ([#84](https://github.com/mattrobenolt/alloconda/issues/84)), and ABI3
+dependency caching, and the post-0.1.0 additions. Async support
+([#80](https://github.com/mattrobenolt/alloconda/issues/80),
+[#81](https://github.com/mattrobenolt/alloconda/issues/81)) is resolved:
+`Py_am_send`, async generator wrappers, and explicit asyncio integration have
+landed, with alloconda staying protocol/plumbing only (no built-in event loop
+or async runtime). The remaining post-0.1.2 gaps are tracked as open issues in
+the [issue tracker](https://github.com/mattrobenolt/alloconda/issues)—
+subinterpreters ([#82](https://github.com/mattrobenolt/alloconda/issues/82)),
+lazy submodules and import specs
+([#83](https://github.com/mattrobenolt/alloconda/issues/83)), Windows
+([#84](https://github.com/mattrobenolt/alloconda/issues/84)), and ABI3
 limitations ([#85](https://github.com/mattrobenolt/alloconda/issues/85)). They
 are tracked open issues that are triageable in the issue tracker, not silently
 prioritized commitments.
@@ -298,16 +305,16 @@ The `0.1.0` release met these exit criteria:
 
 ## After 0.1.2 (pre-1.0.0)
 
-The remaining gaps below are tracked as open GitHub issues rather than
-silently prioritized commitments; triage and priority follow adoption,
+Async support ([#80](https://github.com/mattrobenolt/alloconda/issues/80),
+[#81](https://github.com/mattrobenolt/alloconda/issues/81)) is no longer a gap:
+`Py_am_send`, async generator plumbing (`py.AsyncGenerator` /
+`Object.isAsyncGenerator`), and direct `PyIter_Send` helpers have landed, and
+alloconda explicitly remains protocol/plumbing only—no built-in event loop or
+async runtime—with asyncio integration documented and tested through normal
+Python calls. The remaining gaps below are tracked as open GitHub issues rather
+than silently prioritized commitments; triage and priority follow adoption,
 feedback, and the issue tracker:
 
-- Async support beyond protocol slots: protocol slots (`__await__`,
-  `__aiter__`, `__anext__`) and explicit asyncio calls are supported, but
-  `am_send` and async generators are not implemented (tracked in
-  [#80](https://github.com/mattrobenolt/alloconda/issues/80)), and there is no
-  alloconda-provided event-loop/runtime integration (tracked in
-  [#81](https://github.com/mattrobenolt/alloconda/issues/81)).
 - Subinterpreters: modules use PEP 489 multi-phase initialization and support
   opt-in per-module state/cleanup, but alloconda does not emit a
   `Py_mod_multiple_interpreters` slot because static class/exception/module

@@ -48,6 +48,32 @@ fn ReleaseBufferProcType(comptime api: type) type {
 /// C callback type for buffer release (`releasebufferproc`).
 pub const ReleaseBufferProc = ReleaseBufferProcType(c);
 
+/// Resolve the `PySendResult` enum type for an API namespace.
+///
+/// `PySendResult` joined the stable ABI in Python 3.10 and is available in
+/// the supported 3.11+ headers; fall back to `c_int` for synthetic test
+/// namespaces that only model the limited API.
+fn SendResultType(comptime api: type) type {
+    return if (@hasDecl(api, "PySendResult")) api.PySendResult else c_int;
+}
+
+/// Resolve the `sendfunc` callback type for an API namespace.
+///
+/// The typedef lives in `cpython/object.h`, which is skipped under
+/// `Py_LIMITED_API`; fall back to the matching function pointer type so ABI3
+/// builds keep the `Py_am_send` slot.
+fn SendFuncType(comptime api: type) type {
+    if (@hasDecl(api, "sendfunc")) return api.sendfunc;
+    return ?*const fn (
+        [*c]api.PyObject,
+        [*c]api.PyObject,
+        [*c][*c]api.PyObject,
+    ) callconv(.c) SendResultType(api);
+}
+
+/// C callback type for the `Py_am_send` slot (`sendfunc`).
+pub const SendFunc = SendFuncType(c);
+
 /// Python memory allocator domain selected by the allocator factories below.
 pub const PyMemDomain = enum {
     /// `PyMem_RawMalloc`/`PyMem_RawRealloc`/`PyMem_RawFree`: thread-safe and
@@ -890,6 +916,21 @@ pub const PySequence = struct {
 
 /// C API analog: PyIter_* helpers.
 pub const PyIter = struct {
+    /// Whether `PyIter_Send` yielded a value (`PYGEN_NEXT`) or returned one
+    /// (`PYGEN_RETURN`).
+    pub const SendKind = enum {
+        yielded,
+        returned,
+    };
+
+    /// Result of `PyIter_Send` / `PyIter.send`.
+    ///
+    /// `value` is a new reference owned by the caller for both kinds.
+    pub const SendResult = struct {
+        kind: SendKind,
+        value: *c.PyObject,
+    };
+
     /// New reference: call `PyObject_GetIter`.
     pub inline fn iter(obj: *c.PyObject) !*c.PyObject {
         return objectOrError(c.PyObject_GetIter(obj));
@@ -907,6 +948,37 @@ pub const PyIter = struct {
             return null;
         }
         return item;
+    }
+
+    /// Step a generator, coroutine, async generator, or iterator with
+    /// `PyIter_Send`, sending `value` (borrowed) and returning the yielded or
+    /// returned value as a new reference.
+    ///
+    /// Python exceptions are propagated as `error.PythonError`; the result
+    /// out-parameter is a new reference owned by the caller on success.
+    /// `value` is never consumed.
+    pub inline fn send(iter_obj: *c.PyObject, value: *c.PyObject) !SendResult {
+        if (comptime !@hasDecl(c, "PyIter_Send")) {
+            @compileError("alloconda requires Python headers with PyIter_Send");
+        }
+        var raw_result: [*c]c.PyObject = null;
+        const raw_code = c.PyIter_Send(iter_obj, value, &raw_result);
+        if (raw_code == c.PYGEN_ERROR) {
+            if (raw_result != null) c.Py_DecRef(raw_result);
+            try errors.reraise();
+            return errors.raise(.RuntimeError, "PyIter_Send failed without an exception");
+        }
+        const out = raw_result orelse {
+            return errors.raise(.RuntimeError, "PyIter_Send returned a null result");
+        };
+        if (raw_code == c.PYGEN_NEXT) {
+            return .{ .kind = .yielded, .value = @ptrCast(out) };
+        }
+        if (raw_code == c.PYGEN_RETURN) {
+            return .{ .kind = .returned, .value = @ptrCast(out) };
+        }
+        c.Py_DecRef(out);
+        return errors.raise(.RuntimeError, "PyIter_Send returned an unknown result code");
     }
 };
 
@@ -1189,6 +1261,26 @@ inline fn voidOrError(v: c.Py_ssize_t) !void {
 inline fn ssizeOrError(v: c.Py_ssize_t) !usize {
     if (v < 0) return error.PythonError;
     return @intCast(v);
+}
+
+test "send callback aliases fall back when limited-API typedefs are missing" {
+    const FakeLimited = struct {
+        pub const PyObject = extern struct { _unused: u8 };
+        pub const PySendResult = c_int;
+    };
+    const Expected = ?*const fn (
+        [*c]FakeLimited.PyObject,
+        [*c]FakeLimited.PyObject,
+        [*c][*c]FakeLimited.PyObject,
+    ) callconv(.c) c_int;
+    try std.testing.expect(SendFuncType(FakeLimited) == Expected);
+
+    const FakeFull = struct {
+        pub const PyObject = extern struct { _unused: u8 };
+        pub const PySendResult = c_int;
+        pub const sendfunc = Expected;
+    };
+    try std.testing.expect(SendFuncType(FakeFull) == Expected);
 }
 
 test "buffer callback aliases fall back when limited-API typedefs are missing" {

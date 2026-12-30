@@ -6,6 +6,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `Py_am_send` slot support for alloconda classes
+  ([#80](https://github.com/mattrobenolt/alloconda/issues/80)): bind the
+  slot-only `.__send__` field in a `py.Class`/`py.BaseClass` methods struct
+  with a `(self, value)` instance `py.method` handler returning
+  `py.SendResult(T)` or `py.PyError!py.SendResult(T)`. `.yielded` maps to
+  `PYGEN_NEXT`, `.returned` maps to `PYGEN_RETURN`, and errors map to
+  `PYGEN_ERROR`; `py.Object`, `?py.Object`, and `*Payload` receivers are
+  supported and validated at comptime. The callback typedef is ABI3-safe when
+  the limited API hides `sendfunc`, and `.__send__` is skipped from the Python
+  method table and generated stubs.
+- Safe `PyIter_Send` exposure
+  ([#80](https://github.com/mattrobenolt/alloconda/issues/80)):
+  `py.ffi.PyIter.send` and `Object.send(value)` return new-reference results
+  as `py.SendOutcome`/`py.ffi.PyIter.SendResult` with `.yielded`/`.returned`
+  variants while propagating Python exceptions as `PyError`; sent arguments
+  are borrowed or converted with a temporary reference and never consumed.
+  `py.SendResult(T)` is the shared handler result union.
+- Async generator interop
+  ([#80](https://github.com/mattrobenolt/alloconda/issues/80)):
+  `py.AsyncGenerator` / `py.OwnedAsyncGenerator` wrappers with
+  `fromObject`/`fromObjectOwned`, `asend`, `athrow`,
+  `athrowWithTraceback`, `aclose`, `aiter`, and `anext` helpers returning
+  owned awaitables, plus `Object.isAsyncGenerator()` using
+  `types.AsyncGeneratorType` (ABI3-safe). `py.fromPy`/`toPy` and stub
+  annotations support the wrapper.
+- Explicit asyncio integration and scope decision
+  ([#81](https://github.com/mattrobenolt/alloconda/issues/81)): alloconda
+  remains protocol/plumbing only and does not provide a built-in event loop or
+  async runtime. Documentation and tests cover calling Python asyncio from Zig
+  handlers (`get_running_loop`, `create_task`, `call_soon`, `call_later`,
+  `Future`/`Task`, `add_reader`/`add_writer`, cancellation and exception
+  propagation, and using `asyncio.run` only when no loop is running).
+
 ## [0.1.2] - 2026-12-24
 
 ### Changed
@@ -435,8 +470,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `async for` work on Zig-defined types. Adds `.StopAsyncIteration` and
   `py.raiseObject()` for async protocol plumbing
   ([#26](https://github.com/mattrobenolt/alloconda/issues/26)). Alloconda does
-  not ship an async runtime or hide an event loop, and `am_send` / async
-  generators remain out of scope.
+  not ship an async runtime or hide an event loop; `am_send` and async
+  generators were out of scope for 0.1.0 and landed later under
+  [#80](https://github.com/mattrobenolt/alloconda/issues/80).
 - Custom exception types via `py.exception(name, doc, base)` and module
   `.withExceptions(...)` registration, with `typeObject()` accessors
   ([#24](https://github.com/mattrobenolt/alloconda/issues/24)).

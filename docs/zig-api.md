@@ -396,7 +396,7 @@ has direct consequences for libraries with typed APIs:
 | Tuple structs, arrays, slices | Tuple structs preserve per-field annotations (`tuple[int, str]`); fixed arrays/slices preserve element type: parameters render `Iterable[T]`, returns render `list[T]`. Byte slices render `str` by default or `bytes` with `MethodOptions.bytes = true`, including nested fields |
 | Named structs | Render `dict[str, Any]`; field types are not reflected in the annotation |
 | `py.Object` / `py.OwnedObject` | Both render `Any` in parameters, attributes, returns, and properties by default. `.returns` on functions/methods and property getters emits the given annotation verbatim, and `__repr__`/`__str__` returns render `str`. A handler returning `self` or a custom class instance through either is not inferred as that class unless annotated. |
-| `AsyncIterator` / `Awaitable` / async slots | `Awaitable`/`AsyncIterator` aliases are never synthesized or imported. With a `py.Object`/`py.OwnedObject` return and no `.returns` override, `__await__` renders `Any`, `__anext__` renders `Any`, and `__aiter__` renders `Self` (self-returning dunder special case). `__enter__`, `__aenter__`, `__iter__`, and in-place operators returning `py.Object` or `py.OwnedObject` also render `Self`; `__new__` renders `Self`; comparisons render `bool`; `__repr__`/`__str__` render `str`; `__init__`/`__del__` render `None`. `.returns` overrides these defaults verbatim. |
+| `AsyncIterator` / `Awaitable` / async slots | `Awaitable`/`AsyncIterator` aliases are never synthesized or imported. With a `py.Object`/`py.OwnedObject` return and no `.returns` override, `__await__` renders `Any`, `__anext__` renders `Any`, and `__aiter__` renders `Self` (self-returning dunder special case). `__enter__`, `__aenter__`, `__iter__`, and in-place operators returning `py.Object` or `py.OwnedObject` also render `Self`; `__new__` renders `Self`; comparisons render `bool`; `__repr__`/`__str__` render `str`; `__init__`/`__del__` render `None`. The slot-only `__send__` (`Py_am_send`) is not emitted in stubs. `.returns` overrides these defaults verbatim. |
 
 `py.Object` is intentionally the escape hatch for arbitrary Python objects at
 runtime, so `Any` is the safe generated annotation, but it loses useful type
@@ -636,8 +636,9 @@ Notes:
 - `__init__` and `__call__` are instance bindings, so they must use `py.method`;
   `__new__` is a class binding and must use `py.classmethod`. Property handlers
   and fixed-arity dunders must also use `py.method`.
-- Fixed-arity dunder slots include `__del__`, `__repr__`, `__str__`, `__hash__`,
-  `__iter__`, `__next__`, `__await__`, `__aiter__`, `__anext__`, attribute and
+- Fixed-arity dunder/slot bindings include `__del__`, `__repr__`, `__str__`,
+  `__hash__`, `__iter__`, `__next__`, `__await__`, `__aiter__`, `__anext__`,
+  the slot-only `__send__` (`Py_am_send`, skipped in stubs), attribute and
   descriptor hooks (`__getattribute__`, `__getattr__`, `__setattr__`,
   `__delattr__`, `__get__`, `__set__`, `__delete__`), mapping/sequence hooks
   (`__getitem__`, `__setitem__`, `__delitem__`, `__len__`, `__contains__`),
@@ -1700,8 +1701,12 @@ fn byteRelease(state: *ByteState, view: py.BufferRef) void {
 
 Define `__await__`, `__aiter__`, and `__anext__` in the class methods struct to
 wire CPython's `Py_am_await`, `Py_am_aiter`, and `Py_am_anext` slots (the
-`PyAsyncMethods` table). They are validated at comptime like other unary dunder
-slots, so each must be an instance `py.method` taking `self: py.Object`.
+`PyAsyncMethods` table). Define the slot-only `.__send__` field to wire
+`Py_am_send` (`sendfunc`). These fields are validated at comptime like other
+fixed-arity dunder slots: each must be an instance `py.method` with a
+`py.Object`, `?py.Object`, or `*Payload` receiver. `__await__`, `__aiter__`,
+and `__anext__` are also emitted as Python methods; `.__send__` is slot-only
+and is not added to the method table or generated stubs.
 
 An awaitable returns an iterator from `__await__`; an async iterator returns
 itself from `__aiter__` and an awaitable from `__anext__`:
@@ -1787,13 +1792,154 @@ iterator and `anext()` returns the awaitable from `__anext__`. Raising
 want `anext(counter, default)` to observe exhaustion, return an awaitable whose
 await raises `StopAsyncIteration` instead.
 
-Alloconda implements the protocol slots only. It does not provide an async
-runtime or hide an event loop. Asyncio integration stays explicit: call the
-loop's `add_reader`, `add_writer`, `call_later`, or `call_soon` through normal
-Python method calls. `am_send` / async generators are not implemented yet
-([#80](https://github.com/mattrobenolt/alloconda/issues/80)), and optional
-event-loop/runtime integration is tracked in
-[#81](https://github.com/mattrobenolt/alloconda/issues/81).
+`__await__`, `__aiter__`, `__anext__`, and `.__send__` must be instance
+`py.method` specs; invalid kinds, receivers, or signatures fail at comptime.
+
+#### `Py_am_send` and `Object.send`
+
+`Py_am_send` is the C-level send slot used by `PyIter_Send` and by Python's
+`asyncio` C Task / coroutine `SEND` machinery to step awaitable iterators. Bind
+it with the slot-only `.__send__` field. The handler takes `(self, value)`
+where `value` converts through the normal argument rules (use `py.Object` or
+`?py.Object` for an arbitrary sent object) and returns
+`py.SendResult(T)` (optionally wrapped in `py.PyError!`):
+
+```zig
+const SendState = struct {
+    value: i64,
+    done: bool = false,
+};
+
+const SendAwaitable = py.Class("SendAwaitable", "Awaitable driven by am_send.", .{
+    .__init__ = py.method(sendInit, .{ .args = &.{"value"} }),
+    .__await__ = py.method(sendAwait, .{}),
+    .__iter__ = py.method(sendIter, .{}),
+    .__next__ = py.method(sendNext, .{}), // fallback for non-am_send paths
+    .__send__ = py.method(sendStep, .{}),
+}).withPayload(SendState);
+
+fn sendInit(self: py.Object, value: i64) !void {
+    (try SendAwaitable.payloadFrom(self)).* = .{ .value = value };
+}
+
+fn sendAwait(self: py.Object) !py.OwnedObject {
+    return self.incref();
+}
+
+fn sendIter(self: py.Object) !py.OwnedObject {
+    return self.incref();
+}
+
+fn sendNext(_: py.Object) !i64 {
+    return py.raise(.RuntimeError, "am_send slot was bypassed");
+}
+
+fn sendStep(state: *SendState, _: py.Object) py.PyError!py.SendResult(?i64) {
+    if (state.done) return .{ .returned = state.value };
+    state.done = true;
+    return .{ .yielded = null }; // PYGEN_NEXT: yield None, resume next step
+}
+```
+
+`py.SendResult(T)` has two variants:
+
+- `.yielded` maps to `PYGEN_NEXT` (the iterator yielded a value).
+- `.returned` maps to `PYGEN_RETURN` (the iterator returned a value, such as
+  an awaitable's final result).
+
+Returning an error (`py.PyError!py.SendResult(T)`) maps to `PYGEN_ERROR`; the
+result out-parameter is always a new reference owned by CPython. `T` converts
+with the normal return conversion rules (including `py.Object`/`py.OwnedObject`,
+primitives, optionals, and `void` -> `None`). The slot is ABI3-safe: alloconda
+defines the callback typedef itself when `cpython/object.h`'s `sendfunc` is
+hidden by `Py_LIMITED_API`, and uses the target's `Py_am_send` slot constant.
+
+Step iterators directly from Zig with `Object.send(value)` (or
+`py.ffi.PyIter.send(iter, value)` for the raw wrapper). `value` is borrowed
+when it is a wrapper or raw pointer and is converted with a temporary
+reference otherwise; it is never consumed. Python exceptions propagate as
+`error.PythonError`. `Object.send` returns `py.SendOutcome`, an alias for
+`py.SendResult(py.OwnedObject)`:
+
+```zig
+const outcome = try iter_obj.send(py.none());
+switch (outcome) {
+    .yielded => |value| {
+        defer value.deinit();
+        // PYGEN_NEXT: value is a new reference
+    },
+    .returned => |value| {
+        defer value.deinit();
+        // PYGEN_RETURN: value is the iterator's return value
+    },
+}
+```
+
+`py.ffi.PyIter.send` exposes the same operation at the FFI layer as
+`PyIter.SendResult{ .kind, .value }`, where `kind` is `.yielded` or `.returned`
+and `value` is a new `*py.c.PyObject` reference owned by the caller.
+
+#### Async generator wrapper
+
+`py.AsyncGenerator` (borrowed) and `py.OwnedAsyncGenerator` (owned) wrap Python
+async generator objects (`types.AsyncGeneratorType`). Use
+`Object.isAsyncGenerator()` for the runtime check, and `py.fromPy`/parameters
+of type `py.AsyncGenerator` validate and borrow automatically. Helper methods
+call the Python methods and return the resulting awaitable as a new owned
+`py.OwnedObject`; alloconda does not drive the awaitable for you:
+
+- `asend(value)` calls `asend()`, `anext()` calls `__anext__()`, and `aiter()`
+  calls `__aiter__()`.
+- `athrow(exc)` calls the modern single-argument `athrow()`; `athrowWithTraceback(typ, value, tb)`
+  calls the legacy three-argument form.
+- `aclose()` calls `aclose()`.
+- `fromObject(obj)` borrows and validates; `fromObjectOwned(obj)` returns an
+  owned wrapper. The usual `borrow`, `incref`, `toObject`, `toPyObject`,
+  `intoObject`, and `deinit` ownership helpers are available.
+
+```zig
+fn collect_first(agen: py.AsyncGenerator) !py.OwnedObject {
+    return agen.asend(py.none()); // returns an awaitable; await it in Python
+}
+```
+
+#### Explicit asyncio integration
+
+**Decision (#81):** alloconda remains protocol and plumbing only. It does not
+run an event loop, start a background loop or thread, provide an async runtime,
+or drive coroutines implicitly. This keeps extensions composable with Python's
+`asyncio` and any other Python event loop and avoids hiding runtime policy from
+the application.
+
+From Zig handlers, use ordinary Python calls on the running loop:
+
+- `asyncio.get_running_loop()` returns the loop for the current thread and
+  raises `RuntimeError` when no loop is running. Do not call `asyncio.run()`
+  from inside a running loop; reserve `asyncio.run()` for entry points that
+  know no loop is active.
+- `loop.create_task(coro)` / `asyncio.create_task(coro)` schedules a coroutine
+  and returns a `Task`; `task.cancel()` requests cancellation and awaiting it
+  raises `asyncio.CancelledError`.
+- `loop.create_future()` creates a `Future` that can be returned to an awaiting
+  coroutine; resolve it with `future.set_result(value)` or fail it with
+  `future.set_exception(exc)`. Check `future.done()` / `future.cancelled()`
+  before resolving (or clear `InvalidStateError`) so cancellation wins.
+- `loop.call_soon(callback, *args)` schedules a callback on the next loop turn;
+  `loop.call_later(delay, callback, *args)` returns a cancellable
+  `TimerHandle`. Cancel timer handles during teardown.
+- `loop.add_reader(fd, callback)` / `loop.add_writer(fd, callback)` register
+  readiness callbacks; remove them with `remove_reader(fd)` / `remove_writer(fd)`
+  before closing the fd or in payload teardown. Never close a loop obtained
+  from `get_running_loop()`; asyncio owns it.
+
+Cancellation caveats: cancellation is delivered through the Python task or
+future, so a Zig handler that stores a Future must re-check `done()` /
+`cancelled()` before resolving it and must release unregister callbacks/timers
+in its payload `clear`/`deinit` hooks. A pending Future awaited by a task that
+is cancelled is itself cancelled by asyncio. Do not block the loop inside
+callbacks; release the GIL only around pure native work and call
+`py.checkSignals()` after restoring it. The [Cookbook](cookbook.md#asyncio-io-integration)
+walks through a complete `add_reader`/`add_writer`/`Future` payload example.
 
 ## Custom exceptions
 
@@ -1884,7 +2030,8 @@ Never touch Python objects or borrow Python slices while the GIL is released.
 Prefer the alloconda wrapper types (`py.Object`, `py.List`, `py.Dict`, `py.Tuple`,
 `py.Set`, `py.FrozenSet`, `py.Bytes`, `py.ByteArray`, `py.BytesView`,
 `py.Buffer`, `py.BufferView`, `py.BufferRef`, `py.BufferFlags`, `py.Sequence`,
-`py.Iterator`) instead of raw CPython calls. Use `py.ffi.c` only when the
+`py.Iterator`, `py.AsyncGenerator`/`py.OwnedAsyncGenerator`) instead of raw
+CPython calls. Use `py.ffi.c` only when the
 wrappers do not expose what you need. For bytes-like inputs,
 `py.Bytes.fromObjectOwned` accepts bytes or buffer-capable objects, copying
 when needed to return owned bytes. Use `py.BytesView` for zero-copy access to
@@ -1908,8 +2055,9 @@ fn copyBytes(value: py.StrOrBytes) !py.Bytes {
 
 `py.Sequence` wraps
 `PySequence_Fast` for list/tuple iteration, `py.Iterator` wraps
-`PyObject_GetIter`/`PyIter_Next`, and `Object.mappingItems()` wraps
-`PyMapping_Items`. In payload and module-state `traverse` hooks, the preferred
+`PyObject_GetIter`/`PyIter_Next`, `Object.send()` wraps `PyIter_Send`, and
+`Object.mappingItems()` wraps `PyMapping_Items`. In payload and module-state
+`traverse` hooks, the preferred
 form takes `visitor: py.Visitor` and returns `bool` or `py.VisitError!void`:
 `visitor.visit(obj)` / `visitor.visitOptional(opt)` return `true` when
 traversal should continue, while `visitor.visitOrError(obj)` /

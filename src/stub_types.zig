@@ -86,6 +86,7 @@ fn annotationImpl(comptime T: type, comptime is_param: bool, comptime bytes: boo
     if (comptime T == types.FrozenSet or T == types.OwnedFrozenSet) return "frozenset[Any]";
     if (comptime T == types.Sequence) return if (is_param) "Iterable[Any]" else "list[Any]";
     if (comptime T == types.Iterator) return "Any";
+    if (comptime T == types.AsyncGenerator or T == types.OwnedAsyncGenerator) return "Any";
     if (comptime T == types.DictIter) return "dict[Any, Any]";
     if (comptime T == types.IoReader or T == types.IoWriter) return "Any";
     if (comptime T == types.IoBufferedReader or T == types.IoUnbufferedReader) return "Any";

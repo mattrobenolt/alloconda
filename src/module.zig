@@ -693,6 +693,12 @@ fn moduleMethodDefs(comptime methods: anytype) [method_mod.methodCount(methods) 
         @compileError("methods must be a struct literal");
     }
     inline for (info.@"struct".field_names) |field_name| {
+        if (method_mod.isSlotOnlyField(field_name)) {
+            @compileError(fmt.comptimePrint(
+                "slot-only method field '{s}' is only valid on a py.Class or py.BaseClass",
+                .{field_name},
+            ));
+        }
         if (method_mod.isPropertySpec(@field(methods, field_name))) {
             @compileError(fmt.comptimePrint(
                 "py.property '{s}' cannot be used in module methods; " ++
@@ -1123,6 +1129,7 @@ const SlotConfig = struct {
     am_await: ?*anyopaque = null,
     am_aiter: ?*anyopaque = null,
     am_anext: ?*anyopaque = null,
+    am_send: ?*anyopaque = null,
     getattro: ?*anyopaque = null,
     setattro: ?*anyopaque = null,
     descr_get: ?*anyopaque = null,
@@ -1255,6 +1262,13 @@ fn buildSlotConfig(comptime methods: anytype, comptime layout: ffi.ClassLayout) 
         const Func = @TypeOf(spec.func);
         const kind = @TypeOf(spec).kind;
         break :blk unarySlotFromSpec(Func, kind, spec, "__anext__", layout);
+    } else null;
+
+    const am_send_slot = if (comptime @hasField(MethodsType, "__send__")) blk: {
+        const spec = @field(methods, "__send__");
+        const Func = @TypeOf(spec.func);
+        const kind = @TypeOf(spec).kind;
+        break :blk method_mod.sendSlotFromSpec(Func, kind, spec, "__send__", layout);
     } else null;
 
     const GetAttrSpecs = struct {
@@ -1455,6 +1469,7 @@ fn buildSlotConfig(comptime methods: anytype, comptime layout: ffi.ClassLayout) 
         .am_await = am_await_slot,
         .am_aiter = am_aiter_slot,
         .am_anext = am_anext_slot,
+        .am_send = am_send_slot,
         .getattro = getattro_slot,
         .setattro = setattro_slot,
         .descr_get = descr_get_slot,
@@ -1815,6 +1830,7 @@ fn slotCount(
     if (slot_config.am_await != null) count += 1;
     if (slot_config.am_aiter != null) count += 1;
     if (slot_config.am_anext != null) count += 1;
+    if (slot_config.am_send != null) count += 1;
     if (slot_config.getattro != null) count += 1;
     if (slot_config.setattro != null) count += 1;
     if (slot_config.descr_get != null) count += 1;
@@ -1955,6 +1971,13 @@ fn buildSlotArray(
     }
     if (slot_config.am_anext) |anext_fn| {
         slots[i] = .{ .slot = c.Py_am_anext, .pfunc = anext_fn };
+        i += 1;
+    }
+    if (slot_config.am_send) |send_fn| {
+        if (comptime !@hasDecl(c, "Py_am_send")) {
+            @compileError("alloconda requires Python headers with the Py_am_send slot constant");
+        }
+        slots[i] = .{ .slot = c.Py_am_send, .pfunc = send_fn };
         i += 1;
     }
     if (slot_config.getattro) |getattr_fn| {
