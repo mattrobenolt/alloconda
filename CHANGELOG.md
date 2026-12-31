@@ -115,6 +115,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   generated from the same comptime metadata as type stubs. Reloading a child
   module is idempotent and preserves native class/exception identities;
   reloading an unpopulated lazy child leaves it lazy.
+- The `translate_c` dependency now points at the `baskingspot/translate-c`
+  GitHub fork, which pins `aro` to the `baskingspot/arocc` GitHub fork, so cold
+  builds no longer fetch either package from Codeberg
+  ([#77](https://github.com/mattrobenolt/alloconda/issues/77)).
 
 ### Fixed
 

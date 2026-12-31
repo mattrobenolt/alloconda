@@ -40,8 +40,9 @@ possible.
 Zig ships a C compiler and cross-compiles shared libraries for other targets
 without needing a separate toolchain per platform. Alloconda uses that
 directly. During a build, it translates `Python.h` for the target using the
-official `translate-c` package, links against the target's ABI, and builds the
-extension with the same Zig compiler on the host.
+`translate-c` package pinned to the `baskingspot/translate-c` GitHub fork,
+links against the target's ABI, and builds the extension with the same Zig
+compiler on the host.
 
 For wheels, `alloconda wheel-all` pairs that with python-build-standalone
 headers, which it fetches and caches per target and Python version. The result
@@ -417,10 +418,9 @@ fingerprints locally without invoking Zig
 ([#78](https://github.com/mattrobenolt/alloconda/issues/78)), and pinning the
 scaffolded alloconda Zig dependency to a release-compatible ref
 ([#79](https://github.com/mattrobenolt/alloconda/issues/79)) shipped in
-`0.1.2`, while removing Codeberg cold-cache fetches for `translate-c` and
-`aro`
-([#77](https://github.com/mattrobenolt/alloconda/issues/77)) was closed as not
-planned.
+`0.1.2`. Removing Codeberg cold-cache fetches for `translate-c` and `aro`
+([#77](https://github.com/mattrobenolt/alloconda/issues/77)) is resolved by
+pinning both packages to GitHub forks.
 
 Keep these limitations in mind when evaluating the project; if a missing
 feature is a blocker, open an issue with your use case.

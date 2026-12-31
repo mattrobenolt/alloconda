@@ -11,8 +11,9 @@ source of truth.
 The Zig 0.17 toolchain and Python 3.11–3.15 extension target support are
 complete:
 
-- Python headers are translated at build time with the official `translate-c`
-  package; `@cImport` is no longer used.
+- Python headers are translated at build time with the `translate-c` package
+  pinned to the `baskingspot/translate-c` GitHub fork; `@cImport` is no longer
+  used.
 - Zig 0.17 is the minimum Zig version, and the examples and test matrices cover
   Python 3.11 through 3.15 extension targets. The `alloconda` CLI and build
   backend require Python 3.14+.
@@ -391,9 +392,9 @@ fingerprints locally without invoking Zig
 ([#78](https://github.com/mattrobenolt/alloconda/issues/78)), and pinning the
 scaffolded alloconda Zig dependency to a release-compatible ref
 ([#79](https://github.com/mattrobenolt/alloconda/issues/79)) shipped in
-`0.1.2`, while mirroring `translate-c` and `aro`
-([#77](https://github.com/mattrobenolt/alloconda/issues/77)) was closed as not
-planned.
+`0.1.2`. Removing the Codeberg dependency for `translate-c` and `aro`
+([#77](https://github.com/mattrobenolt/alloconda/issues/77)) is resolved by
+pinning both packages to GitHub forks.
 
 ## Tracking and contributing
 
