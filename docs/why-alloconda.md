@@ -269,13 +269,14 @@ positional-or-keyword options with the omitted-vs-explicit-`None`
 
 `0.1.0` shipped on 2026-12-23 with all 12 issues in the
 [0.1.0 milestone](https://github.com/mattrobenolt/alloconda/milestone/4) closed
-and the exit criteria met. `0.1.2` is the current release and shipped on
+and the exit criteria met. `0.1.3` is the current release and shipped on
+2026-12-30; see [0.1.3 release status](#013-release-status). `0.1.2` shipped on
 2026-12-24; see [0.1.2 release status](#012-release-status). `0.1.1` shipped on
 2026-12-24; see [0.1.1 release status](#011-release-status). The `0.1.x` line
 is stable under the [API stability policy](stability.md): there are no breaking
 changes in `0.1.x`, and breaking changes before `1.0.0` require a minor release
 (`0.2.0`, `0.3.0`, ...). Reaching `1.0.0` is the longer-term stability goal. All
-tracked post-0.1.2 issues are resolved or decided: async support
+tracked post-0.1.2 issues shipped in `0.1.3`: async support
 ([#80](https://github.com/mattrobenolt/alloconda/issues/80),
 [#81](https://github.com/mattrobenolt/alloconda/issues/81)) remains
 protocol/plumbing only, lazy submodules/import specs
@@ -287,13 +288,41 @@ the ABI3 limited-API reductions
 Windows support was evaluated in
 [#84](https://github.com/mattrobenolt/alloconda/issues/84) and deferred.
 Remaining limitations are documented inherent constraints and explicit
-decisions; see [Post-0.1.2 limitations and
-decisions](#post-012-limitations-and-decisions).
+decisions; see [Post-0.1.3 limitations and
+decisions](#post-013-limitations-and-decisions).
+
+### 0.1.3 release status
+
+`0.1.3` is the current release and shipped on 2026-12-30 as a non-breaking
+patch release under the [API stability policy](stability.md). It includes:
+
+- Async protocol support
+  ([#80](https://github.com/mattrobenolt/alloconda/issues/80),
+  [#81](https://github.com/mattrobenolt/alloconda/issues/81)): `Py_am_send`
+  slots, safe `PyIter_Send` and `Object.send`, async generator wrappers, and
+  documented asyncio integration while keeping alloconda protocol/plumbing
+  only.
+- Subinterpreter support
+  ([#82](https://github.com/mattrobenolt/alloconda/issues/82)):
+  per-interpreter class/exception registries, cached Python modules, and
+  submodule runtime caches, with `Py_mod_multiple_interpreters` emitted where
+  headers expose the slot.
+- Import-system-compatible submodules
+  ([#83](https://github.com/mattrobenolt/alloconda/issues/83)): `ModuleSpec`
+  and loader metadata, `__path__` package semantics, `__all__`/`__dir__`,
+  finder-backed `find_spec`/`reload`, and opt-in `.lazy()` population.
+- ABI3 limited-API reductions
+  ([#85](https://github.com/mattrobenolt/alloconda/issues/85)): the stable
+  finalizer path on Python 3.15+, no double `__del__` for Python subclasses on
+  Python 3.11–3.14, and GC-tracking parity for no-dict classes.
+- GitHub fork pinning for `translate-c` and `aro`
+  ([#77](https://github.com/mattrobenolt/alloconda/issues/77)): cold builds no
+  longer fetch either package from Codeberg.
 
 ### 0.1.2 release status
 
-`0.1.2` is the current release and shipped on 2026-12-24 as a non-breaking
-patch release under the [API stability policy](stability.md). It includes the
+`0.1.2` shipped on 2026-12-24 as a non-breaking patch release under the
+[API stability policy](stability.md). It includes the
 operational and CLI follow-ups from the `0.1.0` new-user-experience walkthrough:
 `alloconda develop` records uv build settings so the next `uv run` reuses the
 editable install
@@ -353,11 +382,11 @@ classifier is `Development Status :: 4 - Beta`, the Python 3.11–3.15 CI matrix
 and ABI3 builds were verified, and the release workflow and new-user experience
 were validated for the release. See [Roadmap](roadmap.md#exit-criteria-met).
 
-### Post-0.1.2 limitations and decisions
+### Post-0.1.3 limitations and decisions
 
 Subinterpreter support
-([#82](https://github.com/mattrobenolt/alloconda/issues/82)) has landed:
-class and custom-exception type registries, cached Python modules
+([#82](https://github.com/mattrobenolt/alloconda/issues/82)) shipped in
+`0.1.3`: class and custom-exception type registries, cached Python modules
 (`py.builtins()`, `py.typing()`, `py.dataclasses()`, `py.noneType()`, and
 `types.AsyncGeneratorType`), and submodule runtime state (definition registry,
 generation counter, `ModuleSpec` class, loader/finder types, and finder
@@ -408,7 +437,7 @@ explicit decisions rather than open issues:
   builds) are inherent to the limited API and documented in
   [Packaging](build-backend.md#abi3-limitations).
 - Adoption and maturity: adoption is early compared with PyO3 and maturin, and
-  future post-0.1.2 priorities will be guided by feedback from users and
+  future post-0.1.3 priorities will be guided by feedback from users and
   downstream projects.
 
 Operational and CLI follow-ups from the `0.1.0` new-user-experience walkthrough
@@ -420,7 +449,7 @@ scaffolded alloconda Zig dependency to a release-compatible ref
 ([#79](https://github.com/mattrobenolt/alloconda/issues/79)) shipped in
 `0.1.2`. Removing Codeberg cold-cache fetches for `translate-c` and `aro`
 ([#77](https://github.com/mattrobenolt/alloconda/issues/77)) is resolved by
-pinning both packages to GitHub forks.
+pinning both packages to GitHub forks in `0.1.3`.
 
 Keep these limitations in mind when evaluating the project; if a missing
 feature is a blocker, open an issue with your use case.
@@ -463,7 +492,11 @@ async runtime/event loop (alloconda supports `Py_am_send`, async generators,
 and explicit asyncio integration but deliberately ships no runtime;
 [#80](https://github.com/mattrobenolt/alloconda/issues/80),
 [#81](https://github.com/mattrobenolt/alloconda/issues/81)), or a broad library
-of automatic conversions. `0.1.2` shipped on 2026-12-24 with operational and
+of automatic conversions. `0.1.3` shipped on 2026-12-30 with async protocol
+support, subinterpreters, import specs and lazy submodules, ABI3 reductions,
+and the GitHub fork pin for `translate-c` and `aro`
+([#77](https://github.com/mattrobenolt/alloconda/issues/77)); `0.1.2` shipped on
+2026-12-24 with operational and
 CLI follow-ups for `alloconda develop`, local scaffold fingerprints, and
 release-compatible Zig dependency pinning
 ([#76](https://github.com/mattrobenolt/alloconda/issues/76),
@@ -478,8 +511,8 @@ including positional-or-keyword options and the omitted-vs-`None` sentinel
 multi-phase initialization with opt-in module state/cleanup
 ([#12](https://github.com/mattrobenolt/alloconda/issues/12)), richer
 conversions ([#7](https://github.com/mattrobenolt/alloconda/issues/7)), and
-the rest of the 0.1.0 issue work. All tracked post-0.1.2 issues are resolved or
-decided; the limitations above are documented inherent constraints and
+the rest of the 0.1.0 issue work. All tracked post-0.1.2 issues shipped in
+`0.1.3`; the limitations above are documented inherent constraints and
 decisions. The `0.1.x` API is stable under the [API stability
 policy](stability.md), while breaking changes before `1.0.0` require a minor
 release. The ABI3 limited-API work in

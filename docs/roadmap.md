@@ -151,10 +151,10 @@ complete:
   [#83](https://github.com/mattrobenolt/alloconda/issues/83),
   [#84](https://github.com/mattrobenolt/alloconda/issues/84),
   [#85](https://github.com/mattrobenolt/alloconda/issues/85)) are resolved or
-  decided: async support remains protocol/plumbing only, subinterpreters,
-  import specs/lazy submodules, and the ABI3 reductions have landed, and
-  Windows remains unsupported with restoration deferred. Remaining limitations
-  are documented inherent constraints and decisions.
+  decided and shipped in `0.1.3`: async support remains protocol/plumbing only,
+  subinterpreters, import specs/lazy submodules, and the ABI3 reductions have
+  landed, and Windows remains unsupported with restoration deferred. Remaining
+  limitations are documented inherent constraints and decisions.
 
 `0.1.0` shipped on 2026-12-23. All 12 issues assigned to the
 [0.1.0 milestone](https://github.com/mattrobenolt/alloconda/milestone/4) are
@@ -163,6 +163,20 @@ covered by the [API stability policy](stability.md): there are no breaking
 changes in `0.1.x`, and breaking changes before `1.0.0` require a minor release
 (`0.2.0`, `0.3.0`, and so on). Reaching `1.0.0`, where breaking changes require
 a major release, is the longer-term stability goal.
+
+`0.1.3` shipped on 2026-12-30 as a non-breaking patch release under the
+[API stability policy](stability.md) (see
+[Milestone 0.1.3](#milestone-013-shipped-2026-12-30)). It includes the async
+protocol additions and asyncio scope decision
+([#80](https://github.com/mattrobenolt/alloconda/issues/80),
+[#81](https://github.com/mattrobenolt/alloconda/issues/81)), subinterpreter
+support ([#82](https://github.com/mattrobenolt/alloconda/issues/82)),
+import specs and lazy submodules
+([#83](https://github.com/mattrobenolt/alloconda/issues/83)), the ABI3
+limited-API reductions
+([#85](https://github.com/mattrobenolt/alloconda/issues/85)), and GitHub fork
+pinning for `translate-c` and `aro`
+([#77](https://github.com/mattrobenolt/alloconda/issues/77)).
 
 `0.1.2` shipped on 2026-12-24 as a non-breaking patch release under the
 [API stability policy](stability.md) (see
@@ -182,6 +196,57 @@ release-compatible ref
 RECORD self-entry fix and `inspect` validation, the macOS Python 3.13+ header
 translation fix, the Zig API reference mdBook integration, GitHub Actions
 dependency caching, and the post-0.1.0 additions.
+
+## Milestone 0.1.3 (shipped 2026-12-30)
+
+`0.1.3` is a non-breaking patch release under the
+[API stability policy](stability.md) and shipped on 2026-12-30. It includes:
+
+- Async support ([#80](https://github.com/mattrobenolt/alloconda/issues/80),
+  [#81](https://github.com/mattrobenolt/alloconda/issues/81)): `Py_am_send`,
+  async generator plumbing (`py.AsyncGenerator` /
+  `Object.isAsyncGenerator`), and direct `PyIter_Send` helpers. Alloconda
+  explicitly remains protocol/plumbing only—no built-in event loop or async
+  runtime—with asyncio integration documented and tested through normal Python
+  calls.
+- Subinterpreters ([#82](https://github.com/mattrobenolt/alloconda/issues/82)):
+  class/exception type registries, cached Python modules (`py.builtins()`,
+  `py.typing()`, `py.dataclasses()`, `py.noneType()`, and
+  `types.AsyncGeneratorType`), and submodule runtime state (the definition
+  registry, generation counter, `ModuleSpec` class, loader/finder heap types,
+  and finder instance) live in per-interpreter storage via
+  `PyInterpreterState_GetDict`, so each interpreter has isolated type
+  identities, submodule specs/finder/lazy behavior, and caches that CPython
+  releases at interpreter teardown. Modules emit
+  `Py_mod_multiple_interpreters` with `Py_MOD_PER_INTERPRETER_GIL_SUPPORTED`
+  when headers expose the slot/value (native Python 3.12+ and ABI3 builds
+  with minimum 3.12+), supporting both shared-GIL and own-GIL subinterpreters
+  (the default `_interpreters`/`_xxsubinterpreters` configuration on Python
+  3.12+). Native Python 3.11 headers omit the slot (CPython 3.11 has no import
+  gate and subinterpreter imports work with per-interpreter state); ABI3
+  builds with minimum 3.11 also omit the slot and are rejected by CPython
+  3.12+'s default own-GIL subinterpreter check—use `--abi3-version 3.12` or
+  newer to enable subinterpreter imports in ABI3 builds. See
+  [Module state and cleanup](zig-api.md#module-state-and-cleanup).
+- Lazy submodules and import specs ([#83](https://github.com/mattrobenolt/alloconda/issues/83)):
+  every child module now exposes an `importlib.machinery.ModuleSpec`, custom
+  loader, `__package__`/`__path__` package metadata, `__all__`/`__dir__`,
+  finder-backed `importlib.util.find_spec` and `importlib.reload`, and opt-in
+  `.lazy()` deferred population through PEP 562 module `__getattr__` with
+  import-system-compatible access to descendants. Submodule runtime caches
+  are per-interpreter alongside [#82](https://github.com/mattrobenolt/alloconda/issues/82).
+- ABI3 limited-API reductions
+  ([#85](https://github.com/mattrobenolt/alloconda/issues/85)): ABI3 builds
+  targeting Python 3.15+ use the stable `PyObject_CallFinalizerFromDealloc`
+  path; Python 3.11–3.14 ABI3 builds keep the documented manual fallback
+  without double-calling Python subclass finalizers; and ABI3 no-dict classes
+  avoid forced GC tracking. Remaining ABI3 caveats are inherent to the limited
+  API and documented in [Packaging](build-backend.md#abi3-limitations).
+- GitHub fork pinning for `translate-c` and `aro`
+  ([#77](https://github.com/mattrobenolt/alloconda/issues/77)): the
+  `translate_c` dependency points at the `baskingspot/translate-c` GitHub fork,
+  which pins `aro` to the `baskingspot/arocc` GitHub fork, so cold builds no
+  longer fetch either package from Codeberg.
 
 ## Milestone 0.1.2 (shipped 2026-12-24)
 
@@ -311,43 +376,7 @@ The `0.1.0` release met these exit criteria:
 - The release workflow and a fresh new-user experience (NUX) run against the
   released `uvx alloconda` pass.
 
-## After 0.1.2 (pre-1.0.0)
-
-Post-`0.1.2` work that has landed:
-
-- Async support ([#80](https://github.com/mattrobenolt/alloconda/issues/80),
-  [#81](https://github.com/mattrobenolt/alloconda/issues/81)): `Py_am_send`,
-  async generator plumbing (`py.AsyncGenerator` /
-  `Object.isAsyncGenerator`), and direct `PyIter_Send` helpers have landed,
-  and alloconda explicitly remains protocol/plumbing only—no built-in event
-  loop or async runtime—with asyncio integration documented and tested through
-  normal Python calls.
-- Subinterpreters ([#82](https://github.com/mattrobenolt/alloconda/issues/82)):
-  class/exception type registries, cached Python modules (`py.builtins()`,
-  `py.typing()`, `py.dataclasses()`, `py.noneType()`, and
-  `types.AsyncGeneratorType`), and submodule runtime state (the definition
-  registry, generation counter, `ModuleSpec` class, loader/finder heap types,
-  and finder instance) live in per-interpreter storage via
-  `PyInterpreterState_GetDict`, so each interpreter has isolated type
-  identities, submodule specs/finder/lazy behavior, and caches that CPython
-  releases at interpreter teardown. Modules emit
-  `Py_mod_multiple_interpreters` with `Py_MOD_PER_INTERPRETER_GIL_SUPPORTED`
-  when headers expose the slot/value (native Python 3.12+ and ABI3 builds
-  with minimum 3.12+), supporting both shared-GIL and own-GIL subinterpreters
-  (the default `_interpreters`/`_xxsubinterpreters` configuration on Python
-  3.12+). Native Python 3.11 headers omit the slot (CPython 3.11 has no import
-  gate and subinterpreter imports work with per-interpreter state); ABI3
-  builds with minimum 3.11 also omit the slot and are rejected by CPython
-  3.12+'s default own-GIL subinterpreter check—use `--abi3-version 3.12` or
-  newer to enable subinterpreter imports in ABI3 builds. See
-  [Module state and cleanup](zig-api.md#module-state-and-cleanup).
-- Lazy submodules and import specs ([#83](https://github.com/mattrobenolt/alloconda/issues/83)):
-  every child module now exposes an `importlib.machinery.ModuleSpec`, custom
-  loader, `__package__`/`__path__` package metadata, `__all__`/`__dir__`,
-  finder-backed `importlib.util.find_spec` and `importlib.reload`, and opt-in
-  `.lazy()` deferred population through PEP 562 module `__getattr__` with
-  import-system-compatible access to descendants. Submodule runtime caches
-  are per-interpreter alongside [#82](https://github.com/mattrobenolt/alloconda/issues/82).
+## After 0.1.3 (pre-1.0.0)
 
 All tracked post-0.1.2 issues
 ([#80](https://github.com/mattrobenolt/alloconda/issues/80),
@@ -382,7 +411,7 @@ feedback:
   are inherent and documented in
   [Packaging](build-backend.md#abi3-limitations).
 - Adoption and feedback: adoption is early compared with PyO3 and maturin, and
-  future post-0.1.2 priorities follow consumer feedback and issues filed in the
+  future post-0.1.3 priorities follow consumer feedback and issues filed in the
   tracker.
 
 Operational and CLI follow-ups from the `0.1.0` new-user-experience walkthrough
@@ -394,7 +423,7 @@ scaffolded alloconda Zig dependency to a release-compatible ref
 ([#79](https://github.com/mattrobenolt/alloconda/issues/79)) shipped in
 `0.1.2`. Removing the Codeberg dependency for `translate-c` and `aro`
 ([#77](https://github.com/mattrobenolt/alloconda/issues/77)) is resolved by
-pinning both packages to GitHub forks.
+pinning both packages to GitHub forks in `0.1.3`.
 
 ## Tracking and contributing
 
